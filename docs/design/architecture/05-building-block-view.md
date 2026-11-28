@@ -697,6 +697,8 @@ statements(checksum PK,                   -- of the OFX file
            period_start, period_end,
            opening_balance, closing_balance,  -- integer cents, NULL if absent
            balance_currency, closing_balance_date,  -- the balances' currency; the closing balance's as-of date (LEDGERBAL DTASOF)
+           statement_currency,            -- the declared currency (CURDEF), for the FX-leg gate (proposal 0005 §7)
+           statement_currency,            -- the declared currency (CURDEF), for the FX-leg gate (proposal 0005 §7)
            status, reason,                -- admitted | rejected; why rejected
            admitted_ts)                   -- time of the admission decision
 

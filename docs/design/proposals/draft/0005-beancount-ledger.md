@@ -481,8 +481,10 @@ accounts appears in two statements. Booking both sides double-books.
   admitted statements for counts as a source account here even after its
   mapping is removed from the configuration. A ledger account is the target
   of at most one configured source (a second mapping is a configuration
-  error, exit 2), because dedup keys bank IDs by source account (§5), and a
-  clearing account is never also a source (exit 2).
+  error, exit 2), because dedup keys bank IDs by source account (§5); for the
+  same reason a ledger account whose staging holds statements of one
+  qualified OFX identity is never remapped to another (exit 2). A clearing
+  account is never also a source (exit 2).
   Configured **clearing accounts** (§18.1) are not transfer destinations: the
   gate does not apply to them, and each must declare exactly one currency in
   its `open` directive (checked at every run, exit 2). Every posting of a row into another of the user's source
@@ -498,7 +500,7 @@ accounts appears in two statements. Booking both sides double-books.
     conversion, so approving it with `a` cannot make it right. It resolves
     only by matching an entry the user wrote (below), or through FX;
   - a posting into an asset or liability account that is **not** a
-    configured source (where the row also touches a multi-currency account,
+    configured source and has no admitted statements in staging (where the row also touches a multi-currency account,
     the rule above decides: `out_of_scope`) — one of the user's accounts whose statements are not
     imported — has no statement currency to check against. Its `open`
     directive decides: exactly one currency, the line's, and it is booked;
@@ -520,6 +522,11 @@ accounts appears in two statements. Booking both sides double-books.
   accepted. A row whose accounts were not typed over and that the gate now
   excludes (the configuration changed) is left out and reported, and the
   rest of the batch goes on.
+  Only a **rule** or the user's saved edit can put a row out of scope
+  through its postings. A kNN or LLM proposal the gate would exclude is
+  queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
+  the destination stays in review for the user to correct; `a` on it with the
+  account unchanged aborts the parse (exit 5).
   A leg the user has already booked by hand (with a price) resolves through
   `match_existing` like any hand-written entry. Nothing is written, so this
   is not booking FX before its step lands. The create checks of §10.3 step 3
@@ -870,7 +877,9 @@ check, changes nothing, staging included.
    user's own accounts (a transfer with a fee, for example): the row's split
    postings are **summed per account and currency** first (+60 and +40 to B
    are one +100 movement), that net movement is searched for in its account,
-   and a candidate queues the whole row. **Ambiguity first:** before any
+   and a candidate queues the whole row. A counterpart the FX-leg gate
+   excludes queues the other side ("counterpart not bookable", §7) before
+   any side is chosen. **Ambiguity first:** before any
    side is chosen, every created row's eligible transfer counterparts are
    counted (a row the FX-leg gate excludes still counts here, §7), in the batch and among staged rows, with the review's edits
    applied. A row with more than one — two equal debits from A to B and one
@@ -1922,10 +1931,18 @@ in the read-back:
   trade evidence in the matched entry", "ambiguous trade match"), never
   pre-marked. As at apply step 3 for transfers, this screen counts entries
   already claimed for the account too, since one may be this very trade; it
-  never makes such an entry the row's match. The user decides the row in the
-  review file: `a` books it as the clearing-account create, as for any queued
-  row, so a second trade of the same amount is never left without a way to
-  book it.
+  never makes such an entry the row's match on its own.
+- **How the user decides it.** The review file lists the candidates under the
+  row, one line each, with the ID scheme of §8.2's rebinding (`<row>.m<12 hex
+  of the content hash>`), and staging records that set with the row's
+  revision. `m` on one candidate line matches the row to that entry, also
+  one written without a clearing posting — the user's explicit decision,
+  checked like a rebind (the entry must still pass the ordinary predicate and
+  be unclaimed). `a` on the row books the clearing-account create **over
+  exactly the listed candidates**: apply step 3 lets it through only if the
+  ordinary candidates are still that set, and a new or changed candidate
+  queues the row again. So an already-booked trade can be resolved without
+  writing, and a second trade of the same amount can still be booked.
 - **What other lines may not take.** An entry with a movement in a clearing
   account, with any posting held at cost (`{…}`), or with a priced posting
   (`@`, `@@`) whose units are a commodity the ledger declares with `isin:`
@@ -2179,7 +2196,10 @@ like any other group and mostly become creditor-ID rules.
    alone; a
    transfer into an unimported account whose `open` allows any currency is
    queued and not pre-marked; a fee claiming a hand-written trade does not
-   hide it from the trade line's screen; both legs of a hand-written priced
+   hide it from the trade line's screen; `m` on a listed candidate matches a
+   trade booked without a clearing posting; `a` over the listed candidates
+   creates, and a candidate added after the review queues it again; a kNN
+   guess that would make a row an FX leg is queued, not put out of scope; both legs of a hand-written priced
    EUR-to-GBP transfer resolve to that one entry; a second source mapped to
    the same ledger account is refused; a trade line whose only candidate has no
    clearing movement is queued, not created; a fee line whose candidate has a
