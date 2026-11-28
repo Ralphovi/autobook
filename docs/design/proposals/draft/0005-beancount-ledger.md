@@ -475,8 +475,8 @@ accounts appears in two statements. Booking both sides double-books.
   The configuration names each source's statement currency or currencies.
   For a ledger account, the gate uses the **union** of its source's list and
   of every currency staging holds for it from admitted statements — their
-  balance currencies and their lines' currencies, a statement without lines
-  included — so a configuration that later narrows the list cannot make an
+  declared currencies (`statement_currency`, §11), balance currencies and
+  lines' currencies, a statement without lines or balances included — so a configuration that later narrows the list cannot make an
   account look single-currency that is not. An account staging holds
   admitted statements for counts as a source account here even after its
   mapping is removed from the configuration. A ledger account is the target
@@ -498,7 +498,8 @@ accounts appears in two statements. Booking both sides double-books.
     conversion, so approving it with `a` cannot make it right. It resolves
     only by matching an entry the user wrote (below), or through FX;
   - a posting into an asset or liability account that is **not** a
-    configured source — one of the user's accounts whose statements are not
+    configured source (where the row also touches a multi-currency account,
+    the rule above decides: `out_of_scope`) — one of the user's accounts whose statements are not
     imported — has no statement currency to check against. Its `open`
     directive decides: exactly one currency, the line's, and it is booked;
     exactly one other currency, and the row is `out_of_scope` (an FX leg);
@@ -1427,6 +1428,9 @@ statements(
   closing_balance_date,                        -- the closing balance's as-of date (OFX
                                                -- LEDGERBAL DTASOF), which may differ from period_end
   closing_balance_time,                        -- its time of day if DTASOF carries one, else NULL
+  statement_currency,                          -- the statement's declared currency (CURDEF),
+                                               -- kept also for a statement with no lines or
+                                               -- balances; the FX-leg gate reads it (§7)
   status, reason, admitted_ts                  -- admitted|rejected
 )
 
@@ -1870,8 +1874,10 @@ queued without taking a match. A line a trade rule matches is a
   split, when the trade rule is the rule that decides it. If any other rule
   or flag would decide the line otherwise — a higher tier (§6), an ambiguity
   flag, or another memo-pattern rule — the line is queued ("trade rule
-  conflicts") and never pre-marked; the user may accept it with `a`, to the
-  clearing account only. The review file
+  conflicts") and never pre-marked. Its proposal is still worked out as for
+  a trade line (a match, or a create to the clearing account), and `a`
+  accepts that proposal; the clearing account is the only destination it
+  may have. The review file
   shows the clearing account as fixed, like a split's source posting (§12),
   and the parser refuses another account on it (exit 5); apply checks it
   again in step 3;
@@ -1899,33 +1905,41 @@ statement's currency; nothing else in §10 changes for them. The clearing
 account then holds the cash of trades whose units are not booked yet; before
 S2 the user books the units by hand against it.
 
-**A trade line matches only a trade.** A hand-written entry resolves a trade
-line through `match_existing` only if, besides the net movement in the
-settlement account, it has an equal and opposite net movement in the same
-currency in that settlement account's clearing account. A candidate with the
-right cash amount and no such movement is not evidence of the trade (a trade
-written in full from the settlement account, with its units, included). A
-trade line resolves only when its ordinary candidates, counted **ignoring
-claims**, are exactly one and that one passes the trade predicate: two
-entries that could each be this trade, written differently, are not told
-apart by the cash amount, so the line is queued ("ambiguous trade match").
-The trade predicate only narrows what **resolves** a trade line; the ordinary
-predicate of §8.2 stays in force as a screen, and the screen **ignores
-claims**: a trade line with any ordinary candidate, claimed by another row or
-not, but no trade candidate is queued ("no trade evidence in the matched
-entry"), never created, at proposal, at apply and in the read-back.
-Conversely, an entry with a movement in a clearing account, with any posting
-held at cost (`{…}`), or with a priced posting (`@`, `@@`) whose units are a
-commodity the ledger declares with `isin:` metadata — a security converted
-without cost (§14) — is evidence of a trade. A priced posting in any other
-commodity is a currency conversion (§18.3) and is not, whether or not its
-account's statements are imported: a line that is not a
-trade line and finds such a candidate is queued ("candidate is a trade"), so
-a fee of the same amount cannot take a trade's entry. These screens decide
-only whether a row may be created or matched. The **closing-balance candidate
-check** (§10.3 step 7) is unchanged for every line, trade or not: it uses the
-ordinary predicate with its claim and cutoff filters. The same predicates are used at
-proposal, for a rebind, at apply and in the read-back.
+**A trade line matches only a trade.** Three rules, used at proposal, for a
+rebind (only candidates passing the trade predicate are listed), at apply and
+in the read-back:
+
+- **What resolves it.** A hand-written entry resolves a trade line through
+  `match_existing` only if, besides the net movement in the settlement
+  account, it has an equal and opposite net movement in the same currency in
+  that settlement account's clearing account (the **trade predicate**), and it
+  is the line's only candidate under the ordinary predicate of §8.2, with that
+  predicate's claim filter. An entry with the right cash amount and no such
+  movement (a trade written in full from the settlement account, with its
+  units, included) is not evidence of this trade.
+- **What queues it.** A trade line with an ordinary candidate that does not
+  resolve it — no clearing movement, or a second candidate — is queued ("no
+  trade evidence in the matched entry", "ambiguous trade match"), never
+  pre-marked. As at apply step 3 for transfers, this screen counts entries
+  already claimed for the account too, since one may be this very trade; it
+  never makes such an entry the row's match. The user decides the row in the
+  review file: `a` books it as the clearing-account create, as for any queued
+  row, so a second trade of the same amount is never left without a way to
+  book it.
+- **What other lines may not take.** An entry with a movement in a clearing
+  account, with any posting held at cost (`{…}`), or with a priced posting
+  (`@`, `@@`) whose units are a commodity the ledger declares with `isin:`
+  metadata — a security converted without cost (§14) — is evidence of a
+  trade. A priced posting in any other commodity is a currency conversion
+  (§18.3) and is not, whether or not its account's statements are imported.
+  A line that is not a trade line and finds such a candidate is queued
+  ("candidate is a trade"), so a fee of the same amount cannot take a trade's
+  entry. The reader computes this flag per candidate in `existing` (§4.4).
+
+These screens decide only whether a row may be created or matched. The
+**closing-balance candidate check** (§10.3 step 7) is unchanged for every
+line, trade or not: it uses the ordinary predicate with its claim and cutoff
+filters.
 
 #### 18.2 S2: the units side
 

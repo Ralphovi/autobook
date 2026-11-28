@@ -122,14 +122,15 @@ large language model (LLM) tail — after the structural checks:
 ```
 out_of_scope?             → disposition out_of_scope, stop (kinds known from the
                             line alone)
-trade rule matches?       → trade line (proposal 0005 §18.1): another tier or
-                            flag disagrees → queue, stop; one ordinary
-                            candidate (claims ignored) with an equal and
-                            opposite clearing movement → match, stop; any other candidate → queue, stop;
-                            none → create to the clearing account, stop
-transfer line:            → unique candidate (side booked in an earlier batch,
-match_existing in the       or an entry the user wrote): match, stop
-source account?
+trade rule matches?       → trade line (proposal 0005 §18.1): its proposal is
+                            one unclaimed ordinary candidate with an equal and
+                            opposite clearing movement → match; no candidate,
+                            claimed or not → create to the clearing account;
+                            any other candidate → queue. Another tier or flag
+                            disagreeing queues it, never pre-marked; stop
+transfer line:            → a candidate with trade evidence → queue; else a
+match_existing in the       unique candidate (side booked in an earlier batch,
+source account?             or an entry the user wrote): match, stop
 creditor-ID rule fires?   → account or split spec, method=rule
 document-keyed rule fires? → account or split spec, method=rule (not on a
                             trade line)
