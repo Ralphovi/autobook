@@ -40,9 +40,10 @@ What is true regardless of the choice:
   amounts. The exclusion is therefore not protecting a ledger shape that does not occur;
   it is leaving the most error-prone hand work to the user.
 - **Foreign currency has the same root.** A transfer between the user's EUR account and a
-  GBP account appears in two statements in two currencies. Proposal 0005's correlation
-  requires both sides in one currency, so neither side can be booked, and the GBP side's
-  statement cannot be imported at all without a priced posting.
+  GBP account appears in two statements in two currencies. Each statement can be admitted
+  in its own account's currency, but proposal 0005's correlation requires both sides of a
+  transfer in one currency, so the transfer itself cannot be booked without a priced
+  posting.
 - **The danger is a price or a lot Autobook made up.** An exchange rate or a quote that
   Autobook fetched or estimated, or a lot it chose by a rule of its own, would produce a
   ledger that balances and is wrong, which is the outcome proposal 0005's first principle
@@ -85,7 +86,11 @@ The constraints that keep "the books must be correct at the end" true:
 - Until a phase's build step lands, the lines it would book keep the disposition
   `out_of_scope`, as now: the scope grows only with the code that books it.
 
-The phases' design is in proposal 0005 §18. The alternatives weighed were to keep both
+S1 is specified in proposal 0005 §18. S2 and FX each get a proposal of their own before
+their build step, bound by the constraints above and by the guarantees proposal 0005 §18
+lists for them (one-to-one reconciliation of each trade with its cash side, matches on the
+whole trade, no dropped correction, nothing left out of review); until such a proposal is
+accepted, its lines stay `out_of_scope`. The alternatives weighed were to keep both
 exclusions (rejected for the reasons in Context), to take only the cash side (rejected: the
 units would stay hand work and the clearing account would never be checked), and to book
 units from broker PDF documents parsed by Autobook (rejected: Autobook reads only OFX, and

@@ -43,7 +43,7 @@ tags:
 >
 > **Securities and foreign-currency postings are in scope**, in three phases
 > (§18): the cash side of trades in v1, the units at cost and priced postings
-> in later build steps. That is
+> in later build steps, each designed in a proposal of its own. That is
 > [ADR-0006](../../adr/0006-securities-and-foreign-currency-in-scope.md),
 > which ends the permanent exclusion this proposal used to carry over from
 > 0001.
@@ -260,7 +260,7 @@ Account paths are lists of components.
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. |
 | `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
-| `positions` (S2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
+| `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
 
 #### 4.5 Configuration
 
@@ -1001,7 +1001,8 @@ check, changes nothing, staging included.
 Autobook checks the sum itself because Beancount's check is tolerant: it
 infers a tolerance of half the last printed digit, so two-decimal postings off
 by half a cent load without error (verified: `10.00` against `-9.995` passes).
-S2 and FX extend step 3 and the read-back to units, costs and prices (§18.4).
+S2 and FX will extend step 3 and the read-back to units, costs and prices,
+under the rules of §18.
 
 A ledger that already has errors can still be booked into; only a *new* error
 rolls a batch back.
@@ -1631,8 +1632,8 @@ survives, because issues refer to them.
 | 7 | 4 | Correlation: transfers within and across batches, `match_existing`. | No transfer booked twice. |
 | 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo, the entry-format specification. | Writes are exact, whole or nothing, idempotent and reversible. |
 | 9 | D3 | Bill linking; `autobook-doc` on created entries. | Links are right and change nothing else. |
-| 10 | S2 | Investment statements: `INVSTMTRS` input and admission, the `positions` contract, purchases and sales at cost, lots named through the ledger's booking, the positions assertion (§18.2). | Units are booked exactly, lots are reduced as the ledger's booking method reduces them, and a wrong statement is rejected whole. |
-| 11 | FX | Priced postings and FX pairing in correlation (§18.3). | A cross-currency transfer is booked once, at the two stated amounts, never at a rate Autobook did not read. |
+| 10 | S2 | Its own proposal first (§18.2), then investment statements: `INVSTMTRS` input and admission, the `positions` contract, purchases and sales at cost, lots named through the ledger's booking, the positions assertion (§18.2). | Units are booked exactly, lots are reduced as the ledger's booking method reduces them, and a wrong statement is rejected whole. |
+| 11 | FX | Its own proposal first (§18.3), then priced postings and FX pairing in correlation. | A cross-currency transfer is booked once, at the two stated amounts, never at a rate Autobook did not read. |
 | 12 | 7 + D4 | Shadow evidence, continuous from step 6. | Per-method, per-band precision that justifies every threshold. |
 | 13 | 8 | LLM tail, LLM rule drafting, thresholds on evidence. | More rows pre-marked at measured precision. |
 | 14 | 9 | Category indirection, packs, packaging. | Usable by others. |
@@ -1722,11 +1723,19 @@ full. The classification, privacy and review-file rules there are unchanged.
 ### 18. Securities and foreign currency
 
 [ADR-0006](../../adr/0006-securities-and-foreign-currency-in-scope.md) brings
-both into scope in three phases. Each phase is a build step of its own (§16).
-Until a phase's step lands, the lines it would book keep the disposition
-`out_of_scope` (§1): the scope grows only with the code that books it.
+both into scope in three phases. **S1** is v1 and fully specified here. **S2**
+and **FX** each get a proposal of their own before their build step (§16): this
+section fixes what they must guarantee and what they must settle, not how.
+Until a phase's proposal is accepted and its step lands, the lines it would
+book keep the disposition `out_of_scope` (§1): the scope grows only with the
+code that books it, and an undesigned case is refused, not guessed.
 
-Four rules hold in every phase:
+**When a phase lands**, the staged `out_of_scope` rows of the kinds it books
+are proposed again: same proposal ID, a new revision (§10.3), so a review
+written before cannot approve them. Their statements are not handed over
+again; §5's "an admitted file changes nothing" still holds.
+
+These rules bind every phase:
 
 - **No price or cost that the input does not state.** Autobook never fetches
   a quote or an exchange rate, never applies a rate taken from one amount to
@@ -1735,12 +1744,23 @@ Four rules hold in every phase:
 - **Commodities and booking methods are the user's.** Autobook writes no
   `price` and no `commodity` directive and chooses no booking method. A
   security is identified by its ISIN, which the user's `commodity` directive
-  carries as `isin:` metadata; the booking method is the one the ledger
-  declares for the account.
-- **Exact.** Currency amounts are integer cents, as everywhere. Units are
-  `Decimal` exactly as stated, never a float. A cost or a price is carried
-  as the stated total, so every entry's weights sum to **exactly zero per
-  currency** — Autobook's own check, for the reason given in §10.3.
+  carries as `isin:` metadata.
+- **Exact.** Currency amounts are integer cents, as everywhere; units are
+  `Decimal` exactly as stated, never a float; weights sum to **exactly zero
+  per currency**, checked by Autobook for the reason given in §10.3.
+- **What loads is what was stated.** An entry is written only in a form whose
+  loaded weights reproduce every stated amount exactly. Beancount turns a
+  total price (`@@`) or a total cost into a per-unit figure when it parses,
+  and a per-unit figure that does not terminate loads slightly off with no
+  error (a synthetic load of `3.00 GBP @@ 100.00 EUR` weighed
+  `99.99999999999999999999999999 EUR`). A row with no exact form is queued
+  ("not exactly representable"), never written approximately.
+- **Everything chosen at proposal is chosen again at apply.** Lots, pairings
+  and matches are derived from the ledger and staging as they stood at
+  proposal; like the `match_existing` search (§8.2) they are derived again at
+  apply, on the step 1 snapshot, over every staged line and taking the
+  batch's earlier rows into account, and again in the read-back. A different
+  result returns the row to review.
 - **The `corpus` contract does not change.** It stays two-posting and
   one-currency (§4.4). Entries with a cost or a price are not training rows.
 
@@ -1750,82 +1770,25 @@ The configuration names, per broker settlement account (a source like any
 other), a **clearing account**, for example `Aktiva:Broker:Clearing`. On the
 settlement statement:
 
-- a purchase or sale is booked to the clearing account;
+- a purchase or sale is booked to the clearing account, at the amount the
+  line states;
 - a dividend or distribution, withholding tax, a fee and interest are booked
   to the accounts the rules give them, like any other line.
 
 These lines are classified like every line, mostly by memo rules mined from
 history (proposal 0004), and booked as ordinary two-posting entries in the
 statement's currency. Nothing in §10 changes for them. The clearing account
-then holds the trades whose units are not booked yet. Before S2 the user books
-the units by hand against it. A trade the user has already written in full
-from the settlement account (with its cost posting) is found by
-`match_existing` as usual: the search reads the net movement in the source
-account and writes nothing.
+then holds the cash of trades whose units are not booked yet; before S2 the
+user books the units by hand against it. A trade the user has already written
+in full from the settlement account is found by `match_existing` as usual:
+the search reads the net movement in the source account and writes nothing.
 
 #### 18.2 S2: the units side
 
-**Input.** An **OFX investment statement** (`INVSTMTRS`), produced by the
-driver like every other OFX file and parsed by Autobook's own parser. It reads
-the broker account identity (`BROKERID`, `ACCTID`), the transactions
-(purchases and sales with units, unit price, commission, fees, taxes and
-total; reinvestments, income, transfers of units, splits), the positions
-(`INVPOSLIST`: units per security as of `DTASOF`) and the securities list
-(`SECLIST`, with the ISIN as `UNIQUEID`).
-
-**Admission** follows §5 (whole or nothing; the configured identity; overlap
-and dedup by the transaction ID), plus:
-
-- every security a transaction or position names maps through its ISIN to
-  exactly one commodity the ledger declares, and that commodity is allowed on
-  the investment account's `open` directive;
-- every purchase and sale adds up: units × unit price + commission + fees +
-  taxes equals the stated total, exactly, with the signs the OFX
-  specification gives them;
-- the total's currency is declared on the clearing account.
-
-A statement that fails for a reason outside the file (an undeclared ISIN) is
-checked again from the start when it is handed over again, as in §5.
-
-**What is booked.**
-
-- **A purchase** is a created entry: the units at cost in the investment
-  account against the clearing account. Commission and fees go into the cost
-  or to an expense account, as the configuration says per broker (default:
-  into the cost).
-- **A sale** is a created entry: the units reduced, the proceeds to the
-  clearing account, fees as for a purchase, and the gain as an **explicit
-  posting** to the configured gains account. Autobook names every lot it
-  reduces, with its cost and date. The lots are found by running the
-  ledger's own booking for that account on the ledger as loaded, through the
-  reader — never by a reimplementation. A reduction the booking method leaves
-  ambiguous (`STRICT` with more than one matching lot), or an account
-  without a usable booking method, queues the line ("lot reduction
-  ambiguous").
-- **Income and other cash-only transactions** are not booked from the
-  investment statement: their cash arrives on the settlement statement and is
-  booked there (S1). They are recorded with the disposition `out_of_scope` and
-  the reason "booked from the cash statement".
-- **Reinvestments, transfers of units, splits and every other transaction
-  type** are queued. The user writes them; a later line then resolves through
-  `match_existing`.
-
-**`match_existing` on units.** The predicate of §8.2, with the commodity in
-place of the currency and units in place of cents: the net movement of that
-commodity in the investment account equals the line's units, within the
-window, not claimed. Claims, orphaned claims and rebinding work as in §8.2.
-
-**Positions.** After the read-back, for each position the statement states,
-the ledger's units of that commodity in the investment account at the end of
-`DTASOF` must equal the stated units, minus the units of lines not yet
-applied. It is the closing-balance assertion of §10.3 step 7 with units in
-place of cents, including its candidate check and its deferrals. A failure
-rolls the batch back.
-
-**The clearing account.** No assertion pairs the two sides, because the cash
-statement and the investment statement arrive independently. `autobook status`
-lists, per clearing account, the entries left unpaired for longer than the
-match window, so a trade whose other side never arrived is visible.
+**What it is.** OFX investment statements (`INVSTMTRS`), produced by the
+driver and parsed by Autobook's own parser, book purchases and sales as units
+at cost in the investment account against the clearing account, and assert
+the units the broker states as positions.
 
 ```beancount
 2026-07-20 * "BUY ACME WORLD ETF"
@@ -1840,32 +1803,44 @@ match window, so a trade whose other side never arrived is visible.
   Einnahmen:Kapital:Kursgewinne   -52.00 EUR
 ```
 
-**Review file.** An S2 row shows its units, commodity and total, and its
-postings as numbered lines under it, like a split (§12). Units, totals and
-lots are statement facts and the result of the ledger's booking: they are
-shown, never edited. Only the account of a fee or gains posting may be typed
-over; the investment and clearing accounts come from the configuration. A
-reduction the user wants made differently is rejected (`x`) and written by
-hand.
+**What it must guarantee**, beyond the rules above:
 
-**Staging** gains the columns S2 needs (units, commodity, unit price, fees,
-total, the lots reduced) and a table of stated positions. They are specified
-with this build step; the schema of §11 is unchanged in v1.
+- **Each trade is reconciled one to one** with its cash side: the S1 line or
+  lines it settles, and every fee, tax and charge in it is booked exactly
+  once, either on the cash side or in the trade, never both. A clearing
+  account that nets to zero in aggregate is not evidence; an unpaired or
+  disagreeing trade is reported individually.
+- **Lots are the ledger's.** A sale names every lot it reduces, as the
+  ledger's own booking method selects them in ledger order, through the
+  reader; an ambiguous reduction is queued. The gain is an explicit posting.
+  A booking that a later or backdated change would make select differently
+  is detected, not trusted.
+- **A match is on the whole trade.** A hand-written entry resolves a line
+  only if its units and its money (cost, proceeds) agree; units alone never
+  identify a trade.
+- **A correction is never dropped.** Dedup and the overlap rule compare
+  every fact that affects booking (type, security, units, price, each
+  charge), not only date, amount and currency.
+- **Nothing disappears from review.** An investment transaction is left to
+  the cash statement only when its settlement line is found; otherwise it is
+  queued. Every transaction type the proposal does not support is queued.
+- **Positions are asserted** after the read-back, like the closing balance
+  (§10.3 step 7) with units in place of cents.
+
+**What its proposal must settle:** the signed equation for each supported
+trade shape (OFX signs units and totals per type, and bonds and options
+quote differently); trade date versus settlement date, for lot order,
+positions and matching; where fees go; the source-posting rule for a sale
+that reduces several lots; sales whose lot cost and proceeds are in different
+currencies; the review-file rows; the staging columns; the `positions`
+contract; and its graduation tests.
 
 #### 18.3 FX: priced postings
 
-**A transfer between two of the user's accounts in different currencies**
-appears in two statements, each in its own account's currency. Correlation
-(§7) pairs the two lines when both accounts are the user's, the configuration
-declares the pair, the signs are opposite, the dates are within the window,
-and each line points at the other's account. Equal amounts cannot confirm
-such a pair, since the rate is unknown, so the pairing must be **unique**: a
-second possible counterpart on either side queues both. An FX pairing is never
-pre-marked `a` unless a rule confirms it; the review file shows both amounts
-and the rate they imply.
-
-The canonical side's entry carries both observed amounts, the other currency
-as a total price:
+**What it is.** A transfer between two of the user's accounts in different
+currencies appears in two statements, each in its own account's currency.
+Each statement is admitted as usual (§5); what waits for FX is the transfer
+row. FX books it once, from the canonical side, with both observed amounts:
 
 ```beancount
 2026-07-22 * "Transfer to GBP account"
@@ -1874,43 +1849,34 @@ as a total price:
   Aktiva:Bank:GBP          100.00 GBP @@ 115.20 EUR
 ```
 
-The other side resolves through `match_existing` in its own account and
-currency (100.00 GBP), as for any transfer. A line whose counterpart statement
-is never imported is queued: Autobook never books one amount at a rate it
-did not read. Each account's closing-balance assertion stays in that account's
-own currency and is unchanged.
+**What it must guarantee**, beyond the rules above:
 
-**Lines with an original currency.** A card payment that the bank already
-converted arrives in the account's currency and is booked as before; an OFX
-`ORIGCURRENCY` on it is not turned into a priced posting.
+- **Only a unique pairing** between accounts the configuration declares as an
+  FX pair is proposed. Equal amounts cannot confirm it, so a second possible
+  counterpart queues both, and an FX row is never pre-marked `a` without a
+  confirming rule. The review file shows both amounts and the rate they
+  imply.
+- **One amount is never enough.** A line whose counterpart statement is never
+  imported is queued.
+- **The second side resolves to that entry** and checks both of its
+  movements, not only its own account's amount.
+- **Each account's closing balance stays in its own currency**, unchanged.
+- **Card lines the bank already converted** stay ordinary lines; an OFX
+  `ORIGCURRENCY` is not turned into a priced posting.
 
-**Securities in another currency.** In S2, a security bought in USD and
-settled in USD is booked at its USD cost against a USD clearing account; one
-settled in EUR is booked at the EUR total actually paid. Autobook does not
-convert between them.
+**What its proposal must settle:** the pairing predicate and how the approval
+is bound to both lines; the currency checks per posting (a posting's own
+currency on its account; a price's currency on the cash posting that balances
+it); fees inside a conversion; the review-file rows; and its graduation tests.
 
-#### 18.4 Writer and checks
+#### 18.4 What B0 establishes first
 
-S2 and FX widen §10, and only in these ways:
-
-- **Step 3 of §10.3** becomes: every currency amount in whole cents, units as
-  stated, and weights summing to exactly zero per currency; every currency
-  and commodity, including a cost's or a price's currency, declared on its
-  account's `open` directive.
-- **The read-back** requires each entry to load as written: the same lots
-  reduced, the same cost, the same price. A user plugin or booking that
-  changes them rolls the batch back.
-- **Undo** stays narrow. Undoing a purchase whose lot a later batch's sale
-  reduced is refused until that sale is undone, like a transfer another batch
-  matched (§10.5).
-- **The entry-format specification** (§10.2) gains the cost, lot and price
-  syntax.
-
-What B0 establishes first, as tests: how a cost is written so that its weight
-equals the stated total exactly, also where the per-unit cost does not
-terminate (1000.00 EUR for 3 units); that content hashes stay stable for
-entries with cost and price postings; and that the reader can run the
-ledger's booking to name the lots a reduction takes.
+As tests, before any S2 or FX design is accepted: how a cost and a total price
+are written so that the loaded weight equals the stated total exactly, and
+which amounts have no exact form; that content hashes stay stable for entries
+with cost and price postings; and that the reader can run the ledger's booking
+to name the lots a reduction takes, also for lots added by earlier rows of the
+same batch.
 
 ## Relation to the other proposals
 
@@ -2030,23 +1996,11 @@ like any other group and mostly become creditor-ID rules.
      the batch back;
    - a mismatch in the root-name options refuses the run;
    - a proposal ID missing from the ledger is reported and not re-created.
-6. **S1, S2 and FX** — by test, on synthetic statements and ledgers:
-   - a purchase line on a settlement statement is proposed to the clearing
-     account and booked as a two-posting entry (S1);
-   - an investment statement with one trade whose units × price + fees does
-     not equal its total, or with an ISIN the ledger does not declare, is
-     rejected whole (S2);
-   - a sale under a FIFO booking names the oldest lots, its gain posting is
-     explicit and the weights sum to exactly zero; under `STRICT` with two
-     matching lots it is queued (S2);
-   - a positions statement whose units differ from the ledger after the batch
-     rolls the batch back (S2);
-   - undo of a purchase whose lot a later sale reduced is refused (S2);
-   - a cross-currency transfer staged from both statements is booked once,
-     with both stated amounts, and the second side matches it; with a second
-     possible counterpart both are queued; with only one side imported the
-     line is queued (FX);
-   - no code path fetches a price or a rate (FX, S2).
+6. **S1** — by test, on synthetic statements and ledgers: a purchase line on a
+   settlement statement is proposed to the clearing account and booked as a
+   two-posting entry; a line of a kind S2 or FX would book is `out_of_scope`,
+   kept out of the metrics, and is proposed again with a new revision when
+   its phase lands. S2 and FX bring their own criteria in their proposals.
 7. **Reversal.** Any batch is reversed by `autobook undo`.
 
 ## Risks
