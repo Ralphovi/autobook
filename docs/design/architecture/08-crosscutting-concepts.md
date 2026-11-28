@@ -54,9 +54,11 @@ does not list as that source's statement currency, is rejected at admission; a
 row that fails the check at apply is queued and not written. A **transfer
 leg in another currency** — a posting into another of the user's accounts in
 a currency that account's statements do not carry, as proposal 0005 §7
-defines it, from a rule or the user's own edit — is `out_of_scope` until
+defines it, from a rule that decides the row — is `out_of_scope` until
 build step FX lands; any other currency mismatch, and a kNN or LLM guess, is
-queued like any row that fails the check. FX then books a cross-currency
+queued like any row that fails the check. A destination the user types over
+in the review file that would make the row such a leg aborts the parse
+(exit 5). FX then books a cross-currency
 transfer with each posting in its own account's currency and the other
 amount as a total price (proposal 0005 §18.3), never at a rate Autobook did
 not read. The whole-cent, raw zero-sum rule above describes v1 entries; S2

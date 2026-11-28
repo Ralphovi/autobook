@@ -827,7 +827,9 @@ rebound in it with `m` (§8.2) and queued trade lines matched in it with `m`
 (§18.1): an `m` on a candidate is that row's approval
 of the match, so `apply --from FILE` validates a rebind from the same file. A row that an
 earlier `decide` left `approved` but that this file omits or no longer marks
-`a` is not booked, and returns to `pending`; a stored approval is never a
+`a` is not booked, and returns to `pending` — the same for a match an
+earlier `decide` recorded from an `m` that this file no longer carries: the
+recorded match is cleared, and the row is decided by this file alone; a stored approval is never a
 substitute for the file being applied. It holds the lock until staging is
 updated after step 7 or 8. A run that cannot take the lock, or refuses in recovery or the pre-image
 check, changes nothing, staging included.
@@ -883,7 +885,8 @@ check, changes nothing, staging included.
    step 1, with the full match predicate: an entry the user booked by hand
    after the proposal is a candidate, and the row is queued ("needs a match
    decision") rather than duplicating it. The one exception is a trade line
-   approved with `a` over the candidates its review listed (§18.1): it goes
+   approved with `a` over the candidates its review listed (§18.1; also a
+   line queued because its candidate is a trade): it goes
    on only if its candidates, counted ignoring claims, are still exactly that
    set; any other candidate queues it as above. **A created row
    whose destination is another of the user's own accounts** (a transfer,
@@ -1964,8 +1967,14 @@ ordinary predicate of §8.2 finds:
   pre-marked. As at apply step 3 for transfers, this screen counts entries
   already claimed for the account too, since one may be this very trade; it
   never makes such an entry the row's match on its own.
-- **How the user decides it.** The review file lists the candidates under the
-  row, one line each, with the ID scheme of §8.2's rebinding (`<row>.m<12 hex
+- **How the user decides it.** The same mechanism serves every row queued
+  because of a trade — a trade line with candidates, and a line that is not
+  a trade line whose candidate is a trade (below), such as a fee of the same
+  amount: `a` on such a fee books it as an ordinary create over the listed
+  candidates. Each candidate line shows the entry's date, narration and
+  every posting (account, amount, currency); its ID carries the entry's
+  content hash, so a changed entry is a changed candidate. The review file
+  lists the candidates under the row, one line each, with the ID scheme of §8.2's rebinding (`<row>.m<12 hex
   of the content hash>`) — the **claim-blind** set, the same one apply step 3
   compares against; an entry claimed by another row is listed as claimed,
   and `m` on it aborts the parse. Staging records that set with the row's
@@ -1985,9 +1994,11 @@ ordinary predicate of §8.2 finds:
   (a new, removed or changed entry) re-proposes the row with a new
   revision, so an older review of it cannot approve a create over a set it
   never showed.
-  In the read-back, entries this batch created for its other rows are left
-  out of the count, as §10.3 step 6 leaves them out for ordinary matches;
-  every entry that existed before the batch still counts. While matching is paused in the
+  In the read-back the count covers only entries that **existed before the
+  batch**: every entry this batch created, in any account and for any row
+  (this row's own create included, which is validated by its proposal ID as
+  every created row is), is left out of it. This is the candidate set rule;
+  the claims of §10.3 step 6 do not change it. While matching is paused in the
   settlement account for an orphaned claim (§8.2), `m` on a candidate of any
   row but the orphaned one aborts the parse too.
   `m` on one candidate line matches the row to that entry, also
