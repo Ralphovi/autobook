@@ -82,7 +82,10 @@ The constraints that keep "the books must be correct at the end" true:
   weights sum to exactly zero per currency. How a cost is written so that its weight equals
   the stated total exactly is a fact to establish in milestone B0, before any writer code.
 - Corporate actions (splits, mergers, spin-offs, transfers of units between brokers) and
-  any investment transaction S2 does not book are queued for the user.
+  any investment transaction S2 does not book are queued for the user. The one exception
+  is an event the cash booking fully represents (income with no effect on units): it is
+  left to the settlement statement once its settlement line is applied, and returns to the
+  queue if that line is undone.
 - Until a phase's build step lands, the lines it would book keep the disposition
   `out_of_scope`, as now: the scope grows only with the code that books it.
 

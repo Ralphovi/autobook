@@ -120,7 +120,11 @@ The cascade for one row — rules, then k-nearest-neighbour (kNN) search, then t
 large language model (LLM) tail — after the structural checks:
 
 ```
-out_of_scope?             → disposition out_of_scope, stop
+out_of_scope?             → disposition out_of_scope, stop (kinds known from the
+                            line alone; the FX-leg gate, which needs the
+                            postings, runs after classification below)
+trade rule matches?       → trade line: conflict check over every tier; its
+                            match_existing uses the trade predicate (§18.1)
 transfer?                 → match_existing in the source account (side booked
                             in an earlier batch); else the canonical side of a
                             pair in this batch; else queue "pending transfer"
@@ -135,6 +139,9 @@ kNN: distance ok AND margin ok?
 LLM enabled?              → constrained call, validated against the live
                             account list, method=llm, always `?`
 otherwise                 → queue
+then, for every proposal   → FX-leg gate on its postings, the transfer branch
+(and again on the saved     included (proposal 0005 §7): out_of_scope or
+review)                     queue
 ```
 
 Tiers follow the precedence table in section 5.2 (proposal 0002 §5.1).

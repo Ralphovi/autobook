@@ -484,8 +484,16 @@ accounts appears in two statements. Booking both sides double-books.
     line's; otherwise the row is queued and never pre-marked ("destination
     currency unknown").
   These checks decide **eligibility**: a row they put out of scope or queue is
-  not counted as a counterpart, chosen as the canonical side, or given a
-  reservation, at proposal or at apply.
+  never chosen as the canonical side and holds no reservation, at proposal or
+  at apply. It still counts as a possible counterpart: the other side of the
+  transfer is queued ("counterpart not bookable") rather than booked alone,
+  since it may not represent both movements.
+  The gate runs once the row's postings are known, after classification and
+  again on the saved review. In the review file, an account typed over that
+  the gate would put out of scope aborts the parse (exit 5), like an account
+  whose currency is not allowed; a row the gate newly excludes at apply (the
+  configuration changed) is left out and reported, and the rest of the batch
+  goes on.
   A leg the user has already booked by hand (with a price) resolves through
   `match_existing` like any hand-written entry. Nothing is written, so this
   is not booking FX before its step lands.
@@ -1818,9 +1826,11 @@ settlement statement:
 
 A purchase or sale is recognised by a **trade rule**: a memo-pattern rule in
 the rules file (§6.1), scoped to one settlement account, whose destination is
-that account's clearing account and nothing else. Recognition is decided on
-the memo before correlation, so the `match_existing` search of a trade line
-already uses the trade predicate below. A line a trade rule matches is a
+that account's clearing account and nothing else. Recognition is decided before
+correlation, together with conflict detection over every rule tier
+(document-keyed rules included), so the `match_existing` search of a trade
+line already uses the trade predicate below, and a conflicting trade line is
+queued without taking a match. A line a trade rule matches is a
 **trade line**, and the binding goes both ways:
 
 - a trade line is a two-posting `create` to the clearing account, never a
@@ -1866,13 +1876,14 @@ trade predicate only narrows what **resolves** a trade line; the ordinary
 predicate of §8.2 stays in force as a screen, and the screen **ignores
 claims**: a trade line with any ordinary candidate, claimed by another row or
 not, but no trade candidate is queued ("no trade evidence in the matched
-entry"), never created, at proposal, at apply and in the read-back, and that
-candidate counts in the closing-balance candidate check (§10.3 step 7) as any
-candidate does. Conversely, an entry with a movement in a clearing account,
-or with a cost posting in an investment account, is evidence of a trade: a
-line that is not a trade line and finds such a candidate is queued
-("candidate is a trade"), so a fee of the same amount cannot take a trade's
-entry. The same predicates are used at
+entry"), never created, at proposal, at apply and in the read-back.
+Conversely, an entry with a movement in a clearing account, or with any
+posting held at cost (`{…}`), is evidence of a trade: a line that is not a
+trade line and finds such a candidate is queued ("candidate is a trade"), so
+a fee of the same amount cannot take a trade's entry. These screens decide
+only whether a row may be created or matched. The **closing-balance candidate
+check** (§10.3 step 7) is unchanged for every line, trade or not: it uses the
+ordinary predicate with its claim and cutoff filters. The same predicates are used at
 proposal, for a rebind, at apply and in the read-back.
 
 #### 18.2 S2: the units side
