@@ -532,9 +532,10 @@ accounts appears in two statements. Booking both sides double-books.
   for such a row the gate is decided before §12's currency check, so it does
   not abort the file.
   Only a **rule that decides the row** — `auto: true` and not overridden by
-  an ambiguity flag (§6) — or the user's saved edit can put a row out of
-  scope through its postings; a rule that only proposes is treated like a
-  model guess below. A kNN or LLM proposal the gate would exclude is
+  an ambiguity flag (§6) — can put a row out of scope through its postings;
+  a rule that only proposes is treated like a model guess below. A user who
+  sees that a row is really an FX leg marks it `s` (or `x`) and books it by
+  hand; the next run then offers that entry as its match (below). A kNN or LLM proposal the gate would exclude is
   queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
   the destination stays in review for the user to correct; `a` on it with the
   account unchanged aborts the parse (exit 5).
@@ -545,7 +546,10 @@ accounts appears in two statements. Booking both sides double-books.
   which writes nothing; it is validated, like every matched row, by running
   its match predicate again. Every `propose` run repeats the
   search for staged `out_of_scope` transfer legs, so a leg the user books by
-  hand later is offered as a match in the next review.
+  hand later is offered as a match in the next review; and a row the gate
+  excluded through a rule's postings is classified again whenever the
+  version tuple changes (a corrected rule), so a false exclusion returns to
+  review.
 - The reservation belongs to the **side the pairing keeps**. Whenever the
   correlator pairs two sides (a later statement brings the other side, or
   classification shows which side represents both movements), it moves the
@@ -1973,8 +1977,17 @@ ordinary predicate of §8.2 finds:
   row line of a queued trade line shows the clearing account, and `a` on it
   is always the create over the listed candidates; a trade line the trade
   predicate resolved is an ordinary `match_existing` row, not a queued one.
-  One decision per row: `a` on the row together with `m` on one of its
-  candidate lines aborts the parse (exit 5). While matching is paused in the
+  One decision per row: any status but `?` on the row (`a`, `s`, `x`)
+  together with `m` on one of its candidate lines aborts the parse (exit 5).
+  A row marked `a` must have **every** candidate line of its revision present
+  in the file; a missing one aborts the parse, so deleting a line cannot
+  hide a booking the create would duplicate. A change in the candidate set
+  (a new, removed or changed entry) re-proposes the row with a new
+  revision, so an older review of it cannot approve a create over a set it
+  never showed.
+  In the read-back, entries this batch created for its other rows are left
+  out of the count, as §10.3 step 6 leaves them out for ordinary matches;
+  every entry that existed before the batch still counts. While matching is paused in the
   settlement account for an orphaned claim (§8.2), `m` on a candidate of any
   row but the orphaned one aborts the parse too.
   `m` on one candidate line matches the row to that entry, also
