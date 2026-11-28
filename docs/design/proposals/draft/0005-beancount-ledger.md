@@ -259,7 +259,7 @@ Account paths are lists of components.
 |---|---|
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
-| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, a reader-computed **trade-evidence** flag (§18.1: a movement in a clearing account, a posting held at cost, or a priced posting in a commodity with `isin:` metadata), so the pipeline needs no commodity directives. |
+| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag (§18.1: a movement in a clearing account, a posting held at cost, or a priced posting in a commodity with `isin:` metadata), so the pipeline needs no commodity directives. |
 | `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
 
@@ -507,7 +507,9 @@ accounts appears in two statements. Booking both sides double-books.
     exactly one other currency, and the row is `out_of_scope` (an FX leg);
     none or several, and the row is queued and never pre-marked
     ("destination currency unknown"). The review shows the account and the
-    currency; the user's `a` on it, account unchanged, books it.
+    currency; the user's `a` on it, account unchanged, books it, and from
+    then on the row is eligible like any other (it may be the canonical
+    side).
   These checks decide **eligibility**: a row they put out of scope or queue is
   never chosen as the canonical side and holds no reservation, at proposal or
   at apply. It still counts as a possible counterpart for a **same-currency**
@@ -520,9 +522,13 @@ accounts appears in two statements. Booking both sides double-books.
   is parsed. An account the user typed over that the gate would put out of
   scope aborts the parse (exit 5), like an account whose currency is not
   allowed — also when `apply` parses a file that an earlier `decide`
-  accepted. A row whose accounts were not typed over and that the gate now
-  excludes (the configuration changed) is left out and reported, and the
-  rest of the batch goes on.
+  accepted. A change of the source configuration changes the version tuple,
+  so a review written before it is refused whole (exit 3, §10.3). Under a
+  still-valid tuple, a row whose accounts were not typed over and that the
+  gate now excludes (a newly admitted statement widened the account's
+  currencies) is left out and reported, and the rest of the batch goes on:
+  for such a row the gate is decided before §12's currency check, so it does
+  not abort the file.
   Only a **rule** or the user's saved edit can put a row out of scope
   through its postings. A kNN or LLM proposal the gate would exclude is
   queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
@@ -732,7 +738,8 @@ A failed read-back or assertion after writing restores the previous file
 Recorded per successful trial: rule-file hash, steering-document version,
 model ID and configuration, kNN index version, normaliser version, the
 producer strings of the statements used, the Beancount version, and the items
-proposal 0002 adds. Production refuses (exit 3) when the current tuple differs
+proposal 0002 adds — among them the statement-source configuration of §4.5,
+with its statement currencies and clearing accounts. Production refuses (exit 3) when the current tuple differs
 from the last validated one — at `propose`, and again at `decide` and `apply`
 before any decision is recorded (§10.3). A changed producer string means a converter
 plugin was updated; that can change every memo without any Autobook code
@@ -1895,9 +1902,9 @@ queued without taking a match. A line a trade rule matches is a
   split, when the trade rule is the rule that decides it. If any other rule
   or flag would decide the line otherwise — a higher tier (§6), an ambiguity
   flag, or another memo-pattern rule — the line is queued ("trade rule
-  conflicts") and never pre-marked. Its proposal is still worked out as for
-  a trade line (a match, or a create to the clearing account), and `a`
-  accepts that proposal as the row line shows it (below); the clearing
+  conflicts") and never pre-marked. It takes no match on its own and claims
+  nothing; it is decided like any queued trade line (below), with `m` on a
+  listed candidate or `a` as the clearing-account create; the clearing
   account is the only destination it may have. The review file
   shows the clearing account as fixed, like a split's source posting (§12),
   and the parser refuses another account on it (exit 5); apply checks it
@@ -1948,13 +1955,16 @@ ordinary predicate of §8.2 finds:
   never makes such an entry the row's match on its own.
 - **How the user decides it.** The review file lists the candidates under the
   row, one line each, with the ID scheme of §8.2's rebinding (`<row>.m<12 hex
-  of the content hash>`), and staging records that set with the row's
+  of the content hash>`) — the **claim-blind** set, the same one apply step 3
+  compares against; an entry claimed by another row is listed as claimed,
+  and `m` on it aborts the parse. Staging records that set with the row's
   revision, with each candidate's count: two candidates with the same
   content hash cannot be told apart, so `a` over them is refused (the row
   stays queued; the user writes the entry by hand or rejects the line). The
-  row line shows what `a` accepts: the clearing account (a create over the
-  listed candidates) or, where the trade predicate found the match, that
-  entry. One decision per row: `a` on the row together with `m` on one of its
+  row line of a queued trade line shows the clearing account, and `a` on it
+  is always the create over the listed candidates; a trade line the trade
+  predicate resolved is an ordinary `match_existing` row, not a queued one.
+  One decision per row: `a` on the row together with `m` on one of its
   candidate lines aborts the parse (exit 5). While matching is paused in the
   settlement account for an orphaned claim (§8.2), `m` on a candidate of any
   row but the orphaned one aborts the parse too.
@@ -2041,7 +2051,9 @@ the units the broker states as positions.
 trade shape (OFX signs units and totals per type, and bonds and options
 quote differently); trade date versus settlement date, for lot order,
 positions and matching; where fees go; the source-posting rule for a sale
-that reduces several lots; sales whose lot cost and proceeds are in different
+that reduces several lots; a gain that is a fraction of a cent (four units
+bought for 1.01 EUR, one sold for 1.00 EUR: the gain is 0.7475 EUR), exact or
+queued; sales whose lot cost and proceeds are in different
 currencies; the review-file rows; the staging columns; the `positions`
 contract; and its graduation tests.
 

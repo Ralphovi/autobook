@@ -108,8 +108,8 @@ converting documents is the driver's job, as for bank statements).
   replaced by 0005 and stays untouched; proposal 0005 §1, the README and the architecture
   chapters change in the same pull request as this ADR.
 - S1 costs almost nothing: the clearing account is a configured destination, reached by
-  rules like any other. It removes the largest group of `out_of_scope` lines from the
-  coverage and drift metrics.
+  rules like any other. The largest group of `out_of_scope` lines becomes ordinary lines,
+  counted in the coverage and drift metrics like every other line.
 - S2 and FX widen the writer's contract: postings with a cost or a price, units that are not
   cents, entries in two currencies. Each widening is a change to the entry-format
   specification and to the read-back and assertions, with its own graduation tests. The
