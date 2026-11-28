@@ -476,8 +476,8 @@ accounts appears in two statements. Booking both sides double-books.
   For a ledger account, the gate uses the **union** of its source's list and
   of every currency staging holds for it from admitted statements — their
   declared currencies (`statement_currency`, §11), balance currencies and
-  lines' currencies, a statement without lines or balances included — so a configuration that later narrows the list cannot make an
-  account look single-currency that is not. An account staging holds
+  lines' currencies, a statement without lines or balances included — so a configuration that later narrows the list cannot hide a currency an
+  admitted statement has shown for the account. An account staging holds
   admitted statements for counts as a source account here even after its
   mapping is removed from the configuration. A ledger account is the target
   of at most one configured source (a second mapping is a configuration
@@ -506,7 +506,8 @@ accounts appears in two statements. Booking both sides double-books.
     directive decides: exactly one currency, the line's, and it is booked;
     exactly one other currency, and the row is `out_of_scope` (an FX leg);
     none or several, and the row is queued and never pre-marked
-    ("destination currency unknown").
+    ("destination currency unknown"). The review shows the account and the
+    currency; the user's `a` on it, account unchanged, books it.
   These checks decide **eligibility**: a row they put out of scope or queue is
   never chosen as the canonical side and holds no reservation, at proposal or
   at apply. It still counts as a possible counterpart for a **same-currency**
@@ -669,7 +670,8 @@ an orphaned row, and the strict parser aborts on anything else (exit 5):
   is set again only after the read-back, so step 2 never drops the row on the
   strength of the old entry. The candidate line stays in the review file
   regenerated from it. An `m` under a row that is not orphaned aborts the parse
-  — except under a row already rebound (`match_source = rebound`) where the
+  — except on a candidate line listed under a queued trade line (§18.1),
+  which is handled as a rebind, and under a row already rebound (`match_source = rebound`) where the
   marked candidate's hash prefix is the recorded entry: that is the same
   rebind seen again. If the row is not yet applied (`apply --from` on the file
   `decide` already recorded), it counts as that row's approval; if it is
@@ -806,7 +808,8 @@ that review at all** (a line pasted from a newer review has no saved
 revision to check). Rows may be deleted or reordered; none may be added. An older review of a
 re-proposed row can therefore never pass as an account edit.
 **The batch is exactly the rows marked `a` in this file**, plus orphaned rows
-rebound in it with `m` (§8.2): an `m` on a candidate is that row's approval
+rebound in it with `m` (§8.2) and queued trade lines matched in it with `m`
+(§18.1): an `m` on a candidate is that row's approval
 of the match, so `apply --from FILE` validates a rebind from the same file. A row that an
 earlier `decide` left `approved` but that this file omits or no longer marks
 `a` is not booked, and returns to `pending`; a stored approval is never a
@@ -864,7 +867,10 @@ check, changes nothing, staging included.
    is searched again in its source account, against the ledger as loaded in
    step 1, with the full match predicate: an entry the user booked by hand
    after the proposal is a candidate, and the row is queued ("needs a match
-   decision") rather than duplicating it. **A created row
+   decision") rather than duplicating it. The one exception is a trade line
+   approved with `a` over the candidates its review listed (§18.1): it goes
+   on only if its candidates, counted ignoring claims, are still exactly that
+   set; any other candidate queues it as above. **A created row
    whose destination is another of the user's own accounts** (a transfer,
    also one the user made so by editing the account) is searched again too,
    in its source account and in its destination account, against the ledger
@@ -1437,6 +1443,8 @@ statements(
   closing_balance_date,                        -- the closing balance's as-of date (OFX
                                                -- LEDGERBAL DTASOF), which may differ from period_end
   closing_balance_time,                        -- its time of day if DTASOF carries one, else NULL
+  ofx_identity,                                -- the qualified OFX account identity admitted
+                                               -- (§4.5); a remap to another one is refused (§7)
   statement_currency,                          -- the statement's declared currency (CURDEF),
                                                -- kept also for a statement with no lines or
                                                -- balances; the FX-leg gate reads it (§7)
@@ -1756,6 +1764,8 @@ full. The classification, privacy and review-file rules there are unchanged.
   stated total (§18).
 - **No price or cost Autobook did not read.** Never a fetched quote or rate,
   never a rate applied to another amount, never rounding to make a sum work.
+  The one cost not taken from the statement is a sale's basis, which comes
+  from the lots the ledger holds.
 - **The ledger's booking reduces lots.** Autobook names the lots it reduces as
   the ledger's own booking method selects them, and queues an ambiguous
   reduction; it never chooses a booking method.
@@ -1837,8 +1847,10 @@ These rules bind every phase:
 - **Exact.** Currency amounts are integer cents, as everywhere; units are
   `Decimal` exactly as stated, never a float; weights sum to **exactly zero
   per currency**, checked by Autobook for the reason given in §10.3.
-- **What loads is what was stated.** An entry is written only in a form whose
-  loaded weights reproduce every stated amount exactly. Beancount turns a
+- **What loads is what was stated.** An entry is written only in a form that
+  loads exactly as stated: each posting's units as stated (`100.00 GBP`), each
+  weight equal to the stated total it stands for (`115.20 EUR`), and the
+  weights summing to exactly zero per currency. Beancount turns a
   total price (`@@`) or a total cost into a per-unit figure when it parses,
   and a per-unit figure that does not terminate loads slightly off with no
   error (a synthetic load of `3.00 GBP @@ 100.00 EUR` weighed
@@ -1919,7 +1931,7 @@ rebind (only candidates passing the trade predicate are listed), at apply and
 in the read-back:
 
 - **What resolves it.** A hand-written entry resolves a trade line through
-  `match_existing` only if, besides the net movement in the settlement
+  `match_existing` on its own only if, besides the net movement in the settlement
   account, it has an equal and opposite net movement in the same currency in
   that settlement account's clearing account (the **trade predicate**), and it
   is the line's only candidate under the ordinary predicate of §8.2, with that
@@ -1937,8 +1949,10 @@ in the read-back:
   of the content hash>`), and staging records that set with the row's
   revision. `m` on one candidate line matches the row to that entry, also
   one written without a clearing posting — the user's explicit decision,
-  checked like a rebind (the entry must still pass the ordinary predicate and
-  be unclaimed). `a` on the row books the clearing-account create **over
+  recorded and checked like a rebind (`match_source = rebound`): at apply,
+  in the read-back and in recovery the entry must pass the ordinary
+  predicate and be unclaimed by another row; the trade predicate does not
+  apply to it. `a` on the row books the clearing-account create **over
   exactly the listed candidates**: apply step 3 lets it through only if the
   ordinary candidates are still that set, and a new or changed candidate
   queues the row again. So an already-booked trade can be resolved without

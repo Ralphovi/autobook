@@ -421,7 +421,8 @@ one does not produce an error — it produces a wrong ledger.
   the file's decisions, so such a row is excluded also when a saved review
   file marks it `a` again. Every created row is searched again in its source
   account at apply, so an entry booked by hand after the proposal queues the
-  row instead of being duplicated.
+  row instead of being duplicated — except a trade line the user approved
+  over exactly the candidates its review listed (proposal 0005 §18.1).
 - **Undo is narrow.** Undo removes an entry only if its `autobook-id` is the
   proposal ID of a staged row with disposition `create` or `create_split` in
   that batch **and** the entry is in the owned file — assert both before

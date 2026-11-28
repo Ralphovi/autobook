@@ -70,7 +70,8 @@ The constraints that keep "the books must be correct at the end" true:
 
 - Autobook MUST NOT fetch, estimate or round its way to an exchange rate or a quote. A price
   or a cost comes only from amounts that the input states. Where they are not stated, the
-  line is queued.
+  line is queued. The one exception is a sale's basis, which comes from the lots the
+  ledger already holds.
 - Autobook MUST NOT write `price` or `commodity` directives, and MUST NOT choose a booking
   method. Commodities, their ISINs and the booking method are the user's, declared in the
   ledger. A commodity or ISIN the ledger does not declare is an admission failure for the
