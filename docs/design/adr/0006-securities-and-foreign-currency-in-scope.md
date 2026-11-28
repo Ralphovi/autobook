@@ -87,7 +87,9 @@ The constraints that keep "the books must be correct at the end" true:
   left to the settlement statement once its settlement line is applied, and returns to the
   queue if that line is undone.
 - Until a phase's build step lands, the lines it would book keep the disposition
-  `out_of_scope`, as now: the scope grows only with the code that books it.
+  `out_of_scope`, as now: the scope grows only with the code that books it. An investment
+  statement, which the parser cannot read before S2, is rejected whole at admission
+  instead, so it is checked again from the start when handed over after S2 lands.
 
 S1 is specified in proposal 0005 §18. S2 and FX each get a proposal of their own before
 their build step, bound by the constraints above and by the guarantees proposal 0005 §18

@@ -121,17 +121,16 @@ large language model (LLM) tail — after the structural checks:
 
 ```
 out_of_scope?             → disposition out_of_scope, stop (kinds known from the
-                            line alone; the FX-leg gate, which needs the
-                            postings, runs after classification below)
-trade rule matches?       → trade line: conflict check over every tier; its
-                            match_existing uses the trade predicate (§18.1)
-transfer?                 → match_existing in the source account (side booked
-                            in an earlier batch); else the canonical side of a
-                            pair in this batch; else queue "pending transfer"
-                            if the counterpart is pending; else book it from
-                            this side and record it in transfers_pending; stop
+                            line alone)
+trade rule matches?       → trade line: conflict check over creditor-ID, memo
+                            and ambiguity tiers; its match_existing uses the
+                            trade predicate (proposal 0005 §18.1)
+transfer or trade line:   → unique candidate (side booked in an earlier batch,
+match_existing in the       or an entry the user wrote): match, stop
+source account?
 creditor-ID rule fires?   → account or split spec, method=rule
-document-keyed rule fires? → account or split spec, method=rule
+document-keyed rule fires? → account or split spec, method=rule (not on a
+                            trade line)
 ambiguity flag?           → the row stays `?` whatever proposes below
 memo-pattern rule fires?  → account or split spec, method=rule
 kNN: distance ok AND margin ok?
@@ -139,9 +138,13 @@ kNN: distance ok AND margin ok?
 LLM enabled?              → constrained call, validated against the live
                             account list, method=llm, always `?`
 otherwise                 → queue
-then, for every proposal   → FX-leg gate on its postings, the transfer branch
-(and again on the saved     included (proposal 0005 §7): out_of_scope or
-review)                     queue
+FX-leg gate on the        → out_of_scope or queue (proposal 0005 §7); runs
+proposed postings           again on the saved review
+transfer?                 → the canonical side of a pair; else queue "pending
+                            transfer" if the counterpart is pending or not
+                            bookable; else book it from this side and record
+                            it in transfers_pending (never for a row the gate
+                            excluded)
 ```
 
 Tiers follow the precedence table in section 5.2 (proposal 0002 §5.1).

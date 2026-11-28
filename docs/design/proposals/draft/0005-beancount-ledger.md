@@ -126,8 +126,9 @@ carried the exclusion over; ADR-0006 ends it.
 
 S2 and FX need postings with a cost (`{…}`) or a price (`@@`), which the v1
 writer does not produce. Until a phase's build step lands, the lines it would
-book get the disposition `out_of_scope`: recorded, shown as skipped, kept out
-of the review queue, and **excluded from coverage and drift metrics**.
+book get the disposition `out_of_scope` (an investment statement, which v1
+cannot parse, is rejected whole instead, §18): recorded, shown as skipped,
+kept out of the review queue, and **excluded from coverage and drift metrics**.
 Otherwise the drift detector sees permanently low coverage and is tuned until
 it stops catching real drift. The same disposition marks the few investment
 transactions that are booked from another statement (§18.2).
@@ -464,8 +465,12 @@ accounts appears in two statements. Booking both sides double-books.
   Two lines in two currencies are never paired here; they are an FX pairing
   (§18.3), and `out_of_scope` until FX lands.
 - **A transfer leg in another currency is caught without its counterpart.**
-  The configuration names each source account's statement currency or
-  currencies. Every posting of a row into another of the user's source
+  The configuration names each source's statement currency or currencies.
+  For a ledger account, the gate uses the **union** of the lists of every
+  source mapped to it and of every currency staging holds admitted lines in
+  for it, so a configuration that later narrows the list, or two sources
+  sharing one account, cannot make an account look single-currency that is
+  not. Every posting of a row into another of the user's source
   accounts counts — the destination and every split posting, as proposed and
   as saved, by net movement per account and currency — and is checked at
   proposal and again at apply:
@@ -496,7 +501,9 @@ accounts appears in two statements. Booking both sides double-books.
   goes on.
   A leg the user has already booked by hand (with a price) resolves through
   `match_existing` like any hand-written entry. Nothing is written, so this
-  is not booking FX before its step lands.
+  is not booking FX before its step lands. Every `propose` run repeats the
+  search for staged `out_of_scope` transfer legs, so a leg the user books by
+  hand later is offered as a match in the next review.
 - The reservation belongs to the **side the pairing keeps**. Whenever the
   correlator pairs two sides (a later statement brings the other side, or
   classification shows which side represents both movements), it moves the
@@ -840,7 +847,7 @@ check, changes nothing, staging included.
    are one +100 movement), that net movement is searched for in its account,
    and a candidate queues the whole row. **Ambiguity first:** before any
    side is chosen, every created row's eligible transfer counterparts are
-   counted, in the batch and among staged rows, with the review's edits
+   counted (a row the FX-leg gate excludes still counts here, §7), in the batch and among staged rows, with the review's edits
    applied. A row with more than one — two equal debits from A to B and one
    credit from B to A — queues the whole group ("ambiguous transfer"); only
    one-to-one pairs go on to the choice below. **Batch-level:** every
@@ -1827,8 +1834,10 @@ settlement statement:
 A purchase or sale is recognised by a **trade rule**: a memo-pattern rule in
 the rules file (§6.1), scoped to one settlement account, whose destination is
 that account's clearing account and nothing else. Recognition is decided before
-correlation, together with conflict detection over every rule tier
-(document-keyed rules included), so the `match_existing` search of a trade
+correlation, together with conflict detection over the rule tiers known from
+the line (creditor-ID, memo patterns, ambiguity flags). Document-keyed rules
+(proposal 0002) do not apply to trade lines: a bill plays no part in a
+trade. So the `match_existing` search of a trade
 line already uses the trade predicate below, and a conflicting trade line is
 queued without taking a match. A line a trade rule matches is a
 **trade line**, and the binding goes both ways:
@@ -1878,7 +1887,8 @@ claims**: a trade line with any ordinary candidate, claimed by another row or
 not, but no trade candidate is queued ("no trade evidence in the matched
 entry"), never created, at proposal, at apply and in the read-back.
 Conversely, an entry with a movement in a clearing account, or with any
-posting held at cost (`{…}`), is evidence of a trade: a line that is not a
+posting held at cost (`{…}`) or carrying a price (`@`, `@@`) — a security
+converted without cost (§14) — is evidence of a trade: a line that is not a
 trade line and finds such a candidate is queued ("candidate is a trade"), so
 a fee of the same amount cannot take a trade's entry. These screens decide
 only whether a row may be created or matched. The **closing-balance candidate
@@ -2116,7 +2126,9 @@ like any other group and mostly become creditor-ID rules.
    in a currency its destination's statements do not carry is `out_of_scope`
    with or without its counterpart, also as one posting of a split; a
    transfer touching a multi-currency account is `out_of_scope` even with a
-   staged same-currency counterpart, and is not counted as a counterpart; a
+   staged same-currency counterpart; it is never canonical and holds no
+   reservation, but still queues its counterpart instead of letting it book
+   alone; a
    transfer into an unimported account whose `open` allows any currency is
    queued and not pre-marked; a fee claiming a hand-written trade does not
    hide it from the trade line's screen; a trade line whose only candidate has no

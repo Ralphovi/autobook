@@ -87,8 +87,9 @@ Securities and foreign-currency postings are in scope in phases
 proposal 0005 §18): the cash side of trades, booked to a clearing account, in
 v1; the units at cost from OFX investment statements, and transfers between
 accounts in different currencies, in later build steps. Autobook never fetches
-a price or an exchange rate and never chooses a booking method: it books only
-the amounts the statements state. Foreign-currency spending that the bank
+a quote or an exchange rate and never chooses a booking method: prices, costs
+and conversions come only from amounts the statements state, and a sale's
+basis from the lots already in the ledger. Foreign-currency spending that the bank
 already debited in the account's currency is an ordinary line.
 
 ## Related projects
