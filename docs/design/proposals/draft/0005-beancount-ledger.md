@@ -1897,8 +1897,8 @@ queued without taking a match. A line a trade rule matches is a
   flag, or another memo-pattern rule — the line is queued ("trade rule
   conflicts") and never pre-marked. Its proposal is still worked out as for
   a trade line (a match, or a create to the clearing account), and `a`
-  accepts that proposal; the clearing account is the only destination it
-  may have. The review file
+  accepts that proposal as the row line shows it (below); the clearing
+  account is the only destination it may have. The review file
   shows the clearing account as fixed, like a split's source posting (§12),
   and the parser refuses another account on it (exit 5); apply checks it
   again in step 3;
@@ -1926,9 +1926,11 @@ statement's currency; nothing else in §10 changes for them. The clearing
 account then holds the cash of trades whose units are not booked yet; before
 S2 the user books the units by hand against it.
 
-**A trade line matches only a trade.** Three rules, used at proposal, for a
-rebind (only candidates passing the trade predicate are listed), at apply and
-in the read-back:
+**A trade line matches only a trade.** These rules hold at proposal, at
+apply and in the read-back. The trade predicate decides only **automatic**
+resolution; the candidates listed for the user to choose from — under a
+queued trade line, or under an orphaned one being rebound — are those the
+ordinary predicate of §8.2 finds:
 
 - **What resolves it.** A hand-written entry resolves a trade line through
   `match_existing` on its own only if, besides the net movement in the settlement
@@ -1947,7 +1949,16 @@ in the read-back:
 - **How the user decides it.** The review file lists the candidates under the
   row, one line each, with the ID scheme of §8.2's rebinding (`<row>.m<12 hex
   of the content hash>`), and staging records that set with the row's
-  revision. `m` on one candidate line matches the row to that entry, also
+  revision, with each candidate's count: two candidates with the same
+  content hash cannot be told apart, so `a` over them is refused (the row
+  stays queued; the user writes the entry by hand or rejects the line). The
+  row line shows what `a` accepts: the clearing account (a create over the
+  listed candidates) or, where the trade predicate found the match, that
+  entry. One decision per row: `a` on the row together with `m` on one of its
+  candidate lines aborts the parse (exit 5). While matching is paused in the
+  settlement account for an orphaned claim (§8.2), `m` on a candidate of any
+  row but the orphaned one aborts the parse too.
+  `m` on one candidate line matches the row to that entry, also
   one written without a clearing posting — the user's explicit decision,
   recorded and checked like a rebind (`match_source = rebound`): at apply,
   in the read-back and in recovery the entry must pass the ordinary
