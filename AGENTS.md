@@ -460,6 +460,11 @@ one does not produce an error — it produces a wrong ledger.
   5. kNN (k-nearest-neighbours, both gates);
   6. LLM (large language model, the tail).
 
+  Outside the table, as structural checks: trade recognition (a trade rule
+  decides its line, a conflicting tier queues it, document-keyed rules do not
+  apply to it) and the FX-leg gate, whose `out_of_scope` decides over the
+  ordinary currency queue (proposal 0005 §6, §7, §18.1).
+
   A rule's `priority` orders rules **within** a tier only, never across tiers.
   The rule builder reports conflicts between any two tiers on historical rows.
   `auto` is a field on every rule: default `true`, except document-keyed rules,

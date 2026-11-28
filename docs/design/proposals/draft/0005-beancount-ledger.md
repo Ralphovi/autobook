@@ -351,6 +351,13 @@ stated in full in proposal 0002 §5.1:
 5. kNN, both gates;
 6. LLM, the tail.
 
+Two structural checks sit outside the table, like the currency and open-date
+checks: **trade recognition** (§18.1) — a line a trade rule matches is
+decided by that rule, any other tier that would decide it otherwise queues
+it, and document-keyed rules do not apply to it — and the **FX-leg gate**
+(§7), whose `out_of_scope` decides over the ordinary "currency not allowed"
+queue when both apply.
+
 A rule's `priority` orders rules within a tier only.
 
 #### 6.1 Rules
@@ -470,7 +477,9 @@ accounts appears in two statements. Booking both sides double-books.
   of every currency staging holds for it from admitted statements — their
   balance currencies and their lines' currencies, a statement without lines
   included — so a configuration that later narrows the list cannot make an
-  account look single-currency that is not. A ledger account is the target
+  account look single-currency that is not. An account staging holds
+  admitted statements for counts as a source account here even after its
+  mapping is removed from the configuration. A ledger account is the target
   of at most one configured source (a second mapping is a configuration
   error, exit 2), because dedup keys bank IDs by source account (§5).
   Configured **clearing accounts** (§18.1) are not transfer destinations: the
@@ -489,10 +498,11 @@ accounts appears in two statements. Booking both sides double-books.
     only by matching an entry the user wrote (below), or through FX;
   - a posting into an asset or liability account that is **not** a
     configured source — one of the user's accounts whose statements are not
-    imported — has no statement currency to check against. It is booked only
-    if that account's `open` directive declares exactly one currency, the
-    line's; otherwise the row is queued and never pre-marked ("destination
-    currency unknown").
+    imported — has no statement currency to check against. Its `open`
+    directive decides: exactly one currency, the line's, and it is booked;
+    exactly one other currency, and the row is `out_of_scope` (an FX leg);
+    none or several, and the row is queued and never pre-marked
+    ("destination currency unknown").
   These checks decide **eligibility**: a row they put out of scope or queue is
   never chosen as the canonical side and holds no reservation, at proposal or
   at apply. It still counts as a possible counterpart for a **same-currency**
@@ -501,14 +511,19 @@ accounts appears in two statements. Booking both sides double-books.
   transfer is queued ("counterpart not bookable") rather than booked alone,
   since it may not represent both movements.
   The gate runs once the row's postings are known, after classification and
-  again on the saved review. In the review file, an account typed over that
-  the gate would put out of scope aborts the parse (exit 5), like an account
-  whose currency is not allowed; a row the gate newly excludes at apply (the
-  configuration changed) is left out and reported, and the rest of the batch
-  goes on.
+  again on the saved review, under the configuration in force when the file
+  is parsed. An account the user typed over that the gate would put out of
+  scope aborts the parse (exit 5), like an account whose currency is not
+  allowed — also when `apply` parses a file that an earlier `decide`
+  accepted. A row whose accounts were not typed over and that the gate now
+  excludes (the configuration changed) is left out and reported, and the
+  rest of the batch goes on.
   A leg the user has already booked by hand (with a price) resolves through
   `match_existing` like any hand-written entry. Nothing is written, so this
-  is not booking FX before its step lands. Every `propose` run repeats the
+  is not booking FX before its step lands. The create checks of §10.3 step 3
+  (the currency on both accounts, the raw sum) do not apply to a matched row,
+  which writes nothing; it is validated, like every matched row, by running
+  its match predicate again. Every `propose` run repeats the
   search for staged `out_of_scope` transfer legs, so a leg the user books by
   hand later is offered as a match in the next review.
 - The reservation belongs to the **side the pairing keeps**. Whenever the
@@ -1596,7 +1611,7 @@ does not guess.
 | Account names | Beancount allows letters (umlauts included), digits and dashes, and each component must start with a capital or a digit. Spaces and punctuation must go. The converter proposes a rename table; it must be one-to-one. |
 | Top-level accounts outside the five roots | Opening-balance and Imbalance accounts sit at the top level in GnuCash and must move under a root. |
 | Transactions on the Imbalance account | Carry them to an explicit account, resolve them in GnuCash first, or hand them to Autobook as pending lines (see *Open questions*). |
-| Securities | Hold at cost with lots, which needs a booking method and gain postings GnuCash never recorded; or hold without cost and convert at each transaction's total price, which reproduces GnuCash's values exactly where the loaded weight equals the total (§18: a total price that does not divide exactly loads slightly off without an error); a transaction where it does not is listed in the decision file and needs another representation, or the conversion fails. S2 (§18.2) reduces lots that exist in the ledger, so an account whose units S2 is to book must be held at cost, with each commodity's ISIN as `isin:` metadata. |
+| Securities | Every security commodity carries its ISIN as `isin:` metadata, which S1's trade screen (§18.1) and S2 rely on. Hold at cost with lots, which needs a booking method and gain postings GnuCash never recorded; or hold without cost and convert at each transaction's total price, which reproduces GnuCash's values exactly where the loaded weight equals the total (§18: a total price that does not divide exactly loads slightly off without an error); a transaction where it does not is listed in the decision file and needs another representation, or the conversion fails. S2 (§18.2) reduces lots that exist in the ledger, so an account whose units S2 is to book must be held at cost, with each commodity's ISIN as `isin:` metadata. |
 | Splits with a value but a zero amount | GnuCash allows a split worth an amount in the transaction currency with zero units of the account's own commodity. Beancount cannot express it; each pattern needs a target. |
 | Reconcile state, `online_id`, memo | Drop, or keep as posting metadata. `online_id` should be kept: it is the bank's ID for lines already booked, and dedup can use it. |
 | Placeholder and unused accounts | Open them, or leave them out. Open dates come from first use. |
@@ -1894,10 +1909,11 @@ claims**: a trade line with any ordinary candidate, claimed by another row or
 not, but no trade candidate is queued ("no trade evidence in the matched
 entry"), never created, at proposal, at apply and in the read-back.
 Conversely, an entry with a movement in a clearing account, with any posting
-held at cost (`{…}`), or with a priced posting (`@`, `@@`) in an account
-that is **not** one of the user's source accounts — a security converted
-without cost (§14) — is evidence of a trade. A priced posting in a source
-account is a currency conversion (§18.3) and is not: a line that is not a
+held at cost (`{…}`), or with a priced posting (`@`, `@@`) whose units are a
+commodity the ledger declares with `isin:` metadata — a security converted
+without cost (§14) — is evidence of a trade. A priced posting in any other
+commodity is a currency conversion (§18.3) and is not, whether or not its
+account's statements are imported: a line that is not a
 trade line and finds such a candidate is queued ("candidate is a trade"), so
 a fee of the same amount cannot take a trade's entry. These screens decide
 only whether a row may be created or matched. The **closing-balance candidate
