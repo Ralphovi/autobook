@@ -548,10 +548,10 @@ accounts appears in two statements. Booking both sides double-books.
   which writes nothing; it is validated, like every matched row, by running
   its match predicate again. Every `propose` run repeats the
   search for staged `out_of_scope` transfer legs, so a leg the user books by
-  hand later is offered as a match in the next review; and a row the gate
-  excluded through a rule's postings is classified again whenever the
-  version tuple changes (a corrected rule), so a false exclusion returns to
-  review.
+  hand later is offered as a match in the next review; and every `propose`
+  run classifies again, and runs the gate again on, every row the gate
+  excluded through a rule's postings, so a corrected rule or a corrected
+  `open` directive returns a false exclusion to review.
 - The reservation belongs to the **side the pairing keeps**. Whenever the
   correlator pairs two sides (a later statement brings the other side, or
   classification shows which side represents both movements), it moves the
@@ -901,7 +901,10 @@ check, changes nothing, staging included.
    in its source account and in its destination account, against the ledger
    as loaded in step 1: if either search finds a candidate, the transfer may
    already be booked, and the row is queued ("needs a match decision"), never
-   created. This duplicate screen **ignores claims**: an entry already
+   created — except a row with an approved candidate set (§18.1), for which
+   the exact-set comparison above replaces this veto: a candidate in that set
+   does not queue it, any other candidate does; the other transfer checks
+   still run. This duplicate screen **ignores claims**: an entry already
    claimed for the searched account (a transfer whose other side booked it)
    still counts as a candidate here, because it may be this very transfer; it
    only queues the row and never becomes the row's match. The same holds for **every split posting** to another of the
@@ -1135,7 +1138,9 @@ the owned file after the replace, the owned file's previous content, the path
 of the temporary file (which holds the swapped-out content after the exchange),
 the errors the first load reported, the first load's balance of every
 account, and the owned file's mode, owner and group as last checked before
-the exchange. It is removed only after staging is updated.
+the exchange, and for each row with an approved candidate set (§18.1) the
+review ID and revision that set belongs to, so recovery compares against the
+set the user approved. It is removed only after staging is updated.
 
 **Durability.** A journal that can be lost while the exchange survives is no
 journal, and a half-written journal blocks every command without telling
@@ -1523,7 +1528,8 @@ reviews(
 )
 
 candidate_sets(
-  review_id, source_account, line_key,         -- PK; a row the trade screens queued (§18.1)
+  review_id, source_account, line_key,         -- PK; every trade-screen row of the review (§18.1),
+                                               -- queued or a plain trade create
   revision                                     -- a row here with no candidate_entries is an
                                                -- explicit empty set; no row here, no override
 )
@@ -1957,13 +1963,15 @@ reported by `autobook status`, never rebooked.
 A trade line whose clearing account is not open on the line's date is queued
 ("clearing account not open") and shows `(none)`, like any row without a
 usable destination (§8.1): it may be saved unchanged, and `a` on it aborts
-the parse.
+the parse. `m` on one of its listed candidates stays available, since a
+match writes no clearing posting.
 
 A settlement line no trade rule matches is an ordinary line, decided by the
 user like any other. The other settlement lines (dividends, tax, fees,
 interest) are classified like every line, mostly by memo rules mined from
-history (proposal 0004). All of them are ordinary two-posting entries in the
-statement's currency; nothing else in §10 changes for them. The clearing
+history (proposal 0004), in the line's effective currency, and may be splits
+like any other line; only a trade line is fixed to two postings. Nothing
+else in §10 changes for them. The clearing
 account then holds the cash of trades whose units are not booked yet; before
 S2 the user books the units by hand against it.
 
@@ -1992,8 +2000,8 @@ ordinary predicate of §8.2 finds:
   because of a trade — a trade line with candidates, and a line that is not
   a trade line whose candidate is a trade (below), such as a fee of the same
   amount: `a` on such a fee books it as an ordinary create over the listed
-  candidates. Each candidate line shows the entry's date, narration and
-  every posting (account, amount, currency, and any cost, lot date or
+  candidates. Each candidate line shows the entry's date, payee, narration
+  and every posting (account, amount, currency, and any cost, lot date or
   price); its ID carries the entry's content hash, so a changed entry is a
   changed candidate. For a row whose destination is another of the user's
   accounts, the listed set covers the candidates of both searches of §10.3

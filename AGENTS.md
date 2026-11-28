@@ -351,7 +351,9 @@ one does not produce an error — it produces a wrong ledger.
   waits ("pending transfer") while the fee-bearing side is still undecided. Apply also searches again, in both accounts against the live ledger,
   for every created row whose destination, or any split posting, is one of
   the user's own accounts (split postings summed per account and currency), and queues it
-  if a search finds a candidate. This screen ignores claims: an
+  if a search finds a candidate (for a row with an approved candidate set,
+  proposal 0005 §18.1, only a candidate outside that set queues it). This
+  screen ignores claims: an
   entry already claimed in that account still queues the row, though it never
   becomes the row's match. The second
   side of a transfer whose first side was booked in an earlier batch resolves
