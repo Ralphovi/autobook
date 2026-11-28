@@ -260,7 +260,7 @@ Account paths are lists of components.
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag (§18.1: a movement in a clearing account, a posting held at cost, or a priced posting in a commodity with `isin:` metadata), so the pipeline needs no commodity directives. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a create over listed candidates (§18.1), the approved candidate set (content hashes with counts; absent means no override, an empty set is not one); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
 
 #### 4.5 Configuration
@@ -289,7 +289,8 @@ reason recorded and no line staged, if:
 - the qualified account identity is not in the configuration, or matches more
   than one configured source;
 - the statement's currency, or **any line's** effective currency (a line may
-  carry its own), is not one the ledger account's `open` directive declares,
+  carry its own), or the currency of a stated balance, is not one the ledger
+  account's `open` directive declares,
   or not one the configuration lists as that source's statement currencies
   (§4.5), so an admitted statement never contradicts the list the FX-leg gate
   relies on (§7);
@@ -684,7 +685,8 @@ an orphaned row, and the strict parser aborts on anything else (exit 5):
   is set again only after the read-back, so step 2 never drops the row on the
   strength of the old entry. The candidate line stays in the review file
   regenerated from it. An `m` under a row that is not orphaned aborts the parse
-  — except on a candidate line listed under a queued trade line (§18.1),
+  — except on a candidate line listed under a row the trade screens queued
+  (§18.1: a trade line, or a line whose candidate is a trade),
   which is handled as a rebind, and under a row already rebound (`match_source = rebound`) where the
   marked candidate's hash prefix is the recorded entry: that is the same
   rebind seen again. If the row is not yet applied (`apply --from` on the file
@@ -823,13 +825,16 @@ that review at all** (a line pasted from a newer review has no saved
 revision to check). Rows may be deleted or reordered; none may be added. An older review of a
 re-proposed row can therefore never pass as an account edit.
 **The batch is exactly the rows marked `a` in this file**, plus orphaned rows
-rebound in it with `m` (§8.2) and queued trade lines matched in it with `m`
-(§18.1): an `m` on a candidate is that row's approval
+rebound in it with `m` (§8.2) and rows the trade screens queued that are
+matched in it with `m` (§18.1): an `m` on a candidate is that row's approval
 of the match, so `apply --from FILE` validates a rebind from the same file. A row that an
 earlier `decide` left `approved` but that this file omits or no longer marks
 `a` is not booked, and returns to `pending` — the same for a match an
 earlier `decide` recorded from an `m` that this file no longer carries: the
-recorded match is cleared, and the row is decided by this file alone; a stored approval is never a
+recorded match is cleared and the row is decided by this file alone. For an
+orphaned row the earlier `m` had rebound, clearing restores the orphaned
+claim (the old `matched_entry` from `human_correction`), so matching in the
+account stays paused until a rebind passes apply or the row is rejected; a stored approval is never a
 substitute for the file being applied. It holds the lock until staging is
 updated after step 7 or 8. A run that cannot take the lock, or refuses in recovery or the pre-image
 check, changes nothing, staging included.
@@ -1572,9 +1577,9 @@ the parse.
 
 Status: `a` accept, `?` needs a decision, `s` skip, `x` reject (recorded as a
 negative example), and `m` on a candidate line under an orphaned row, which
-rebinds it (§8.2), or under a queued trade line, which matches it (§18.1); a
-row takes one decision, so `a` on a trade row with `m` on one of its
-candidate lines aborts the parse. Change an account by typing over it. Rows that passed the
+rebinds it (§8.2), or under a row the trade screens queued, which matches it
+(§18.1); a row takes one decision, so any status but `?` on such a row with
+`m` on one of its candidate lines aborts the parse. Change an account by typing over it. Rows that passed the
 gates are pre-marked `a`; everything else is `?`.
 
 - **Saving is approving** every row marked `a`, with the account, amount,
@@ -1912,7 +1917,9 @@ queued without taking a match. A line a trade rule matches is a
 **trade line**, and the binding goes both ways:
 
 - a trade line is a two-posting `create` to the clearing account, never a
-  split, when the trade rule is the rule that decides it. If any other rule
+  split, when the trade rule is the rule that decides it. A trade rule with
+  `auto: false` still recognises the line and fixes its destination, but the
+  row is never pre-marked, a found match included. If any other rule
   or flag would decide the line otherwise — a higher tier (§6), an ambiguity
   flag, or another memo-pattern rule — the line is queued ("trade rule
   conflicts") and never pre-marked. It takes no match on its own and claims
