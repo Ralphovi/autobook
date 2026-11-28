@@ -260,7 +260,7 @@ Account paths are lists of components.
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag (§18.1: a movement in a clearing account, a posting held at cost, or a priced posting in a commodity with `isin:` metadata), so the pipeline needs no commodity directives. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a match, its **mode** (automatic trade match with its clearing account, a candidate the user chose with `m`, or an ordinary match), so apply, the read-back and recovery repeat the check it was approved under; for a create over listed candidates (§18.1), the approved candidate set (content hashes with counts; absent for an ordinary create, an explicit empty set for a trade-screen create proposed with no candidates); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a match how it was decided, and for a create approved over shown candidates the candidates it covers (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
 
 #### 4.5 Configuration
@@ -687,9 +687,8 @@ an orphaned row, and the strict parser aborts on anything else (exit 5):
   is set again only after the read-back, so step 2 never drops the row on the
   strength of the old entry. The candidate line stays in the review file
   regenerated from it. An `m` under a row that is not orphaned aborts the parse
-  — except on a candidate line listed under a row the trade screens queued
-  (§18.1: a trade line, or a line whose candidate is a trade),
-  which is handled as a rebind, and under a row already rebound (`match_source = rebound`) where the
+  — except under a row the trade screens of §18.1 queued, where the user's
+  choice of a candidate is that row's match decision, and under a row already rebound (`match_source = rebound`) where the
   marked candidate's hash prefix is the recorded entry: that is the same
   rebind seen again. If the row is not yet applied (`apply --from` on the file
   `decide` already recorded), it counts as that row's approval; if it is
@@ -891,21 +890,16 @@ check, changes nothing, staging included.
    is searched again in its source account, against the ledger as loaded in
    step 1, with the full match predicate: an entry the user booked by hand
    after the proposal is a candidate, and the row is queued ("needs a match
-   decision") rather than duplicating it. **Every create of a trade line**,
-   and of a line queued because its candidate is a trade, is checked with
-   the claim-blind count of §18.1 instead: it goes on only if its
-   candidates, counted ignoring claims, are still exactly the set its review
-   recorded — an explicit empty set for a trade line proposed with none —
-   and any other candidate queues it as above. **A created row
+   decision") rather than duplicating it. A create the user approved over
+   the candidates its review showed (§18.1) is checked against exactly those
+   candidates instead, and any difference queues it. **A created row
    whose destination is another of the user's own accounts** (a transfer,
    also one the user made so by editing the account) is searched again too,
    in its source account and in its destination account, against the ledger
    as loaded in step 1: if either search finds a candidate, the transfer may
    already be booked, and the row is queued ("needs a match decision"), never
-   created — except a row with an approved candidate set (§18.1), for which
-   the exact-set comparison above replaces this veto: a candidate in that set
-   does not queue it, any other candidate does; the other transfer checks
-   still run. This duplicate screen **ignores claims**: an entry already
+   created — for a create approved over shown candidates (§18.1), any
+   candidate it was not approved over; the other transfer checks still run. This duplicate screen **ignores claims**: an entry already
    claimed for the searched account (a transfer whose other side booked it)
    still counts as a candidate here, because it may be this very transfer; it
    only queues the row and never becomes the row's match. The same holds for **every split posting** to another of the
@@ -1139,9 +1133,8 @@ the owned file after the replace, the owned file's previous content, the path
 of the temporary file (which holds the swapped-out content after the exchange),
 the errors the first load reported, the first load's balance of every
 account, and the owned file's mode, owner and group as last checked before
-the exchange, and for each row with an approved candidate set (§18.1) the
-review ID and revision that set belongs to, so recovery compares against the
-set the user approved. It is removed only after staging is updated.
+the exchange, and what recovery needs to check a create approved over shown
+candidates (§18.1). It is removed only after staging is updated.
 
 **Durability.** A journal that can be lost while the exchange survives is no
 journal, and a half-written journal blocks every command without telling
@@ -1528,19 +1521,6 @@ reviews(
   version_tuple, row_revisions, ts             -- the tuple and each listed row's revision when written
 )
 
-candidate_sets(
-  review_id, source_account, line_key,         -- PK; every trade-screen row of the review (§18.1),
-                                               -- queued or a plain trade create
-  revision                                     -- a row here with no candidate_entries is an
-                                               -- explicit empty set; no row here, no override
-)
-
-candidate_entries(
-  review_id, source_account, line_key,
-  content_hash, count,                         -- what apply and recovery compare against
-  rendering                                    -- the line as shown; the parser compares it
-)
-
 operations(
   operation_id,                                -- PK; a ULID per apply or undo attempt, also in its journal
   batch, operation,                            -- apply | undo; a batch applied, undone and applied
@@ -1599,8 +1579,8 @@ the parse.
 Status: `a` accept, `?` needs a decision, `s` skip, `x` reject (recorded as a
 negative example), and `m` on a candidate line under an orphaned row, which
 rebinds it (§8.2), or under a row the trade screens queued, which matches it
-(§18.1); a row takes one decision, so any status but `?` on such a row with
-`m` on one of its candidate lines aborts the parse. Change an account by typing over it. Rows that passed the
+(§18.1; the review-file specification fixes the details); a row takes one
+decision. Change an account by typing over it. Rows that passed the
 gates are pre-marked `a`; everything else is `?`.
 
 - **Saving is approving** every row marked `a`, with the account, amount,
@@ -1947,9 +1927,8 @@ queued without taking a match. A line a trade rule matches is a
   or flag would decide the line otherwise — a higher tier (§6), an ambiguity
   flag, or another memo-pattern rule — the line is queued ("trade rule
   conflicts") and never pre-marked. It takes no match on its own and claims
-  nothing; it is decided like any queued trade line (below), with `m` on a
-  listed candidate or `a` as the clearing-account create; the clearing
-  account is the only destination it may have. The review file
+  nothing; the user decides it like any queued trade line (below), and the
+  clearing account is the only destination it may have. The review file
   shows the clearing account as fixed, like a split's source posting (§12),
   and the parser refuses another account on it (exit 5); apply checks it
   again in step 3;
@@ -1967,8 +1946,8 @@ reported by `autobook status`, never rebooked.
 A trade line whose clearing account is not open on the line's date is queued
 ("clearing account not open") and shows `(none)`, like any row without a
 usable destination (§8.1): it may be saved unchanged, and `a` on it aborts
-the parse. `m` on one of its listed candidates stays available, since a
-match writes no clearing posting.
+the parse. Matching it to a candidate stays possible, since a match writes
+no clearing posting.
 
 A settlement line no trade rule matches is an ordinary line, decided by the
 user like any other. The other settlement lines (dividends, tax, fees,
@@ -1979,112 +1958,55 @@ else in §10 changes for them. The clearing
 account then holds the cash of trades whose units are not booked yet; before
 S2 the user books the units by hand against it.
 
-**A trade line matches only a trade.** These rules hold at proposal, at
-apply and in the read-back. The trade predicate decides only **automatic**
-resolution. The candidates listed for the user to choose from under a row
-the trade screens queued are the **claim-blind** set of the ordinary
-predicate of §8.2 (claimed entries listed as such and not eligible for
-`m`); under an orphaned trade line being rebound, §8.2's rebind list:
+**A trade line matches only a trade.** These rules bind at proposal, at
+apply, in the read-back and in recovery; how they are represented is left
+to the review-file specification (below).
 
-- **What resolves it.** The candidates are counted first, **ignoring
-  claims**. A hand-written entry resolves a trade line through
-  `match_existing` on its own only if it is the line's only candidate by that
-  count, is not claimed by another row, and, besides the net movement in the
-  settlement account, has an equal and opposite net movement in the same
-  currency in that settlement account's clearing account (the **trade
-  predicate**). An entry with the right cash amount and no such
-  movement (a trade written in full from the settlement account, with its
-  units, included) is not evidence of this trade.
-- **What queues it.** A trade line with an ordinary candidate that does not
-  resolve it — no clearing movement, or a second candidate — is queued ("no
-  trade evidence in the matched entry", "ambiguous trade match"), never
-  pre-marked. As at apply step 3 for transfers, this screen counts entries
-  already claimed for the account too, since one may be this very trade; it
-  never makes such an entry the row's match on its own.
-- **How the user decides it.** The same mechanism serves every row queued
-  because of a trade — a trade line with candidates, and a line that is not
-  a trade line whose candidate is a trade (below), such as a fee of the same
-  amount: `a` on such a fee books it as an ordinary create over the listed
-  candidates. Each candidate line shows the entry's date, payee, narration
-  and every posting (account, amount, currency, and any cost, lot date or
-  price); its ID carries the entry's content hash, so a changed entry is a
-  changed candidate. For a row whose destination is another of the user's
-  accounts, the listed set covers the candidates of both searches of §10.3
-  step 3 (source and destination), so the create over it is not blocked by
-  a candidate the user has seen, and still is by any other. A candidate
-  found only in the destination account cannot be this row's match: it is
-  listed for `a` but takes no `m` (an `m` on it aborts the parse). The review file
-  lists the candidates under the row, one line each, with the ID scheme of §8.2's rebinding (`<row>.m<12 hex
-  of the content hash>`) — the **claim-blind** set, the same one apply step 3
-  compares against; an entry claimed by another row is listed as claimed,
-  and `m` on it aborts the parse. Staging records that set with the row's
-  revision, with each candidate's count. Entries with the same content hash
-  cannot be told apart: they are listed as **one** line with their count,
-  which takes no status (`m` or `a` on that row aborts the parse), so the row
-  stays queued and the rest of the file applies; the user writes the entry by
-  hand or rejects the line. The
-  row line of a queued trade line shows the clearing account, and `a` on it
-  is always the clearing-account create over the listed candidates; `a` on a
-  row that is not a trade line (a fee) is the create its row line shows, to
-  its own destination, never the clearing account; a trade line the trade
-  predicate resolved is an ordinary `match_existing` row, not a queued one.
-  One decision per row: any status but `?` on the row (`a`, `s`, `x`)
-  together with `m` on one of its candidate lines aborts the parse (exit 5).
-  A row marked `a` must have **every** candidate line of its revision present
-  in the file; a missing one aborts the parse, so deleting a line cannot
-  hide a booking the create would duplicate. Candidate lines are read-only:
-  the parser compares every field it shows (date, payee, narration,
-  postings) with
-  what staging recorded for that revision, and any difference aborts the
-  parse. A row staging holds as `applied` keeps its decision: the same
-  decision again is a no-op, any other (an `m` after a create, an `a` after
-  a match) aborts the parse; changing it needs `autobook undo` first. The
-  orphan repair of §8.2 (`m` to rebind an orphaned row, or `x` on it) is not
-  such a change and works as there. An edited destination that changes the candidate set queues the row at apply; the next review
-  keeps the user's edited destination and lists its candidate set. A change
-  in the candidate set
-  (a new, removed or changed entry) re-proposes the row with a new
-  revision, so an older review of it cannot approve a create over a set it
-  never showed.
-  In the read-back and in recovery **every** count of this section — for an
-  automatic match and for a create over listed candidates — covers only
-  entries that **existed before the batch**: every entry this batch created, in any account and for any row
-  (this row's own create included, which is validated by its proposal ID as
-  every created row is), is left out of it. This is the candidate set rule;
-  the claims of §10.3 step 6 do not change it. While matching is paused in a
-  row's source account for an orphaned claim (§8.2) — any source account,
-  not only a settlement account — `m` on a candidate of any row but the
-  orphaned one aborts the parse too. The pause is judged on the decisions of
-  the file being applied, after an earlier repair that this file omits has
-  restored its orphan (§10.3). For a row not yet applied, the file
-  being applied decides: a different candidate than an earlier `decide`
-  recorded replaces it, and the earlier claim is released in the same
-  transaction; §8.2's abort on a different candidate holds for orphan
-  rebinds only.
-  `m` on one candidate line matches the row to that entry, also
-  one written without a clearing posting — the user's explicit decision,
-  recorded and checked like a rebind (`match_source = rebound`): at apply,
-  in the read-back and in recovery the entry must pass the ordinary
-  predicate and be unclaimed by another row; the trade predicate does not
-  apply to it. `a` on the row books the clearing-account create **over
-  exactly the listed candidates**: apply step 3 lets it through only if the
-  ordinary candidates are still that set, and a new or changed candidate
-  queues the row again. So an already-booked trade can be resolved without
-  writing, and a second trade of the same amount can still be booked.
+- **What resolves it automatically.** Its ordinary candidates (§8.2),
+  counted **ignoring claims**, are exactly one; that entry is not claimed by
+  another row; and besides the net movement in the settlement account it has
+  an equal and opposite net movement in the same currency in that settlement
+  account's clearing account (the **trade predicate**). An entry with the
+  right cash amount and no such movement — a trade written in full from the
+  settlement account included — is not evidence of this trade.
+- **What queues it.** Any other candidate situation: a candidate without a
+  clearing movement, a second candidate (claimed or not), or a conflict
+  (above). Such a row is never pre-marked and never booked automatically.
 - **What other lines may not take.** An entry with a movement in a clearing
-  account, with any posting held at cost (`{…}`), or with a priced posting
-  (`@`, `@@`) whose units are a commodity the ledger declares with `isin:`
-  metadata — a security converted without cost (§14) — is evidence of a
-  trade. A priced posting in any other commodity is a currency conversion
-  (§18.3) and is not, whether or not its account's statements are imported.
-  A line that is not a trade line and finds such a candidate is queued
-  ("candidate is a trade"), so a fee of the same amount cannot take a trade's
-  entry. The reader computes this flag per candidate in `existing` (§4.4).
+  account, with a posting held at cost (`{…}`), or with a priced posting
+  whose units are a commodity the ledger declares with `isin:` metadata (a
+  security converted without cost, §14) is evidence of a trade; a priced
+  posting in any other commodity is a currency conversion (§18.3) and is
+  not. A line that is not a trade line and finds such a candidate is queued
+  ("candidate is a trade"), so a fee of the same amount cannot take a
+  trade's entry. The reader computes this per candidate (§4.4).
+- **How a queued row is decided.** By the user in the review file, which
+  shows the row's candidates. The user can match the row to one candidate
+  (also a trade written without a clearing posting), create it over the
+  candidates shown (to the clearing account for a trade line, to its own
+  destination otherwise), skip or reject it. A create over candidates is
+  bound to exactly the candidates the review showed: if they are not
+  exactly the same at apply, in the read-back or in recovery — counting only
+  entries that existed before the batch — the row is queued again, never
+  booked. A row takes one decision; an applied row's decision changes only
+  through `autobook undo` (except §8.2's orphan repair); and while matching
+  is paused in a source account for an orphaned claim (§8.2), no other row
+  of that account can be matched there.
 
 These screens decide only whether a row may be created or matched. The
 **closing-balance candidate check** (§10.3 step 7) is unchanged for every
 line, trade or not: it uses the ordinary predicate with its claim and cutoff
 filters.
+
+**What the review-file specification must settle** for these rows (§10.2:
+it is written with the writer, step 8): how candidate lines are shown and
+identified, and which fields the parser checks as read-only; how
+indistinguishable candidates (equal content hashes) and candidates found
+only in a transfer's destination account are shown and decided; how the
+candidate set the user approved is stored with the review and referenced by
+the batch journal for recovery; how `apply-in` carries a match's mode and a
+create's approved set; and how a decision recorded by an earlier `decide`
+is replaced or withdrawn by the file being applied.
 
 #### 18.2 S2: the units side
 
