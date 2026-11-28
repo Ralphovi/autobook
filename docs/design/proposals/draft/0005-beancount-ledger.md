@@ -260,7 +260,7 @@ Account paths are lists of components.
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag (§18.1: a movement in a clearing account, a posting held at cost, or a priced posting in a commodity with `isin:` metadata), so the pipeline needs no commodity directives. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a create over listed candidates (§18.1), the approved candidate set (content hashes with counts; absent means no override, an empty set is not one); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a create over listed candidates (§18.1), the approved candidate set (content hashes with counts; absent for an ordinary create, an explicit empty set for a trade-screen create proposed with no candidates); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
 
 #### 4.5 Configuration
@@ -527,11 +527,12 @@ accounts appears in two statements. Booking both sides double-books.
   allowed — also when `apply` parses a file that an earlier `decide`
   accepted. A change of the source configuration changes the version tuple,
   so a review written before it is refused whole (exit 3, §10.3). Under a
-  still-valid tuple, a row whose accounts were not typed over and that the
+  still-valid tuple, a row none of whose postings was typed over and that the
   gate now excludes (a newly admitted statement widened the account's
   currencies) is left out and reported, and the rest of the batch goes on:
   for such a row the gate is decided before §12's currency check, so it does
-  not abort the file.
+  not abort the file. A row with any typed-over posting that the gate
+  excludes — whichever posting causes it — aborts the parse.
   Only a **rule that decides the row** — `auto: true` and not overridden by
   an ambiguity flag (§6) — can put a row out of scope through its postings;
   a rule that only proposes is treated like a model guess below. A user who
@@ -889,11 +890,12 @@ check, changes nothing, staging included.
    is searched again in its source account, against the ledger as loaded in
    step 1, with the full match predicate: an entry the user booked by hand
    after the proposal is a candidate, and the row is queued ("needs a match
-   decision") rather than duplicating it. The one exception is a trade line
-   approved with `a` over the candidates its review listed (§18.1; also a
-   line queued because its candidate is a trade): it goes
-   on only if its candidates, counted ignoring claims, are still exactly that
-   set; any other candidate queues it as above. **A created row
+   decision") rather than duplicating it. **Every create of a trade line**,
+   and of a line queued because its candidate is a trade, is checked with
+   the claim-blind count of §18.1 instead: it goes on only if its
+   candidates, counted ignoring claims, are still exactly the set its review
+   recorded — an explicit empty set for a trade line proposed with none —
+   and any other candidate queues it as above. **A created row
    whose destination is another of the user's own accounts** (a transfer,
    also one the user made so by editing the account) is searched again too,
    in its source account and in its destination account, against the ledger
@@ -1997,12 +1999,18 @@ ordinary predicate of §8.2 finds:
   together with `m` on one of its candidate lines aborts the parse (exit 5).
   A row marked `a` must have **every** candidate line of its revision present
   in the file; a missing one aborts the parse, so deleting a line cannot
-  hide a booking the create would duplicate. A change in the candidate set
+  hide a booking the create would duplicate. Candidate lines are read-only:
+  the parser compares each one's shown date, narration and postings with
+  what staging recorded for that revision, and any difference aborts the
+  parse. A row staging holds as `applied` keeps its decision: the same
+  decision again is a no-op, any other (an `m` after a create, an `a` after
+  a match) aborts the parse; changing it needs `autobook undo` first. A change in the candidate set
   (a new, removed or changed entry) re-proposes the row with a new
   revision, so an older review of it cannot approve a create over a set it
   never showed.
-  In the read-back the count covers only entries that **existed before the
-  batch**: every entry this batch created, in any account and for any row
+  In the read-back and in recovery **every** count of this section — for an
+  automatic match and for a create over listed candidates — covers only
+  entries that **existed before the batch**: every entry this batch created, in any account and for any row
   (this row's own create included, which is validated by its proposal ID as
   every created row is), is left out of it. This is the candidate set rule;
   the claims of §10.3 step 6 do not change it. While matching is paused in the
