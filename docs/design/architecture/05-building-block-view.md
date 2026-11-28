@@ -118,7 +118,7 @@ Wire shape, implemented in `autobook.contracts` for `corpus` and `coa`:
 |----------|-----------|---------|-------|
 | `corpus` | ledger package → pipeline | One row per historical transaction with exactly two postings, one of them in a configured source account, both in the same currency, neither with a cost or a price: `(raw memo, amount_cents, sign, source_account, destination_account, post_date)`, every one with provenance `observed`. `corrected` rows never come from the ledger; the pipeline adds them from staging. | Implemented, version 1, unchanged |
 | `coa` | ledger package → pipeline | The live account list. Per account: the path (a component list); the root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, whatever the ledger's root names are); the date of its `open` directive; the date of its `close` directive, or null; the currencies its `open` directive allows (empty means any). | Designed. The implemented version 1 has the GnuCash-shaped fields above |
-| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). Per source account, the match candidates in a date window, each with its **content hash**, for the `match_existing` search. The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its net movement per account and currency and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1). | Designed, not implemented |
+| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). Per source account, the match candidates in a date window, each with its **content hash**, for the `match_existing` search. The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1). | Designed, not implemented |
 | `apply-in` | pipeline → ledger package | Approved rows: `proposal_id`, disposition, source and destination accounts (or split specification), `amount_cents`, currency, date, narration, optional document URL, optional match hash; for a create over listed candidates, the approved candidate set (proposal 0005 §18.1). | Designed, not implemented |
 | `apply-out` | ledger package → pipeline | Per row `{proposal_id, entry, status}`, where `applied` is reported only after the read-back and every assertion have passed; per batch the assertion results. | Designed, not implemented |
 
@@ -737,6 +737,11 @@ preimages(path PK,                        -- .autobook-preimage-<batch>-<ULID>: 
           batch, operation,               -- apply | undo
           kind,                           -- before | rejected (a failed batch exchanged back)
           sha256, kept_ts)                -- hash of the content at the path, so later saves to it are detected
+
+candidate_sets(review_id, source_account, line_key PK,  -- a row the trade screens queued (proposal 0005 §18.1)
+               revision)                  -- present without entries: an explicit empty set
+candidate_entries(review_id, source_account, line_key,
+                  content_hash, count, rendering)  -- compared by apply, recovery and the parser
 ```
 
 `line_key` is the bank-supplied line ID, or for sources whose IDs are

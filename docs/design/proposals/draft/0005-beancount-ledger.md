@@ -259,7 +259,7 @@ Account paths are lists of components.
 |---|---|
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
-| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag (§18.1: a movement in a clearing account, a posting held at cost, or a priced posting in a commodity with `isin:` metadata), so the pipeline needs no commodity directives. |
+| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag (§18.1: a movement in a clearing account, a posting held at cost, or a priced posting in a commodity with `isin:` metadata), so the pipeline needs no commodity directives. |
 | `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a create over listed candidates (§18.1), the approved candidate set (content hashes with counts; absent for an ordinary create, an explicit empty set for a trade-screen create proposed with no candidates); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
 
@@ -1522,6 +1522,18 @@ reviews(
   version_tuple, row_revisions, ts             -- the tuple and each listed row's revision when written
 )
 
+candidate_sets(
+  review_id, source_account, line_key,         -- PK; a row the trade screens queued (§18.1)
+  revision                                     -- a row here with no candidate_entries is an
+                                               -- explicit empty set; no row here, no override
+)
+
+candidate_entries(
+  review_id, source_account, line_key,
+  content_hash, count,                         -- what apply and recovery compare against
+  rendering                                    -- the line as shown; the parser compares it
+)
+
 operations(
   operation_id,                                -- PK; a ULID per apply or undo attempt, also in its journal
   batch, operation,                            -- apply | undo; a batch applied, undone and applied
@@ -1981,8 +1993,12 @@ ordinary predicate of §8.2 finds:
   a trade line whose candidate is a trade (below), such as a fee of the same
   amount: `a` on such a fee books it as an ordinary create over the listed
   candidates. Each candidate line shows the entry's date, narration and
-  every posting (account, amount, currency); its ID carries the entry's
-  content hash, so a changed entry is a changed candidate. The review file
+  every posting (account, amount, currency, and any cost, lot date or
+  price); its ID carries the entry's content hash, so a changed entry is a
+  changed candidate. For a row whose destination is another of the user's
+  accounts, the listed set covers the candidates of both searches of §10.3
+  step 3 (source and destination), so the create over it is not blocked by
+  a candidate the user has seen, and still is by any other. The review file
   lists the candidates under the row, one line each, with the ID scheme of §8.2's rebinding (`<row>.m<12 hex
   of the content hash>`) — the **claim-blind** set, the same one apply step 3
   compares against; an entry claimed by another row is listed as claimed,
@@ -2004,7 +2020,9 @@ ordinary predicate of §8.2 finds:
   what staging recorded for that revision, and any difference aborts the
   parse. A row staging holds as `applied` keeps its decision: the same
   decision again is a no-op, any other (an `m` after a create, an `a` after
-  a match) aborts the parse; changing it needs `autobook undo` first. A change in the candidate set
+  a match) aborts the parse; changing it needs `autobook undo` first. The
+  orphan repair of §8.2 (`m` to rebind an orphaned row, or `x` on it) is not
+  such a change and works as there. A change in the candidate set
   (a new, removed or changed entry) re-proposes the row with a new
   revision, so an older review of it cannot approve a create over a set it
   never showed.
@@ -2070,8 +2088,9 @@ the units the broker states as positions.
   disagreeing trade is reported individually.
 - **Lots are the ledger's.** A sale names every lot it reduces, as the
   ledger's own booking method selects them in ledger order, through the
-  reader; an ambiguous reduction is queued. A purchase or sale dated before
-  a reduction of the same commodity already in that account would change
+  reader; an ambiguous reduction is queued. A purchase or sale that falls
+  before a reduction of the same commodity already in that account in
+  **ledger order** (the same date included, whichever file holds it) would change
   what the booking method selects for that later reduction, so it is queued
   ("backdated trade"). The gain is an explicit posting.
   A booking that a later or backdated change would make select differently
