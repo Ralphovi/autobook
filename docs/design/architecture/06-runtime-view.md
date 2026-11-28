@@ -41,7 +41,7 @@ program. A run is those commands chained by the driver.
 | 2 | Autobook | `autobook propose FILE…`: the reader loads the ledger and supplies the chart of accounts, the corpus of historical transactions, the existing Autobook IDs and the match candidates. Each statement is admitted whole or not at all (6.2). The admitted lines are normalised, deduplicated, correlated (transfers, `match_existing`), linked to bills, classified and given a disposition — correlation and bill linking before classification (6.3, 6.4). The batch gate then decides whether the batch may go on, and the proposals are staged |
 | 3 | Autobook | `autobook review-file`: writes the review file to standard output, with the rows that passed the gates pre-marked `a` and the rest `?` |
 | 4 | Driver and user | The driver decides where the review file lives and opens it in an editor. The user corrects it and saves |
-| 5 | Autobook | `autobook apply --from FILE`: parses the saved file strictly by ID and records the decisions to staging. Every row marked `a` in the saved file is approved, exactly as shown; nothing else is. The writer then books the approved rows into the owned file, reads the ledger back and runs the assertions (6.5) |
+| 5 | Autobook | `autobook apply --from FILE`: parses the saved file strictly by ID and records the decisions to staging. Every row marked `a` in the saved file is approved, exactly as shown, and every `m` on a listed candidate (an orphaned row's rebind, or a queued trade line's match, proposal 0005 §8.2, §18.1) approves that match; nothing else is. The writer then books the approved rows into the owned file, reads the ledger back and runs the assertions (6.5) |
 | 6 | Driver | Reads the exit code and the `--json` output, removes the review file, and notifies the user |
 
 Autobook's part is steps 2, 3 and 5. Everything else — where statements come
@@ -122,11 +122,11 @@ large language model (LLM) tail — after the structural checks:
 ```
 out_of_scope?             → disposition out_of_scope, stop (kinds known from the
                             line alone)
-trade rule matches?       → trade line (proposal 0005 §18.1): its proposal is
-                            one unclaimed ordinary candidate with an equal and
-                            opposite clearing movement → match; no candidate,
-                            claimed or not → create to the clearing account;
-                            any other candidate → queue. Another tier or flag
+trade rule matches?       → trade line (proposal 0005 §18.1): count the
+                            ordinary candidates ignoring claims; exactly one,
+                            unclaimed, with an equal and opposite clearing
+                            movement → match; none → create to the clearing
+                            account; any other case → queue, candidates listed. Another tier or flag
                             disagreeing queues it, never pre-marked; stop
 transfer line:            → a candidate with trade evidence → queue; else a
 match_existing in the       unique candidate (side booked in an earlier batch,

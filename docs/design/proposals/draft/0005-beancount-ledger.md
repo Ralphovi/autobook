@@ -504,10 +504,12 @@ accounts appears in two statements. Booking both sides double-books.
     the rule above decides: `out_of_scope`) — one of the user's accounts whose statements are not
     imported — has no statement currency to check against. Its `open`
     directive decides: exactly one currency, the line's, and it is booked;
-    exactly one other currency, and the row is `out_of_scope` (an FX leg);
-    none or several, and the row is queued and never pre-marked
+    one or more currencies, none of them the line's, and the row is
+    `out_of_scope` (an FX leg); no currency (any allowed) or several
+    including the line's, and the row is queued and never pre-marked
     ("destination currency unknown"). The review shows the account and the
-    currency; the user's `a` on it, account unchanged, books it, and from
+    currency; the user's `a` on it, account unchanged, books it (the account
+    allows the currency, so §12 and apply step 3 accept it), and from
     then on the row is eligible like any other (it may be the canonical
     side).
   These checks decide **eligibility**: a row they put out of scope or queue is
@@ -529,8 +531,10 @@ accounts appears in two statements. Booking both sides double-books.
   currencies) is left out and reported, and the rest of the batch goes on:
   for such a row the gate is decided before §12's currency check, so it does
   not abort the file.
-  Only a **rule** or the user's saved edit can put a row out of scope
-  through its postings. A kNN or LLM proposal the gate would exclude is
+  Only a **rule that decides the row** — `auto: true` and not overridden by
+  an ambiguity flag (§6) — or the user's saved edit can put a row out of
+  scope through its postings; a rule that only proposes is treated like a
+  model guess below. A kNN or LLM proposal the gate would exclude is
   queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
   the destination stays in review for the user to correct; `a` on it with the
   account unchanged aborts the parse (exit 5).
@@ -1561,7 +1565,9 @@ the parse.
 
 Status: `a` accept, `?` needs a decision, `s` skip, `x` reject (recorded as a
 negative example), and `m` on a candidate line under an orphaned row, which
-rebinds it (§8.2). Change an account by typing over it. Rows that passed the
+rebinds it (§8.2), or under a queued trade line, which matches it (§18.1); a
+row takes one decision, so `a` on a trade row with `m` on one of its
+candidate lines aborts the parse. Change an account by typing over it. Rows that passed the
 gates are pre-marked `a`; everything else is `?`.
 
 - **Saving is approving** every row marked `a`, with the account, amount,
@@ -1939,12 +1945,13 @@ resolution; the candidates listed for the user to choose from — under a
 queued trade line, or under an orphaned one being rebound — are those the
 ordinary predicate of §8.2 finds:
 
-- **What resolves it.** A hand-written entry resolves a trade line through
-  `match_existing` on its own only if, besides the net movement in the settlement
-  account, it has an equal and opposite net movement in the same currency in
-  that settlement account's clearing account (the **trade predicate**), and it
-  is the line's only candidate under the ordinary predicate of §8.2, with that
-  predicate's claim filter. An entry with the right cash amount and no such
+- **What resolves it.** The candidates are counted first, **ignoring
+  claims**. A hand-written entry resolves a trade line through
+  `match_existing` on its own only if it is the line's only candidate by that
+  count, is not claimed by another row, and, besides the net movement in the
+  settlement account, has an equal and opposite net movement in the same
+  currency in that settlement account's clearing account (the **trade
+  predicate**). An entry with the right cash amount and no such
   movement (a trade written in full from the settlement account, with its
   units, included) is not evidence of this trade.
 - **What queues it.** A trade line with an ordinary candidate that does not
@@ -1958,9 +1965,11 @@ ordinary predicate of §8.2 finds:
   of the content hash>`) — the **claim-blind** set, the same one apply step 3
   compares against; an entry claimed by another row is listed as claimed,
   and `m` on it aborts the parse. Staging records that set with the row's
-  revision, with each candidate's count: two candidates with the same
-  content hash cannot be told apart, so `a` over them is refused (the row
-  stays queued; the user writes the entry by hand or rejects the line). The
+  revision, with each candidate's count. Entries with the same content hash
+  cannot be told apart: they are listed as **one** line with their count,
+  which takes no status (`m` or `a` on that row aborts the parse), so the row
+  stays queued and the rest of the file applies; the user writes the entry by
+  hand or rejects the line. The
   row line of a queued trade line shows the clearing account, and `a` on it
   is always the create over the listed candidates; a trade line the trade
   predicate resolved is an ordinary `match_existing` row, not a queued one.
