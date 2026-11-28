@@ -52,9 +52,12 @@ directive that names no currency allows any). A statement whose currency the
 ledger account's `open` directive does not declare is rejected at admission; a
 row that fails the check at apply is queued and not written. A row whose
 posting would be denominated in a currency other than its account's is
-`out_of_scope` until build step FX lands; from then on it is booked only with
-both stated amounts as a total price (proposal 0005 §18.3), never at a rate
-Autobook did not read.
+`out_of_scope` until build step FX lands. FX then books a cross-currency
+transfer with each posting in its own account's currency and the other
+amount as a total price (proposal 0005 §18.3), never at a rate Autobook did
+not read. The whole-cent, raw zero-sum rule above describes v1 entries; S2
+and FX entries balance by weight per currency, and security units are
+`Decimal` as stated.
 
 ## 8.2 Idempotency and failure granularity
 

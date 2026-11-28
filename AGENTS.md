@@ -232,9 +232,9 @@ one does not produce an error — it produces a wrong ledger.
   printed with exactly two decimals. Never floats, in any code path, including
   tests and fixtures; the hazard is `Decimal(float)`, which accepts a float
   without complaint. Money in a rules file is `cents: 1250`, never
-  `value: 12.50`. Units of a security are `Decimal` exactly as stated; a
-  cost or a price is the stated total (proposal 0005 §18, from build steps S2
-  and FX).
+  `value: 12.50`. Units of a security are `Decimal` exactly as stated; an
+  acquisition cost or a price is the stated total, a sale's basis comes from
+  the ledger's lots (proposal 0005 §18, from build steps S2 and FX).
 - **No price or cost Autobook did not read.** Never fetch a quote or an
   exchange rate, never apply a rate taken from one amount to another, never
   round to make a sum work; queue the line instead. Lots are reduced as the

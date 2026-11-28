@@ -269,7 +269,8 @@ It names the main ledger file and the owned file, and per source: the OFX
 account identity — the account ID **qualified by the institution** (`BANKID`
 and `BRANCHID` for a bank account, the account type, or the card account for
 a credit card), since an `ACCTID` alone is not unique across banks — the ledger account, whether the line IDs are bank-supplied or
-synthesised, the normalisation profile, and `paypal_mode` where relevant; for a
+synthesised, the statement currency or currencies, the normalisation profile,
+and `paypal_mode` where relevant; for a
 broker, the clearing account, and from S2 the investment account, the gains
 account and where fees go; from FX, the account pairs that may transfer
 between currencies (§18).
@@ -454,7 +455,14 @@ accounts appears in two statements. Booking both sides double-books.
   proposed entry represents both movements goes on; the other is queued as
   "pending transfer" and resolves through `match_existing` once the first is
   applied. Two lines in two currencies are never paired here; they are an FX
-  pairing (§18.3), and `out_of_scope` until FX lands. The configuration order (the **canonical side**, the account
+  pairing (§18.3), and `out_of_scope` until FX lands.
+- **A transfer leg in another currency is caught without its counterpart.**
+  The configuration names each source account's statement currency. A line
+  whose proposed or saved destination is another of the user's source
+  accounts is booked only in a currency that account's statements carry;
+  otherwise it is `out_of_scope` (an FX leg), whether or not the other side is
+  staged, at proposal and again at apply. A multi-currency destination cannot
+  absorb the leg in the wrong currency. The configuration order (the **canonical side**, the account
   listed first) decides only when both sides represent both movements; when
   neither does, both are queued ("transfer amounts disagree"). An ambiguous
   pairing (two possible counterparts) queues both.
@@ -1732,15 +1740,20 @@ code that books it, and an undesigned case is refused, not guessed.
 
 **When a phase lands**, the staged `out_of_scope` rows of the kinds it books
 are proposed again: same proposal ID, a new revision (§10.3), so a review
-written before cannot approve them. Their statements are not handed over
-again; §5's "an admitted file changes nothing" still holds.
+written before cannot approve them. This covers lines v1 stages, from bank
+and card statements (an FX transfer leg). An investment statement handed
+over before S2 is **rejected** at admission ("investment statements not
+supported"), so it stages nothing and is checked again from the start when
+it is handed over after S2 lands (§5).
 
 These rules bind every phase:
 
 - **No price or cost that the input does not state.** Autobook never fetches
   a quote or an exchange rate, never applies a rate taken from one amount to
   another, and never rounds to make a sum work. Where the amounts needed are
-  not stated, the line is queued.
+  not stated, the line is queued. An acquisition cost, proceeds and both
+  amounts of a conversion come from the statements; a sale's basis comes from
+  the lots it reduces, as the ledger holds them.
 - **Commodities and booking methods are the user's.** Autobook writes no
   `price` and no `commodity` directive and chooses no booking method. A
   security is identified by its ISIN, which the user's `commodity` directive
@@ -1759,8 +1772,10 @@ These rules bind every phase:
   and matches are derived from the ledger and staging as they stood at
   proposal; like the `match_existing` search (§8.2) they are derived again at
   apply, on the step 1 snapshot, over every staged line and taking the
-  batch's earlier rows into account, and again in the read-back. A different
-  result returns the row to review.
+  batch's earlier rows into account; a different result returns the row to
+  review. The read-back replays each selection against the ledger as it
+  stood immediately before that row, in ledger order (a sale that used up a
+  lot no longer finds it afterwards); a mismatch there rolls the batch back.
 - **The `corpus` contract does not change.** It stays two-posting and
   one-currency (§4.4). Entries with a cost or a price are not training rows.
 
@@ -1775,13 +1790,33 @@ settlement statement:
 - a dividend or distribution, withholding tax, a fee and interest are booked
   to the accounts the rules give them, like any other line.
 
-These lines are classified like every line, mostly by memo rules mined from
-history (proposal 0004), and booked as ordinary two-posting entries in the
-statement's currency. Nothing in §10 changes for them. The clearing account
-then holds the cash of trades whose units are not booked yet; before S2 the
-user books the units by hand against it. A trade the user has already written
-in full from the settlement account is found by `match_existing` as usual:
-the search reads the net movement in the source account and writes nothing.
+A purchase or sale is recognised by a **trade rule**: a memo-pattern rule in
+the rules file (§6.1), scoped to one settlement account, whose destination is
+that account's clearing account and nothing else. The binding goes both ways:
+
+- a line a trade rule matches is a two-posting `create` to the clearing
+  account, never a split; the review file shows the clearing account as
+  fixed, like a split's source posting (§12), and the parser refuses another
+  account on it (exit 5); apply checks the destination again in step 3;
+- the clearing account is reached only through a trade rule. kNN and the LLM
+  never propose it, and a row whose saved destination is the clearing account
+  without a trade rule is refused like a destination equal to the source
+  account.
+
+A settlement line no trade rule matches is an ordinary line, decided by the
+user like any other. The other settlement lines (dividends, tax, fees,
+interest) are classified like every line, mostly by memo rules mined from
+history (proposal 0004). All of them are ordinary two-posting entries in the
+statement's currency; nothing else in §10 changes for them. The clearing
+account then holds the cash of trades whose units are not booked yet; before
+S2 the user books the units by hand against it.
+
+**A trade line matches only a trade.** A hand-written entry resolves a trade
+line through `match_existing` only if, besides the net movement in the
+settlement account, it posts the same amount to the clearing account or has
+a cost posting in an investment account. A candidate with the right cash
+amount and neither is not evidence of the trade: the line is queued ("no
+trade evidence in the matched entry").
 
 #### 18.2 S2: the units side
 
@@ -1821,9 +1856,15 @@ the units the broker states as positions.
 - **A correction is never dropped.** Dedup and the overlap rule compare
   every fact that affects booking (type, security, units, price, each
   charge), not only date, amount and currency.
-- **Nothing disappears from review.** An investment transaction is left to
-  the cash statement only when its settlement line is found; otherwise it is
-  queued. Every transaction type the proposal does not support is queued.
+- **Nothing disappears from review.** Only an event the cash booking fully
+  represents (income with no effect on units) is left to the cash
+  statement, and only once its settlement line is **applied**; until then it
+  is queued. A purchase or sale is never left to the cash side. Every
+  transaction type the proposal does not support is queued.
+- **The reconciliation survives undo.** Undoing a batch whose clearing entry
+  an applied trade is reconciled with is refused until that trade is undone,
+  and recovery treats the pair the same way, like a transfer another batch
+  matched (§10.5).
 - **Positions are asserted** after the read-back, like the closing balance
   (§10.3 step 7) with units in place of cents.
 
@@ -1997,8 +2038,13 @@ like any other group and mostly become creditor-ID rules.
    - a mismatch in the root-name options refuses the run;
    - a proposal ID missing from the ledger is reported and not re-created.
 6. **S1** — by test, on synthetic statements and ledgers: a purchase line on a
-   settlement statement is proposed to the clearing account and booked as a
-   two-posting entry; a line of a kind S2 or FX would book is `out_of_scope`,
+   settlement statement is proposed to the clearing account by its trade rule
+   and booked as a two-posting entry; another account typed over the clearing
+   account aborts the parse; the clearing account saved on a line no trade
+   rule matches is refused; a hand-written entry with the right cash amount
+   but no clearing or cost posting does not match a trade line; a transfer leg
+   in a currency its destination's statements do not carry is `out_of_scope`
+   with or without its counterpart; a line of a kind S2 or FX would book is `out_of_scope`,
    kept out of the metrics, and is proposed again with a new revision when
    its phase lands. S2 and FX bring their own criteria in their proposals.
 7. **Reversal.** Any batch is reversed by `autobook undo`.
