@@ -466,11 +466,16 @@ accounts appears in two statements. Booking both sides double-books.
   (§18.3), and `out_of_scope` until FX lands.
 - **A transfer leg in another currency is caught without its counterpart.**
   The configuration names each source's statement currency or currencies.
-  For a ledger account, the gate uses the **union** of the lists of every
-  source mapped to it and of every currency staging holds admitted lines in
-  for it, so a configuration that later narrows the list, or two sources
-  sharing one account, cannot make an account look single-currency that is
-  not. Every posting of a row into another of the user's source
+  For a ledger account, the gate uses the **union** of its source's list and
+  of every currency staging holds for it from admitted statements — their
+  balance currencies and their lines' currencies, a statement without lines
+  included — so a configuration that later narrows the list cannot make an
+  account look single-currency that is not. A ledger account is the target
+  of at most one configured source (a second mapping is a configuration
+  error, exit 2), because dedup keys bank IDs by source account (§5).
+  Configured **clearing accounts** (§18.1) are not transfer destinations: the
+  gate does not apply to them, and each must declare exactly one currency in
+  its `open` directive (checked at every run, exit 2). Every posting of a row into another of the user's source
   accounts counts — the destination and every split posting, as proposed and
   as saved, by net movement per account and currency — and is checked at
   proposal and again at apply:
@@ -490,7 +495,9 @@ accounts appears in two statements. Booking both sides double-books.
     currency unknown").
   These checks decide **eligibility**: a row they put out of scope or queue is
   never chosen as the canonical side and holds no reservation, at proposal or
-  at apply. It still counts as a possible counterpart: the other side of the
+  at apply. It still counts as a possible counterpart for a **same-currency**
+  line (in v1 only same-currency lines are counterparts; the other side of an
+  FX leg is caught by the gate only through its own postings): the other side of the
   transfer is queued ("counterpart not bookable") rather than booked alone,
   since it may not represent both movements.
   The gate runs once the row's postings are known, after classification and
@@ -1807,8 +1814,8 @@ These rules bind every phase:
   error (a synthetic load of `3.00 GBP @@ 100.00 EUR` weighed
   `99.99999999999999999999999999 EUR`). A row with no exact form is queued
   ("not exactly representable"), never written approximately.
-- **Everything chosen at proposal is chosen again at apply.** Lots, pairings
-  and matches are derived from the ledger and staging as they stood at
+- **Everything chosen at proposal is chosen again at apply.** Lots, FX
+  pairings and matches that S2 and FX introduce are derived from the ledger and staging as they stood at
   proposal; like the `match_existing` search (§8.2) they are derived again at
   apply, on the step 1 snapshot, over every staged line and taking the
   batch's earlier rows into account; a different result returns the row to
@@ -1886,9 +1893,11 @@ predicate of §8.2 stays in force as a screen, and the screen **ignores
 claims**: a trade line with any ordinary candidate, claimed by another row or
 not, but no trade candidate is queued ("no trade evidence in the matched
 entry"), never created, at proposal, at apply and in the read-back.
-Conversely, an entry with a movement in a clearing account, or with any
-posting held at cost (`{…}`) or carrying a price (`@`, `@@`) — a security
-converted without cost (§14) — is evidence of a trade: a line that is not a
+Conversely, an entry with a movement in a clearing account, with any posting
+held at cost (`{…}`), or with a priced posting (`@`, `@@`) in an account
+that is **not** one of the user's source accounts — a security converted
+without cost (§14) — is evidence of a trade. A priced posting in a source
+account is a currency conversion (§18.3) and is not: a line that is not a
 trade line and finds such a candidate is queued ("candidate is a trade"), so
 a fee of the same amount cannot take a trade's entry. These screens decide
 only whether a row may be created or matched. The **closing-balance candidate
@@ -1925,7 +1934,9 @@ the units the broker states as positions.
   disagreeing trade is reported individually.
 - **Lots are the ledger's.** A sale names every lot it reduces, as the
   ledger's own booking method selects them in ledger order, through the
-  reader; an ambiguous reduction is queued. The gain is an explicit posting.
+  reader; an ambiguous reduction is queued. A purchase dated before a
+  reduction of the same commodity already in that account would change what
+  the booking method selects there, so it is queued ("backdated lot"). The gain is an explicit posting.
   A booking that a later or backdated change would make select differently
   is detected, not trusted.
 - **A match is on the whole trade.** A hand-written entry resolves a line
@@ -2131,7 +2142,9 @@ like any other group and mostly become creditor-ID rules.
    alone; a
    transfer into an unimported account whose `open` allows any currency is
    queued and not pre-marked; a fee claiming a hand-written trade does not
-   hide it from the trade line's screen; a trade line whose only candidate has no
+   hide it from the trade line's screen; both legs of a hand-written priced
+   EUR-to-GBP transfer resolve to that one entry; a second source mapped to
+   the same ledger account is refused; a trade line whose only candidate has no
    clearing movement is queued, not created; a fee line whose candidate has a
    clearing movement is queued; a line of a kind S2 or FX would book is `out_of_scope`,
    kept out of the metrics, and is proposed again with a new revision when
