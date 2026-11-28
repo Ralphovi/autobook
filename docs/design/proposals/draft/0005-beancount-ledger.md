@@ -1613,7 +1613,8 @@ gates are pre-marked `a`; everything else is `?`.
   twice — a copied row or posting line — since staging holds one decision per
   row; the parse aborts (exit 5) before any decision is recorded.
 - **Strict parser.** An unknown status, an account that is not open in the
-  ledger on a row marked `a` (a `?`, `s` or `x` row may keep `(none)`, §8.1), or a date, amount or currency that differs from staging aborts the whole file with a
+  ledger on a created row marked `a` (a row decided as a match is checked by
+  its match predicate, §7, §8.2) (a `?`, `s` or `x` row may keep `(none)`, §8.1), or a date, amount or currency that differs from staging aborts the whole file with a
   line number (exit 5) and applies nothing. The date is a statement fact, like
   the amount: it is shown, never edited. So does a destination account, or
   a split's destination posting, equal to the row's source account. A
@@ -1980,9 +1981,10 @@ S2 the user books the units by hand against it.
 
 **A trade line matches only a trade.** These rules hold at proposal, at
 apply and in the read-back. The trade predicate decides only **automatic**
-resolution; the candidates listed for the user to choose from — under a
-queued trade line, or under an orphaned one being rebound — are those the
-ordinary predicate of §8.2 finds:
+resolution. The candidates listed for the user to choose from under a row
+the trade screens queued are the **claim-blind** set of the ordinary
+predicate of §8.2 (claimed entries listed as such and not eligible for
+`m`); under an orphaned trade line being rebound, §8.2's rebind list:
 
 - **What resolves it.** The candidates are counted first, **ignoring
   claims**. A hand-written entry resolves a trade line through
@@ -2022,7 +2024,9 @@ ordinary predicate of §8.2 finds:
   stays queued and the rest of the file applies; the user writes the entry by
   hand or rejects the line. The
   row line of a queued trade line shows the clearing account, and `a` on it
-  is always the create over the listed candidates; a trade line the trade
+  is always the clearing-account create over the listed candidates; `a` on a
+  row that is not a trade line (a fee) is the create its row line shows, to
+  its own destination, never the clearing account; a trade line the trade
   predicate resolved is an ordinary `match_existing` row, not a queued one.
   One decision per row: any status but `?` on the row (`a`, `s`, `x`)
   together with `m` on one of its candidate lines aborts the parse (exit 5).
@@ -2036,7 +2040,9 @@ ordinary predicate of §8.2 finds:
   decision again is a no-op, any other (an `m` after a create, an `a` after
   a match) aborts the parse; changing it needs `autobook undo` first. The
   orphan repair of §8.2 (`m` to rebind an orphaned row, or `x` on it) is not
-  such a change and works as there. A change in the candidate set
+  such a change and works as there. An edited destination that changes the candidate set queues the row at apply; the next review
+  keeps the user's edited destination and lists its candidate set. A change
+  in the candidate set
   (a new, removed or changed entry) re-proposes the row with a new
   revision, so an older review of it cannot approve a create over a set it
   never showed.
@@ -2048,7 +2054,9 @@ ordinary predicate of §8.2 finds:
   the claims of §10.3 step 6 do not change it. While matching is paused in a
   row's source account for an orphaned claim (§8.2) — any source account,
   not only a settlement account — `m` on a candidate of any row but the
-  orphaned one aborts the parse too. For a row not yet applied, the file
+  orphaned one aborts the parse too. The pause is judged on the decisions of
+  the file being applied, after an earlier repair that this file omits has
+  restored its orphan (§10.3). For a row not yet applied, the file
   being applied decides: a different candidate than an earlier `decide`
   recorded replaces it, and the earlier claim is released in the same
   transaction; §8.2's abort on a different candidate holds for orphan
@@ -2126,7 +2134,9 @@ the units the broker states as positions.
   is queued. A purchase or sale is never left to the cash side. Every
   transaction type the proposal does not support is queued.
 - **The reconciliation survives undo.** Undoing a batch whose clearing entry
-  an applied trade is reconciled with is refused until that trade is undone,
+  an applied trade **of another batch** is reconciled with is refused until
+  that trade is undone (a trade and its cash entry in the same batch are
+  undone together),
   and recovery treats the pair the same way, like a transfer another batch
   matched (§10.5). Undoing the settlement row of a cash-only event left to the
   cash statement returns that event to the queue.

@@ -352,7 +352,8 @@ one does not produce an error — it produces a wrong ledger.
   for every created row whose destination, or any split posting, is one of
   the user's own accounts (split postings summed per account and currency), and queues it
   if a search finds a candidate (for a row with an approved candidate set,
-  proposal 0005 §18.1, only a candidate outside that set queues it). This
+  proposal 0005 §18.1, the live candidates must equal that set exactly,
+  hashes and counts; a new, missing or recounted one queues it). This
   screen ignores claims: an
   entry already claimed in that account still queues the row, though it never
   becomes the row's match. The second
