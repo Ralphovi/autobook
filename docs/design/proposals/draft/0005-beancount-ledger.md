@@ -288,7 +288,9 @@ reason recorded and no line staged, if:
 - the qualified account identity is not in the configuration, or matches more
   than one configured source;
 - the statement's currency, or **any line's** effective currency (a line may
-  carry its own), is not one the ledger account's `open` directive declares;
+  carry its own), is not one the ledger account's `open` directive declares,
+  or not one the configuration lists as that source's statement currencies
+  (§4.5), so the list the FX-leg gate relies on (§7) is never stale;
 - the lines do not add up to the statement's balances, where it states them:
   the lines in the balance currency dated after the opening balance's as-of
   date and up to the closing balance's (`DTASOF`) must sum exactly to closing
@@ -464,11 +466,15 @@ accounts appears in two statements. Booking both sides double-books.
   proposal and again at apply:
   - a posting in a currency that account's statements do not carry makes the
     row `out_of_scope` (an FX leg), whether or not the other side is staged;
-  - a posting into an account whose statements carry **more than one**
-    currency is booked only as a transfer paired with its staged counterpart
-    in the same currency; without one, the row is queued ("counterpart
-    currency unknown"), since the account's currencies alone do not say which
-    one this transfer settled in. The configuration order (the **canonical side**, the account
+  - a transfer that touches an account whose statements carry **more than
+    one** currency, on either side, is never pre-marked and never paired
+    automatically: the row is queued ("multi-currency account"), since the
+    currencies alone do not say which one this transfer settled in, and two
+    conversions can look like two same-currency pairs. The user decides it
+    in the review file.
+  - A leg the user has already booked by hand (with a price) resolves through
+    `match_existing` like any hand-written entry. Nothing is written, so this
+    is not booking FX before its step lands. The configuration order (the **canonical side**, the account
   listed first) decides only when both sides represent both movements; when
   neither does, both are queued ("transfer amounts disagree"). An ambiguous
   pairing (two possible counterparts) queues both.
@@ -1691,9 +1697,10 @@ full. The classification, privacy and review-file rules there are unchanged.
   the ledger's own booking method selects them, and queues an ambiguous
   reduction; it never chooses a booking method.
 - **The currency is read, never assumed.** From the statement, checked against
-  both accounts' `open` directives.
+  both accounts' `open` directives (from S2 and FX, per posting, §18).
 - **Every posting has an explicit amount, and postings sum to exactly zero.**
-  Autobook's own check; Beancount's is tolerant.
+  Autobook's own check; Beancount's is tolerant. In v1 the raw amounts sum to
+  zero; from S2 and FX the weights, per currency (§18).
 - **Compare before replacing.** Nothing is written if any ledger file changed
   since it was read. The replace is one atomic **exchange**, and what it
   swapped out is checked: a save that got in between the last hash and the
@@ -1806,9 +1813,11 @@ already uses the trade predicate below. A line a trade rule matches is a
 **trade line**, and the binding goes both ways:
 
 - a trade line is a two-posting `create` to the clearing account, never a
-  split, when the trade rule is the rule that decides it. If a higher tier
-  (§6) or an ambiguity flag would decide the line otherwise, the line is
-  queued ("trade rule conflicts"), never booked by either. The review file
+  split, when the trade rule is the rule that decides it. If any other rule
+  or flag would decide the line otherwise — a higher tier (§6), an ambiguity
+  flag, or another memo-pattern rule — the line is queued ("trade rule
+  conflicts") and never pre-marked; the user may accept it with `a`, to the
+  clearing account only. The review file
   shows the clearing account as fixed, like a split's source posting (§12),
   and the parser refuses another account on it (exit 5); apply checks it
   again in step 3;
@@ -1835,9 +1844,17 @@ line through `match_existing` only if, besides the net movement in the
 settlement account, it has an equal and opposite net movement in the same
 currency in that settlement account's clearing account. A candidate with the
 right cash amount and no such movement is not evidence of the trade (a trade
-written in full from the settlement account, with its units, included): the
-line is queued ("no trade evidence in the matched entry"). The same predicate
-is used at proposal, for a rebind, at apply and in the read-back.
+written in full from the settlement account, with its units, included). The
+trade predicate only narrows what **resolves** a trade line; the ordinary
+predicate of §8.2 stays in force as a screen. A trade line with an ordinary
+candidate but no trade candidate is queued ("no trade evidence in the
+matched entry"), never created, at proposal, at apply and in the read-back,
+and that candidate counts in the closing-balance candidate check (§10.3 step
+7) as any candidate does. Conversely, an entry with a movement in a clearing
+account is evidence of a trade: a line that is not a trade line and finds
+such a candidate is queued ("candidate is a trade"), so a fee of the same
+amount cannot take a trade's entry. The same predicates are used at
+proposal, for a rebind, at apply and in the read-back.
 
 #### 18.2 S2: the units side
 
@@ -2068,8 +2085,10 @@ like any other group and mostly become creditor-ID rules.
    but no clearing or cost posting does not match a trade line; a transfer leg
    in a currency its destination's statements do not carry is `out_of_scope`
    with or without its counterpart, also as one posting of a split; a
-   transfer into a multi-currency account without a staged counterpart is
-   queued; a line of a kind S2 or FX would book is `out_of_scope`,
+   transfer touching a multi-currency account is queued even with a staged
+   same-currency counterpart; a trade line whose only candidate has no
+   clearing movement is queued, not created; a fee line whose candidate has a
+   clearing movement is queued; a line of a kind S2 or FX would book is `out_of_scope`,
    kept out of the metrics, and is proposed again with a new revision when
    its phase lands. S2 and FX bring their own criteria in their proposals.
 7. **Reversal.** Any batch is reversed by `autobook undo`.

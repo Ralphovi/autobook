@@ -243,9 +243,12 @@ one does not produce an error — it produces a wrong ledger.
   (ADR-0006).
 - **The currency is read, never assumed.** Take it from the statement, check
   that the source account's `open` directive declares it and that the other
-  account's allows it. No hard-coded `EUR`.
+  account's allows it. No hard-coded `EUR`. (From S2 and FX, each posting's
+  own currency or commodity is checked on its own account, and a cost's or
+  price's currency on the cash posting that balances it; proposal 0005 §18.)
 - **Every posting has an explicit amount, and postings sum to exactly zero.**
-  Never leave an amount for Beancount to fill in. Check the sum yourself:
+  In v1 the raw amounts sum to zero; from S2 and FX the **weights** sum to
+  exactly zero per currency. Never leave an amount for Beancount to fill in. Check the sum yourself:
   Beancount infers a tolerance of half the last printed digit, so two-decimal
   postings that are off by half a cent load without error. A computed split
   specification that does not sum to the line's amount fails the row loudly.
