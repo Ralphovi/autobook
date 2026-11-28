@@ -457,12 +457,18 @@ accounts appears in two statements. Booking both sides double-books.
   applied. Two lines in two currencies are never paired here; they are an FX
   pairing (§18.3), and `out_of_scope` until FX lands.
 - **A transfer leg in another currency is caught without its counterpart.**
-  The configuration names each source account's statement currency. A line
-  whose proposed or saved destination is another of the user's source
-  accounts is booked only in a currency that account's statements carry;
-  otherwise it is `out_of_scope` (an FX leg), whether or not the other side is
-  staged, at proposal and again at apply. A multi-currency destination cannot
-  absorb the leg in the wrong currency. The configuration order (the **canonical side**, the account
+  The configuration names each source account's statement currency or
+  currencies. Every posting of a row into another of the user's source
+  accounts counts — the destination and every split posting, as proposed and
+  as saved, by net movement per account and currency — and is checked at
+  proposal and again at apply:
+  - a posting in a currency that account's statements do not carry makes the
+    row `out_of_scope` (an FX leg), whether or not the other side is staged;
+  - a posting into an account whose statements carry **more than one**
+    currency is booked only as a transfer paired with its staged counterpart
+    in the same currency; without one, the row is queued ("counterpart
+    currency unknown"), since the account's currencies alone do not say which
+    one this transfer settled in. The configuration order (the **canonical side**, the account
   listed first) decides only when both sides represent both movements; when
   neither does, both are queued ("transfer amounts disagree"). An ambiguous
   pairing (two possible counterparts) queues both.
@@ -1551,7 +1557,7 @@ does not guess.
 | Account names | Beancount allows letters (umlauts included), digits and dashes, and each component must start with a capital or a digit. Spaces and punctuation must go. The converter proposes a rename table; it must be one-to-one. |
 | Top-level accounts outside the five roots | Opening-balance and Imbalance accounts sit at the top level in GnuCash and must move under a root. |
 | Transactions on the Imbalance account | Carry them to an explicit account, resolve them in GnuCash first, or hand them to Autobook as pending lines (see *Open questions*). |
-| Securities | Hold at cost with lots, which needs a booking method and gain postings GnuCash never recorded; or hold without cost and convert at each transaction's total price, which reproduces GnuCash's values exactly. S2 (§18.2) reduces lots that exist in the ledger, so an account whose units S2 is to book must be held at cost, with each commodity's ISIN as `isin:` metadata. |
+| Securities | Hold at cost with lots, which needs a booking method and gain postings GnuCash never recorded; or hold without cost and convert at each transaction's total price, which reproduces GnuCash's values exactly where the loaded weight equals the total (§18: a total price that does not divide exactly loads slightly off without an error); a transaction where it does not is listed in the decision file and needs another representation, or the conversion fails. S2 (§18.2) reduces lots that exist in the ledger, so an account whose units S2 is to book must be held at cost, with each commodity's ISIN as `isin:` metadata. |
 | Splits with a value but a zero amount | GnuCash allows a split worth an amount in the transaction currency with zero units of the account's own commodity. Beancount cannot express it; each pattern needs a target. |
 | Reconcile state, `online_id`, memo | Drop, or keep as posting metadata. `online_id` should be kept: it is the bank's ID for lines already booked, and dedup can use it. |
 | Placeholder and unused accounts | Open them, or leave them out. Open dates come from first use. |
@@ -1773,9 +1779,11 @@ These rules bind every phase:
   proposal; like the `match_existing` search (§8.2) they are derived again at
   apply, on the step 1 snapshot, over every staged line and taking the
   batch's earlier rows into account; a different result returns the row to
-  review. The read-back replays each selection against the ledger as it
-  stood immediately before that row, in ledger order (a sale that used up a
-  lot no longer finds it afterwards); a mismatch there rolls the batch back.
+  review. In the read-back, a match is checked over its whole window as in
+  §10.3; a **lot selection**, which depends on the ledger before the row, is
+  replayed against the ledger as it stood immediately before that row, in
+  ledger order (a sale that used up a lot no longer finds it afterwards). A
+  mismatch in the read-back rolls the batch back.
 - **The `corpus` contract does not change.** It stays two-posting and
   one-currency (§4.4). Entries with a cost or a price are not training rows.
 
@@ -1792,16 +1800,27 @@ settlement statement:
 
 A purchase or sale is recognised by a **trade rule**: a memo-pattern rule in
 the rules file (§6.1), scoped to one settlement account, whose destination is
-that account's clearing account and nothing else. The binding goes both ways:
+that account's clearing account and nothing else. Recognition is decided on
+the memo before correlation, so the `match_existing` search of a trade line
+already uses the trade predicate below. A line a trade rule matches is a
+**trade line**, and the binding goes both ways:
 
-- a line a trade rule matches is a two-posting `create` to the clearing
-  account, never a split; the review file shows the clearing account as
-  fixed, like a split's source posting (§12), and the parser refuses another
-  account on it (exit 5); apply checks the destination again in step 3;
+- a trade line is a two-posting `create` to the clearing account, never a
+  split, when the trade rule is the rule that decides it. If a higher tier
+  (§6) or an ambiguity flag would decide the line otherwise, the line is
+  queued ("trade rule conflicts"), never booked by either. The review file
+  shows the clearing account as fixed, like a split's source posting (§12),
+  and the parser refuses another account on it (exit 5); apply checks it
+  again in step 3;
 - the clearing account is reached only through a trade rule. kNN and the LLM
-  never propose it, and a row whose saved destination is the clearing account
-  without a trade rule is refused like a destination equal to the source
-  account.
+  never propose it, and a row any of whose postings — destination or split
+  posting, proposed or saved — is to a clearing account without a trade rule
+  is refused like a destination equal to the source account.
+
+Recognition is part of the row's proposal. A later statement that repeats a
+bank ID with a changed memo (§5) re-runs it: if the result changes, a row not
+yet applied is proposed again with a new revision, and an applied row is
+reported by `autobook status`, never rebooked.
 
 A settlement line no trade rule matches is an ordinary line, decided by the
 user like any other. The other settlement lines (dividends, tax, fees,
@@ -1813,10 +1832,12 @@ S2 the user books the units by hand against it.
 
 **A trade line matches only a trade.** A hand-written entry resolves a trade
 line through `match_existing` only if, besides the net movement in the
-settlement account, it posts the same amount to the clearing account or has
-a cost posting in an investment account. A candidate with the right cash
-amount and neither is not evidence of the trade: the line is queued ("no
-trade evidence in the matched entry").
+settlement account, it has an equal and opposite net movement in the same
+currency in that settlement account's clearing account. A candidate with the
+right cash amount and no such movement is not evidence of the trade (a trade
+written in full from the settlement account, with its units, included): the
+line is queued ("no trade evidence in the matched entry"). The same predicate
+is used at proposal, for a rebind, at apply and in the read-back.
 
 #### 18.2 S2: the units side
 
@@ -1864,7 +1885,8 @@ the units the broker states as positions.
 - **The reconciliation survives undo.** Undoing a batch whose clearing entry
   an applied trade is reconciled with is refused until that trade is undone,
   and recovery treats the pair the same way, like a transfer another batch
-  matched (§10.5).
+  matched (§10.5). Undoing the settlement row of a cash-only event left to the
+  cash statement returns that event to the queue.
 - **Positions are asserted** after the read-back, like the closing balance
   (§10.3 step 7) with units in place of cents.
 
@@ -2041,10 +2063,13 @@ like any other group and mostly become creditor-ID rules.
    settlement statement is proposed to the clearing account by its trade rule
    and booked as a two-posting entry; another account typed over the clearing
    account aborts the parse; the clearing account saved on a line no trade
-   rule matches is refused; a hand-written entry with the right cash amount
+   rule matches is refused, also as one posting of a split; a trade line that
+   an ambiguity flag also matches is queued; a hand-written entry with the right cash amount
    but no clearing or cost posting does not match a trade line; a transfer leg
    in a currency its destination's statements do not carry is `out_of_scope`
-   with or without its counterpart; a line of a kind S2 or FX would book is `out_of_scope`,
+   with or without its counterpart, also as one posting of a split; a
+   transfer into a multi-currency account without a staged counterpart is
+   queued; a line of a kind S2 or FX would book is `out_of_scope`,
    kept out of the metrics, and is proposed again with a new revision when
    its phase lands. S2 and FX bring their own criteria in their proposals.
 7. **Reversal.** Any batch is reversed by `autobook undo`.
