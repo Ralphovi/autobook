@@ -70,8 +70,10 @@ See [`diagrams/c4-context.mermaid`](diagrams/c4-context.mermaid) for the diagram
   that something needs attention are the driver's.
 - **Mail.** Bills reach paperless through paperless's own mail consumption or
   the user's forwarding. Autobook holds no mail credentials.
-- **Brokers.** Securities lines arrive in statements but are dispositioned
-  `out_of_scope` (proposal 0005 §1).
+- **Brokers.** Their settlement statements are ordinary OFX bank statements;
+  trades are booked to a clearing account (S1). Their investment statements
+  (OFX `INVSTMTRS`) book the units at cost from build step S2 (proposal 0005
+  §18). Converting broker documents to OFX is the driver's, as for banks.
 - **Tax software, accountants.** Autobook's output is the ledger; anything
   downstream reads the ledger.
 - **Other users' data.** No telemetry, no pooled corpus. Contribution is reviewed

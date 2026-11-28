@@ -553,9 +553,10 @@ row is queued.
 ### Disposition
 
 Assigns each row exactly one of `create | create_split | match_existing |
-out_of_scope | queue`. Out-of-scope rows (securities transactions, postings in a
-currency other than the account's) are recorded and visible but excluded from
-the queue and from coverage and drift metrics.
+out_of_scope | queue`. Out-of-scope rows (lines a phase of proposal 0005 §18
+would book before its build step lands, and investment transactions booked from
+the cash statement) are recorded and visible but excluded from the queue and
+from coverage and drift metrics.
 
 **`queue`** means the row is shown for review as `?`, neither booked nor lost,
 and counted as outstanding in the balance check. A queued row carries its

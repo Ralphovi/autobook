@@ -16,7 +16,7 @@ tags:
 | Quality goal | Strategy | Where |
 |--------------|----------|-------|
 | Ledger integrity | Nothing reaches the ledger that was not marked `a` in a review file the user saved. | sections 5.2, 6.1 |
-| | One package, the ledger package, imports `beancount`; everything else reaches the ledger through four typed contracts and cannot write to it by construction. The linter enforces the import rule. | section 5, proposal 0005 §3 |
+| | One package, the ledger package, imports `beancount`; everything else reaches the ledger through four typed contracts (a fifth, `positions`, with S2) and cannot write to it by construction. The linter enforces the import rule. | section 5, proposal 0005 §3 |
 | | Autobook writes transactions only, and only into the owned file. It never changes an entry it did not create; nothing is written to an existing entry that a statement line matched. | proposal 0005 §10.1 |
 | | Money as integer cents end to end; `Decimal` built from integers, never from a float, and printed with exactly two decimals. | section 8.1 |
 | | Every posting carries an explicit amount, and Autobook checks itself that postings sum to exactly zero, because Beancount's own check is tolerant. | section 8.1 |

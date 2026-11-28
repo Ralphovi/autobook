@@ -52,7 +52,9 @@ directive that names no currency allows any). A statement whose currency the
 ledger account's `open` directive does not declare is rejected at admission; a
 row that fails the check at apply is queued and not written. A row whose
 posting would be denominated in a currency other than its account's is
-`out_of_scope`.
+`out_of_scope` until build step FX lands; from then on it is booked only with
+both stated amounts as a total price (proposal 0005 §18.3), never at a rate
+Autobook did not read.
 
 ## 8.2 Idempotency and failure granularity
 

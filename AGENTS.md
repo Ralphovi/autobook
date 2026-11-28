@@ -232,7 +232,15 @@ one does not produce an error — it produces a wrong ledger.
   printed with exactly two decimals. Never floats, in any code path, including
   tests and fixtures; the hazard is `Decimal(float)`, which accepts a float
   without complaint. Money in a rules file is `cents: 1250`, never
-  `value: 12.50`.
+  `value: 12.50`. Units of a security are `Decimal` exactly as stated; a
+  cost or a price is the stated total (proposal 0005 §18, from build steps S2
+  and FX).
+- **No price or cost Autobook did not read.** Never fetch a quote or an
+  exchange rate, never apply a rate taken from one amount to another, never
+  round to make a sum work; queue the line instead. Lots are reduced as the
+  ledger's own booking method selects them, named explicitly, and an
+  ambiguous reduction is queued; Autobook never chooses a booking method
+  (ADR-0006).
 - **The currency is read, never assumed.** Take it from the statement, check
   that the source account's `open` directive declares it and that the other
   account's allows it. No hard-coded `EUR`.

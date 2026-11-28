@@ -56,6 +56,8 @@ The exit codes are those of the command line (section 5.5).
 | A matched entry edited afterwards | Its content hash changes and the staged row no longer finds it. Without a guard, a later line with the same amount in the window could match the edited entry: two payments would be one entry and the account short by one | The claim becomes an orphaned claim: a later line of that amount and currency in the window is queued until the user resolves it; `autobook status` lists it |
 | Tolerance | If the exact-sum check were skipped on some path, Beancount would accept a half-cent error | The check is Autobook's own, on every row before rendering; tested at one cent and at half a cent |
 | Conversion decisions | A wrong choice for securities or zero-amount splits in the one-off GnuCash conversion produces a ledger that balances and is wrong. The comparison is exact for units; it does not prove a gain went to the right account | Those rows are listed for review, not sampled; the decisions are recorded in a file the user reviews |
+| A lot reduced differently from what the user intends (S2) | Gains are taxable; a wrong reduction misreports into a tax filing while the ledger balances | Only the ledger's own booking selects lots; every lot is named; an ambiguous reduction is queued; the read-back requires the same lots (proposal 0005 §18.2) |
+| A price taken from the wrong pair of lines (FX) | Equal amounts cannot confirm a cross-currency pairing, so two transfers in a week could be crossed | Only a unique pairing between configured accounts; never pre-marked without a confirming rule; the review file shows the implied rate (proposal 0005 §18.3) |
 | A plugin that rewrites entries | A user's Beancount plugin can change transactions at load time, so an entry may not read back as written | The batch rolls back: loud, but it blocks booking until resolved |
 | Licence | A later Apache-2.0 or GPLv3 dependency would be a violation, not a ledger error (GPL-2.0-or-later once ADR-0005 is accepted) | A check on dependency licences in the gate, not a habit |
 | AI-applied paperless tags deciding accounts | A model decides by proxy through a document-keyed rule | Shadow mode per rule; audit-log provenance (proposal 0002 §5.2): the document history names an actor, `System` or none means machine, and a user accepting an AI suggestion is recorded as that user — so such rules are still shadowed |
@@ -65,10 +67,6 @@ The exit codes are those of the command line (section 5.5).
 
 ### Conscious exclusions (not debt — decisions)
 
-- Securities transactions — structural, not classification (proposal 0005 §1).
-- Postings denominated in a currency other than the account's — permanent,
-  settled before and restated in proposal 0005 §1; revisiting needs an ADR
-  (section 9).
 - Statement acquisition from banks or a document store, mail retrieval, and
   conversion to OFX: the driver's. Autobook never imports or runs ofxstatement.
 - Deciding when to run, opening the review file in an editor, and notifying the
