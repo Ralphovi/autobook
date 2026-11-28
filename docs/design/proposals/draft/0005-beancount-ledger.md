@@ -259,7 +259,7 @@ Account paths are lists of components.
 |---|---|
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
-| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. |
+| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, a reader-computed **trade-evidence** flag (§18.1: a movement in a clearing account, a posting held at cost, or a priced posting in a commodity with `isin:` metadata), so the pipeline needs no commodity directives. |
 | `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
 
@@ -481,7 +481,8 @@ accounts appears in two statements. Booking both sides double-books.
   admitted statements for counts as a source account here even after its
   mapping is removed from the configuration. A ledger account is the target
   of at most one configured source (a second mapping is a configuration
-  error, exit 2), because dedup keys bank IDs by source account (§5).
+  error, exit 2), because dedup keys bank IDs by source account (§5), and a
+  clearing account is never also a source (exit 2).
   Configured **clearing accounts** (§18.1) are not transfer destinations: the
   gate does not apply to them, and each must declare exactly one currency in
   its `open` directive (checked at every run, exit 2). Every posting of a row into another of the user's source
@@ -843,7 +844,8 @@ check, changes nothing, staging included.
    rebind names the new one, so it goes on to step 3 and is validated there.
 3. **Check each row.** Both accounts open on its date; its currency declared
    on the source account and allowed on the other; postings in whole cents
-   summing to exactly zero. **No posting of a created row is to the source
+   summing to exactly zero — these three for a **created** row; a matched row
+   writes nothing and is checked by its search below (§7). **No posting of a created row is to the source
    account except the source posting**: a destination equal to the source
    account, or a split posting other than `.0` in it, would net the account
    to zero and hide the bank movement. For a matched row, the **search is run again**
@@ -1902,8 +1904,12 @@ line through `match_existing` only if, besides the net movement in the
 settlement account, it has an equal and opposite net movement in the same
 currency in that settlement account's clearing account. A candidate with the
 right cash amount and no such movement is not evidence of the trade (a trade
-written in full from the settlement account, with its units, included). The
-trade predicate only narrows what **resolves** a trade line; the ordinary
+written in full from the settlement account, with its units, included). A
+trade line resolves only when its ordinary candidates, counted **ignoring
+claims**, are exactly one and that one passes the trade predicate: two
+entries that could each be this trade, written differently, are not told
+apart by the cash amount, so the line is queued ("ambiguous trade match").
+The trade predicate only narrows what **resolves** a trade line; the ordinary
 predicate of §8.2 stays in force as a screen, and the screen **ignores
 claims**: a trade line with any ordinary candidate, claimed by another row or
 not, but no trade candidate is queued ("no trade evidence in the matched
@@ -1950,9 +1956,10 @@ the units the broker states as positions.
   disagreeing trade is reported individually.
 - **Lots are the ledger's.** A sale names every lot it reduces, as the
   ledger's own booking method selects them in ledger order, through the
-  reader; an ambiguous reduction is queued. A purchase dated before a
-  reduction of the same commodity already in that account would change what
-  the booking method selects there, so it is queued ("backdated lot"). The gain is an explicit posting.
+  reader; an ambiguous reduction is queued. A purchase or sale dated before
+  a reduction of the same commodity already in that account would change
+  what the booking method selects for that later reduction, so it is queued
+  ("backdated trade"). The gain is an explicit posting.
   A booking that a later or backdated change would make select differently
   is detected, not trusted.
 - **A match is on the whole trade.** A hand-written entry resolves a line
@@ -2192,6 +2199,11 @@ What misreports silently if this is subtly wrong:
   splits produces a ledger that balances and is wrong. The comparison is exact
   for units; it does not prove a gain went to the right account. Those rows
   are listed for review, not sampled.
+- **A coincidental match.** Any line, an FX leg included, can match an
+  unrelated hand-written entry of the same amount and currency in the
+  window; the matched row is shown in the review file with the entry it
+  found, and only its approval there resolves it. This is §8.2's risk,
+  unchanged by §18, which narrows it for trades.
 - **A plugin that rewrites entries.** A user's Beancount plugin can change
   transactions at load time, so an entry may not read back as written. The
   batch rolls back: loud, but it blocks booking until resolved.

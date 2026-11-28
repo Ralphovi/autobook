@@ -122,10 +122,12 @@ large language model (LLM) tail — after the structural checks:
 ```
 out_of_scope?             → disposition out_of_scope, stop (kinds known from the
                             line alone)
-trade rule matches?       → trade line: conflict check over creditor-ID, memo
-                            and ambiguity tiers; its match_existing uses the
-                            trade predicate (proposal 0005 §18.1)
-transfer or trade line:   → unique candidate (side booked in an earlier batch,
+trade rule matches?       → trade line (proposal 0005 §18.1): another tier or
+                            flag disagrees → queue, stop; one ordinary
+                            candidate (claims ignored) with an equal and
+                            opposite clearing movement → match, stop; any other candidate → queue, stop;
+                            none → create to the clearing account, stop
+transfer line:            → unique candidate (side booked in an earlier batch,
 match_existing in the       or an entry the user wrote): match, stop
 source account?
 creditor-ID rule fires?   → account or split spec, method=rule
@@ -223,10 +225,12 @@ whole or not at all.
    Drop `match_existing` rows that already have an `applied_entry` still
    present in the ledger. A matched row approved for the first time has only a
    `matched_entry` and goes on to step 3.
-3. **Check each row.** Both accounts are open on its date; its currency is
-   declared on the source account and allowed on the other; its postings are in
-   whole cents and sum to exactly zero; no posting but the source posting is in
-   the source account. For a matched row, the search is run
+3. **Check each row.** For a created row: both accounts are open on its date;
+   its currency is declared on the source account and allowed on the other;
+   its postings are in whole cents and sum to exactly zero; no posting but the
+   source posting is in the source account. A matched row writes nothing and
+   is not held to these (a hand-written priced transfer would fail them,
+   proposal 0005 §7). For a matched row, the search is run
    again: exactly one candidate must remain, the row's `matched_entry`, in an account
    with no orphaned claim. A row the user rebound (proposal 0005 §8.2) must
    instead have its recorded entry pass the predicate, unclaimed by another row. A row that fails is queued, and the batch goes on without it.

@@ -157,8 +157,9 @@ job (section 5.4).
   was updated, which can change every memo without any Autobook code changing.
 - The **configuration** binds a file to the ledger. Per source it names the OFX
   account ID, the ledger account (the *source account*), whether the line IDs
-  are bank-supplied or synthesised, the normalisation profile, and `paypal_mode`
-  where relevant (proposal 0005 §4.5). Autobook cannot learn any of these from
+  are bank-supplied or synthesised, the statement currency or currencies, the
+  normalisation profile, `paypal_mode` where relevant, and for a broker the
+  clearing account (proposal 0005 §4.5, §18.1). Autobook cannot learn any of these from
   the file. Today the implemented normaliser reads its account-to-profile
   mapping from its own `accounts.toml` (below).
 
@@ -180,8 +181,10 @@ recorded and no line staged, if:
 - a line lacks a date, an amount or a currency, or an amount is not a whole
   number of cents;
 - the account ID is not in the configuration;
-- the statement's currency is not one the ledger account's `open` directive
-  declares;
+- the statement's currency, or a line's, is not one the ledger account's
+  `open` directive declares, or not one the configuration lists for that
+  source (the FX-leg gate relies on that list, proposal 0005 §7);
+- it is an investment statement, which v1 cannot parse (proposal 0005 §18);
 - the lines do not add up to the statement's balances, where it states them
   (the **balance check**);
 - its period overlaps an admitted statement in a way the overlap rule cannot
