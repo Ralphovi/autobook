@@ -259,8 +259,8 @@ Account paths are lists of components.
 |---|---|
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
-| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag (§18.1: a movement in a clearing account, a posting held at cost, or a priced posting in a commodity with `isin:` metadata), so the pipeline needs no commodity directives. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a create over listed candidates (§18.1), the approved candidate set (content hashes with counts; absent for an ordinary create, an explicit empty set for a trade-screen create proposed with no candidates); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag (§18.1: a movement in a clearing account, a posting held at cost, or a priced posting in a commodity with `isin:` metadata), so the pipeline needs no commodity directives. |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a match, its **mode** (automatic trade match with its clearing account, a candidate the user chose with `m`, or an ordinary match), so apply, the read-back and recovery repeat the check it was approved under; for a create over listed candidates (§18.1), the approved candidate set (content hashes with counts; absent for an ordinary create, an explicit empty set for a trade-screen create proposed with no candidates); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
 
 #### 4.5 Configuration
@@ -536,8 +536,9 @@ accounts appears in two statements. Booking both sides double-books.
   Only a **rule that decides the row** — `auto: true` and not overridden by
   an ambiguity flag (§6) — can put a row out of scope through its postings;
   a rule that only proposes is treated like a model guess below. A user who
-  sees that a row is really an FX leg marks it `s` (or `x`) and books it by
-  hand; the next run then offers that entry as its match (below). A kNN or LLM proposal the gate would exclude is
+  sees that a row is really an FX leg marks it `s` and books it by hand; a
+  skipped row returns as `?` on the next run, whose `match_existing` search
+  then offers that entry as its match (`x` rejects the line for good). A kNN or LLM proposal the gate would exclude is
   queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
   the destination stays in review for the user to correct; `a` on it with the
   account unchanged aborts the parse (exit 5).
@@ -1889,7 +1890,9 @@ These rules bind every phase:
   `price` and no `commodity` directive and chooses no booking method. A
   security is identified by its ISIN, which the user's `commodity` directive
   carries as `isin:` metadata.
-- **Exact.** Currency amounts are integer cents, as everywhere; units are
+- **Exact.** Currency amounts stated by the input, and every amount of a v1
+  entry, are integer cents, as everywhere (an amount derived from the
+  ledger's lots, such as an S2 gain, is for the S2 proposal, §18.2); units are
   `Decimal` exactly as stated, never a float; weights sum to **exactly zero
   per currency**, checked by Autobook for the reason given in §10.3.
 - **What loads is what was stated.** An entry is written only in a form that
@@ -2006,7 +2009,9 @@ ordinary predicate of §8.2 finds:
   changed candidate. For a row whose destination is another of the user's
   accounts, the listed set covers the candidates of both searches of §10.3
   step 3 (source and destination), so the create over it is not blocked by
-  a candidate the user has seen, and still is by any other. The review file
+  a candidate the user has seen, and still is by any other. A candidate
+  found only in the destination account cannot be this row's match: it is
+  listed for `a` but takes no `m` (an `m` on it aborts the parse). The review file
   lists the candidates under the row, one line each, with the ID scheme of §8.2's rebinding (`<row>.m<12 hex
   of the content hash>`) — the **claim-blind** set, the same one apply step 3
   compares against; an entry claimed by another row is listed as claimed,
@@ -2024,7 +2029,8 @@ ordinary predicate of §8.2 finds:
   A row marked `a` must have **every** candidate line of its revision present
   in the file; a missing one aborts the parse, so deleting a line cannot
   hide a booking the create would duplicate. Candidate lines are read-only:
-  the parser compares each one's shown date, narration and postings with
+  the parser compares every field it shows (date, payee, narration,
+  postings) with
   what staging recorded for that revision, and any difference aborts the
   parse. A row staging holds as `applied` keeps its decision: the same
   decision again is a no-op, any other (an `m` after a create, an `a` after
@@ -2039,9 +2045,14 @@ ordinary predicate of §8.2 finds:
   entries that **existed before the batch**: every entry this batch created, in any account and for any row
   (this row's own create included, which is validated by its proposal ID as
   every created row is), is left out of it. This is the candidate set rule;
-  the claims of §10.3 step 6 do not change it. While matching is paused in the
-  settlement account for an orphaned claim (§8.2), `m` on a candidate of any
-  row but the orphaned one aborts the parse too.
+  the claims of §10.3 step 6 do not change it. While matching is paused in a
+  row's source account for an orphaned claim (§8.2) — any source account,
+  not only a settlement account — `m` on a candidate of any row but the
+  orphaned one aborts the parse too. For a row not yet applied, the file
+  being applied decides: a different candidate than an earlier `decide`
+  recorded replaces it, and the earlier claim is released in the same
+  transaction; §8.2's abort on a different candidate holds for orphan
+  rebinds only.
   `m` on one candidate line matches the row to that entry, also
   one written without a clearing posting — the user's explicit decision,
   recorded and checked like a rebind (`match_source = rebound`): at apply,
