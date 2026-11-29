@@ -1303,7 +1303,10 @@ of every chosen match and confirmed trade match, the review fingerprint of
 every entry the batch creates as written (so recovery and `resolve` can
 tell which created entry an editor changed), and the trade-screen inputs
 in force (the clearing accounts, retired ones included; the full set of known currencies used at apply: statement currencies, admitted history and `known_currencies`; and the per-account inputs of the FX-leg gate: each ledger account's source mapping and the currency union §7 used for it), so recovery checks against what apply checked, not
-against a configuration changed since. It is removed only after staging is
+against a configuration changed since. As a rule, the journal holds a copy
+of **every check input `apply-in` carries** (§4.4), the lists above being
+examples: among them each row's original proposed postings and the
+settlement screen's search windows, neighbours' included. It is removed only after staging is
 updated.
 
 **Durability.** A journal that can be lost while the exchange survives is no
@@ -2338,7 +2341,10 @@ to the review-file specification (below).
   a settlement account is evidence for every **other** row whose window
   holds it — so at apply, before the write, every other row of the batch
   whose settlement window would hold such a split is queued again, never
-  rolled back after it): an entry
+  rolled back after it; rows are selected in a fixed order — date, then
+  proposal ID — and a row is queued only for a split an earlier selected
+  row will actually write, so two splits in each other's windows do not
+  queue each other: the first is written, the second queued): an entry
   the batch created for another row never becomes a second candidate, but
   one edited since (same `autobook-id`, other postings) counts like any
   entry. Every other entry counts, also one the
@@ -2413,6 +2419,11 @@ canonical claim key (§8.2) must resolve to exactly one ledger entry — a
 verbatim copy fails it, and the dependent row is queued.
 
 
+- **The security binding is rechecked at apply.** Apply resolves each
+  row's original typed identifier (ISIN or `ofx-secid`) on the writer's
+  snapshot; if it no longer resolves to the commodity the review showed —
+  renamed, gone or ambiguous — the row is queued for fresh review. The
+  same binding is used to validate the write and in recovery.
 - **Units are booked only against a validated cash side.** Each cash-side
   row a trade depends on must have a validated entry: applied in an earlier
   batch and still unchanged (`applied_hash`, its canonical claim key, §8.2 —
