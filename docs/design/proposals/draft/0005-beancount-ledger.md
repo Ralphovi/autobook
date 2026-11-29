@@ -2198,7 +2198,10 @@ to the review-file specification (below).
   recovery: the chosen entry must pass the ordinary predicate, be unclaimed
   by another row, still have the review fingerprint the review showed, and be the
   only entry with that identity (an identical second entry makes the choice
-  ambiguous and queues the row). `decide` runs the same check under the writer
+  ambiguous and queues the row). An orphan rebind (§8.2) of a trade-screen row is held to
+  the same: the candidate's review fingerprint as shown must still match
+  when `decide` records it and at apply, in the read-back and in recovery;
+  the hash prefix only selects the line. `decide` runs the same check under the writer
   lock before it records the choice, so a candidate edited since the review
   aborts the parse instead of leaving an orphaned claim. Uniqueness and the
   trade predicate apply only to automatic matches.
