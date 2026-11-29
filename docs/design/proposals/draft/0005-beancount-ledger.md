@@ -321,7 +321,8 @@ reason recorded and no line staged, if:
   date and up to the closing balance's (`DTASOF`) must sum exactly to closing
   minus opening. Where the file does not state the as-of dates, the period
   bounds are used; where the interval cannot be established at all (a
-  balance without any date, or an intraday as-of time on a day with lines),
+  balance without any date, or an intraday as-of time on a day with lines
+  **in the balance currency**),
   the check is recorded as not possible rather than failed;
 - its period overlaps an admitted statement in a way the overlap rule cannot
   resolve (proposal 0002 §3.4);
@@ -409,7 +410,8 @@ source** ("correction pending", recorded in staging against the
 qualified OFX identity even when no ledger account is mapped to it yet,
 and checked when a mapping is added; a correction whose identity lacks an
 optional or unestablished qualifier — `BRANCHID`, or a card statement's
-issuer (sign-on `ORG`/`FID`) — holds **every** configured source
+issuer (sign-on `ORG`/`FID`) — or with **no readable account ID at all**
+(which holds every configured bank, card and settlement source) holds **every** configured source
 compatible with its remaining fields until its identity is established —
 the user's **attended attribution** names the one account it belongs to
 and releases only the other, provisional bindings; the attributed
@@ -2765,7 +2767,10 @@ it**: a trade's own cash rows, in the same batch or an earlier one, are
 its cash side, not a gap for it, and they stop being a gap for any other
 trade once that trade is reconciled with them): it holds **every trade in the account, purchase
 or sale, and every position assertion**, whatever its dates, until the
-user clears it.
+user clears it — except that an unreconciled settlement trade line holds
+only trades **later in ledger order** than the trade it settles, so of two
+validated, unambiguously paired trades the earlier reconciles first and
+releases the later; the other gaps stay date-independent.
 
 
 - **The security binding is rechecked at apply.** Apply resolves each
