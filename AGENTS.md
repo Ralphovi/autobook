@@ -331,8 +331,8 @@ one does not produce an error — it produces a wrong ledger.
   eligible at all (proposal 0005 §7: an ineligible side is never chosen and
   queues the other), and only the side whose proposed entry represents both
   movements goes on (configuration order breaks a tie); the other is queued as
-  "pending transfer". A row with more than one eligible counterpart queues its
-  whole group. The `transfers_pending` reservation is moved to the side the
+  "pending transfer". A row with more than one counterpart — an FX-gated one
+  counted too — queues its whole group. The `transfers_pending` reservation is moved to the side the
   pairing keeps, under the writer lock, so it never blocks the side chosen to
   be booked. A line is also checked amount-independently against entries
   Autobook already booked from another account's line into this account (same
