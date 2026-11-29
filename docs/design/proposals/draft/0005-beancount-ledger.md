@@ -1140,9 +1140,11 @@ statement currency declared on the source account, the source posting
 carrying the statement amount, raw amounts summing to zero — an S2 or FX
 entry is checked instead by §18's rules (units at cost in the investment
 account against the clearing posting, per-posting currencies, exact
-weights), and an S2 **match** by §18.2's whole-trade predicate and its
-conflicting-evidence screen, which replace the cash-amount match and
-duplicate searches at apply, read-back and recovery; every other check
+weights); an S2 **match** is checked by §18.2's whole-trade predicate and
+an S2 **create** by its conflicting-evidence screen (each only for its
+own kind: a hand-booked purchase that passes the whole-trade predicate is
+never queued as its own conflicting evidence), which replace the
+cash-amount match and duplicate searches at apply, read-back and recovery; every other check
 of these steps applies to it unchanged.
 
 `apply` first takes the writer lock (§10.6), then recovers any journal and
@@ -1804,7 +1806,9 @@ the entry is in the owned file; all are asserted first. It removes exactly that
 entry's lines, under the writer lock, through the same journal, compare-and-replace and restore-on-failure as apply. An
 entry the user edited is still removed, with its differences listed before
 confirmation. Undo of a matched row changes staging only. On success the
-batch's rows return to `pending` and their `applied_entry` is cleared, and
+batch's rows **actually undone** return to `pending` and their
+`applied_entry` is cleared (a relinquished `rejected` row keeps its status
+and revision, live and in recovery), and
 each row's `revision` is incremented in the same transaction (also when
 recovery completes an undo), so the saved review file the batch was applied
 from no longer passes the review check and cannot book the rows again. A
@@ -2814,11 +2818,12 @@ to the review-file specification (below).
   holds it — so at apply, before the write, every other row of the batch
   whose settlement window would hold such a split is queued again, never
   rolled back after it; rows are selected in a fixed order — date, then
-  proposal ID — and a row is selected only if no already selected row
-  writes a split into its settlement-evidence windows **and** its own
-  write, if a split, enters no already selected row's settlement-evidence
-  windows (the same direct and one-hop windows the screen and the
-  read-back use); otherwise it is queued. So a conflict
+  proposal ID — and a row is selected only if no already selected row's
+  write enters its settlement evidence **and** its own write enters no
+  already selected row's — with the screen's own filter: in a direct
+  window every write except the exempt S1 trade entry (an ordinary fee
+  included), in a one-hop window only trade evidence, exactly as the
+  read-back counts them; otherwise it is queued. So a conflict
   between two rows, in either order, writes the first and queues the
   second, and the written set never changes a selected row's evidence): an entry
   the batch created for another row never becomes a second candidate **in
