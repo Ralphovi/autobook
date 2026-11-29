@@ -574,7 +574,10 @@ accounts appears in two statements. Booking both sides double-books.
   line (in v1 only same-currency lines are counterparts; the other side of an
   FX leg is caught by the gate only through its own postings): the other side of the
   transfer is queued ("counterpart not bookable") rather than booked alone,
-  since it may not represent both movements.
+  since it may not represent both movements. A held-back FX leg that
+  identifies another imported account also holds every opposite-signed line
+  of that account in its match window, in any currency, out of pre-marking:
+  they are queued for the user, never paired and never given a rate.
   The gate runs once the row's postings are known, after classification and
   again on the saved review, under the configuration in force when the file
   is parsed, and once more at apply on the step 1 snapshot (§10.3), the
@@ -2392,7 +2395,8 @@ the units the broker states as positions.
 
 - **Units are booked only against a validated cash side.** Each cash-side
   row a trade depends on must have a validated entry: applied in an earlier
-  batch and still unchanged (`applied_hash`), or validated in the same
+  batch and still unchanged (`applied_hash`, its `autobook-id` resolving to
+  exactly one ledger entry; a verbatim copy fails it), or validated in the same
   batch — and, for an S2 create, it must provide the clearing movement the
   trade's entry offsets (a cash side matched to a trade booked directly from
   the settlement account has none: the trade is then resolved by a
@@ -2405,11 +2409,12 @@ the units the broker states as positions.
   disagreeing trade is reported individually.
 - **Lots are the ledger's.** A sale names every lot it reduces, as the
   ledger's own booking method selects them in ledger order, through the
-  reader; an ambiguous reduction is queued. A purchase or sale that falls
-  before a reduction of the same commodity already in that account in
+  reader; an ambiguous reduction is queued. A purchase or sale that is
+  **created** so that it falls before a reduction of the same commodity already in that account in
   **ledger order** (the same date included, whichever file holds it) would change
   what the booking method selects for that later reduction, so it is queued
-  ("backdated trade"). Equally, a sale is not booked while an earlier event
+  ("backdated trade"); a whole-trade match to an entry already in the ledger
+  changes no lot selection and is not held by this guard. Equally, a sale is not booked while an earlier event
   that could affect that commodity in that account — on the same commodity,
   or one whose effect on the account's commodities is not known (a merger
   or spin-off delivering units of another security blocks every sale in the
@@ -2489,7 +2494,9 @@ the units the broker states as positions.
   (`unverified`, or `rejected` by `resolve --reject` with the entry left),
   is reconciled with is refused until
   that trade is undone or its entry removed (a trade and its cash entry in the same batch are
-  undone together),
+  undone together, unless one of them is a matched entry the undo leaves in
+  place: the dependency is checked on the entries that survive the undo, at
+  undo, in recovery and in `resolve`),
   and recovery treats the pair the same way, like a transfer another batch
   matched (§10.5). A cash-only event is left to the cash statement only
   while its settlement row is validated `applied`; whenever it stops being
@@ -2513,7 +2520,10 @@ the units the broker states as positions.
   together, never on one of them alone. Likewise, repairing a
   settlement match an applied trade, or any trade whose entry is still in
   the ledger, depends on (§8.2's `x` or rebind on an
-  orphaned row) is refused until that trade is undone.
+  orphaned row) is refused until that trade is undone. A trade whose entry
+  the user removed by hand cannot be undone: it is first repaired as an
+  orphan itself (§8.2, §10.5, with the absence verified), after which the
+  guard no longer holds.
 - **Positions are asserted** after the read-back, like the closing balance
   (§10.3 step 7) with units in place of cents. A position is deferred and
   reported while an event whose effect on its commodity's units is
