@@ -1637,13 +1637,16 @@ current row statuses and claims on every retry, so a sibling the user
 rejected with its entry left counts again, and a sibling still
 `unverified` is **never** left out: its write is a hard hold (§8.2), applied
 before any exclusion, so the row being resolved stays `unverified` while it
-lasts — unless both are resolved **jointly**: `resolve` checks a batch's
-`unverified` rows together, which lifts only the `unverified` hard hold
+lasts — unless both are resolved **jointly**: the atomic commit set is the
+smallest set of `unverified` rows that hold each other (siblings whose
+writes are each other's hard hold, together with §18.2's S2 reconciliation
+groups they belong to); `resolve` checks that set together, which lifts only the `unverified` hard hold
 between them — every screen keeps its own exclusions exactly as at
 read-back (§18.1: a sibling's write is left out only where it is claimed,
 and a sibling's split stays settlement evidence for other rows) — and
-commits them together only if every read-back check and assertion passes
-for all of them, so two valid same-amount trades never
+commits that set only if every read-back check and assertion passes for
+all of its rows, while a row outside it fails or passes on its own (a
+changed baseline is a row failure, §18.1), so two valid same-amount trades never
 block each other for good — reviewed fingerprint,
 trade-screen inputs) is kept
 in staging with the row until it is applied or rejected, so that check is
@@ -2734,7 +2737,10 @@ definition covers every **lot-history gap** below (a rejected statement,
 an unresolved reversal or correction, a queued trade from a producer that
 does not mark reversals, and an earlier **settlement trade line** — staged
 or applied by S1 — not yet reconciled with an investment record, whose
-units effect is therefore unknown): it holds **every trade in the account, purchase
+units effect is therefore unknown; **except for the trade that settles
+it**: a trade's own cash rows, in the same batch or an earlier one, are
+its cash side, not a gap for it, and they stop being a gap for any other
+trade once that trade is reconciled with them): it holds **every trade in the account, purchase
 or sale, and every position assertion**, whatever its dates, until the
 user clears it.
 
