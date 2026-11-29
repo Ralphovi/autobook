@@ -266,7 +266,7 @@ Account paths are lists of components.
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates in a date window for every searched account (a source account and, for a transfer, each destination leg), each with its **claim key** (§8.2: the entry's `autobook-id` if it has one, else its content hash), its content hash and its review fingerprint (§18.1, what approvals bind to), **claim-blind**: the pipeline applies claims for ordinary matching, and the trade screens of §18.1 see claimed entries too. For every source account, also the **amount-independent transfer candidates** of §7 in each line's window (entries Autobook created from another account's line, in the line's currency and sign, at any amount — raw and claim-blind: the pipeline applies the account-and-currency claims, "not yet matched there", before it captures the review baseline and when it rebuilds it), so the review shows and binds the same set apply checks. For every settlement account, also its **settlement-window evidence**: every entry in the window that is trade evidence, at any amount, independent of the exact-match filter (§18.1's settlement screen). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag, exactly as §18.1 defines it ("What other lines may not take"), evaluated on typed inputs the pipeline passes in (the clearing accounts recorded for each source, active and retired, and the known currencies), never by reading staging itself, so the pipeline needs no commodity directives. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; the claim key and `applied_hash` of every earlier S1 entry the settlement screen exempted; for every row subject to §7's amount-independent transfer screen, that screen's reviewed (canonical identity, review fingerprint) multiset, an empty one included; the per-leg FX gate results the review showed (`reviews.gate_results`, §7), kept in the journal and on `unverified` rows, so `resolve` tells an approved warning from a new one; for every settlement-account row the search windows its settlement screen used at review (its own and each neighbouring staged line's, §18.1); apply derives the windows again from **current** staging under the writer lock (a newly admitted neighbour adds its window), compares the evidence found with the saved review, and journals those apply-time windows for recovery; the clearing-account registry (every clearing account per source, active and retired, §7), so apply, read-back and recovery run the same trade-evidence screen, persisted in the journal; the FX gate's inputs (§7: the row's proposed postings, the source mappings and each account's statement-currency union and known currencies), so the writer reruns the gate on its snapshot and at read-back; for a match how it was decided, its canonical identity and, for a chosen match or a confirmed trade match, separately the review fingerprint the review showed; for every settlement-account row, match or create, the settlement evidence its review showed (an empty set distinct from none), and for every trade-screen create and every create on a multi-currency source account its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity (with the original typed identifier it was resolved from, ISIN or `ofx-secid`, also journaled, so apply and recovery re-resolve the binding, §18.2), cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for the closing-balance check, every recorded "unrelated" judgement of the account's unapplied lines, rejected rows included (§18.1), also journaled; the claim key and `applied_hash` of every earlier S1 entry the settlement screen exempted; for every row subject to §7's amount-independent transfer screen, that screen's reviewed (canonical identity, review fingerprint) multiset, an empty one included; the per-leg FX gate results the review showed (`reviews.gate_results`, §7), kept in the journal and on `unverified` rows, so `resolve` tells an approved warning from a new one; for every settlement-account row the search windows its settlement screen used at review (its own and each neighbouring staged line's, §18.1); apply derives the windows again from **current** staging under the writer lock (a newly admitted neighbour adds its window), compares the evidence found with the saved review, and journals those apply-time windows for recovery; the clearing-account registry (every clearing account per source, active and retired, §7), so apply, read-back and recovery run the same trade-evidence screen, persisted in the journal; the FX gate's inputs (§7: the row's proposed postings, the source mappings and each account's statement-currency union and known currencies), so the writer reruns the gate on its snapshot and at read-back; for a match how it was decided, its canonical identity and, for a chosen match or a confirmed trade match, separately the review fingerprint the review showed; for every settlement-account row, match or create, the settlement evidence its review showed (an empty set distinct from none), and for every trade-screen create and every create on a multi-currency source account its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity (with the original typed identifier it was resolved from, ISIN or `ofx-secid`, also journaled, so apply and recovery re-resolve the binding, §18.2), cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN and any declared `ofx-secid:` of every declared commodity. |
 
 #### 4.5 Configuration
@@ -367,7 +367,11 @@ for the observed lines already staged, and a later observing statement's
 lines against the covering statement already staged (count-aware: an observed GBP line with no counterpart in
 the covering GBP statement — £10 against £11 — rejects the incoming statement
 whole), but its other lines in that currency are not required to have
-been staged — so
+been staged; and where two overlapping statements both only **observe** a
+currency (neither covers it), their observed lines in it must repeat each
+other exactly, count-aware, and any unmatched one rejects the incoming
+statement whole (a £10 debit revised to £11 is never staged as a second
+line) — so
 separate EUR and GBP statements for one month are both admitted. Unit-only investment events (S2), which carry no
 cash currency, are compared separately, count-aware on **every fact that
 affects booking** (§18.2's correction rule governs: type, date, security,
@@ -1581,7 +1585,9 @@ that does not becomes **`unverified`**: its entry is present but not
 validated, the difference is listed, and its revision is incremented so no old
 review can book it. Step 2 of apply never drops an `unverified` row on its
 ID's presence; `autobook resolve` run again checks it against the ledger as it
-stands and marks it `applied` once it passes (after the user fixed the entry);
+stands and marks it `applied` once it passes (after the user fixed the entry)
+— and never while a current correction hold (§5) covers its source or an
+account it posts into, which `resolve` checks first on every run;
 for **every** row the read-back checked — trade-screen rows, every match, every create subject to the FX gate (an ordinary transfer create included) and every create bound to shown candidates — the approval evidence and check inputs the journal
 held (candidate baseline, settlement evidence, the entries the original
 batch created with their review fingerprints as written — a retry leaves one
@@ -2499,7 +2505,10 @@ to the review-file specification (below).
   when `decide` records it and at apply, in the read-back and in recovery;
   the hash prefix only selects the line. `decide` runs the same check under the writer
   lock before it records the choice, so a candidate edited since the review
-  aborts the parse instead of leaving an orphaned claim. Uniqueness among
+  aborts the parse instead of leaving an orphaned claim; and it checks the
+  file's choices **together**, with every release and replacement they
+  make, before recording any of them: two `m` on one entry in one account
+  and currency abort the parse. Uniqueness among
   candidates and the trade predicate apply only to automatic matches; a
   chosen identity must still resolve to exactly one entry (§8.2). On a row
   whose proposal is an automatic trade match, `a` confirms that match (a
@@ -2826,7 +2835,10 @@ user clears it.
   together, never on one of them alone. Likewise, repairing a
   settlement match an applied trade, or any trade whose entry is still in
   the ledger, depends on (§8.2's `x` or rebind on an
-  orphaned row) is refused until that trade is undone. A **matched** trade
+  orphaned row) is refused until that trade is undone **and its entry is
+  gone** — after a staging-only undo of a matched units row whose entry
+  stays in the ledger, the surviving-entry guard still refuses the `x` or
+  rebind. A **matched** trade
   whose entry the user removed is undone as usual, staging-only (its claim
   released, the ledger untouched). A **created** trade whose entry
   the user removed by hand cannot be undone: it is first repaired as an
