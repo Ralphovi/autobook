@@ -1730,7 +1730,10 @@ never creating a second one. **For an undo**, the check is
 undo's, and only for **created** rows — §18.2's S2 group check runs
 first, before any row of a reconciliation group changes: a group whose
 entries the undo removes are partly gone and partly present stays in
-conflict as a whole, none of its rows finalized — one whose entry is absent is returned
+conflict as a whole, none of its rows finalized, and `resolve` then reports
+the conflict and leaves the operation **uncommitted with its journal
+intact** (the cleanup below does not run) until every affected group can be
+finalized — one whose entry is absent is returned
 to `pending` exactly as a successful undo would (`applied_entry` cleared,
 revision incremented); one whose entry is still present stays `applied`, and
 is listed. A **matched** row's entry was never Autobook's to remove and stays
