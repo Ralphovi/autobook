@@ -625,25 +625,17 @@ accounts appears in two statements. Booking both sides double-books.
   `autobook-id` and source movement) queues the row. Where a candidate both passes the
   trade predicate (§18.1) and moves more than one currency, this rule
   governs: it is a chosen match, confirmed with `m`. Nothing is written, so this is not
-  booking FX before its step lands. A conversion **within one account**
-  (a EUR debit and a GBP credit on the same statement) cannot be resolved
-  leg by leg under one claim. v1 tells two cases apart, before
-  classification. Legs **the bank marks as a pair** are held back
-  (`out_of_scope`, reported) and a closing-balance assertion of that account
-  is deferred while they are, but only one in a currency of a held-back leg
-  and dated on or after its date — a June EUR balance is not deferred by a
-  July conversion. Lines that only **look** like one — two lines of
-  the same account in different currencies with opposite signs within the
-  match window, or a memo a conversion rule recognises — are queued as
-  "possible conversion", visible and never pre-marked, since date, sign and
-  currency do not prove a conversion: the user decides each (`s` to hold it
-  for a hand booking, or `a` if it is unrelated). The FX proposal settles
-  both (§18.3). The bank's pair marker is parsed and staged with each leg,
-  and the screen runs again whenever a statement is admitted: a change in
-  its result for a line — a pair marker that appears, or a newly staged
-  opposite leg that makes an approved line a possible conversion —
-  re-proposes both legs with a new revision, so an earlier review cannot
-  book them.
+  booking FX before its step lands.
+  **Multi-currency source accounts in v1.** On a source account whose
+  statements carry more than one currency, no line is pre-marked and none
+  is matched automatically: a conversion between the account's own
+  currencies (a EUR debit and a GBP credit on one statement) looks like two
+  ordinary lines, and an entry one leg matches already holds the other. Each
+  line's candidates are shown **claim-blind** (an entry another line of the
+  account claimed included), the user decides every line (`m`, `a`, `s`,
+  `x`), and a create is bound to exactly the candidates shown, as in §18.1,
+  so the entry that holds both legs is in front of the user for each. A
+  user's `m` on such a line is a chosen match (§8.2). The FX proposal settles these conversions (§18.3).
   The create checks of §10.3 step 3
   (the other account's currency, the raw sum) do not apply to a matched row,
   which writes nothing; it is validated, like every matched row, by running
@@ -789,12 +781,14 @@ an orphaned row, and the strict parser aborts on anything else (exit 5):
   regenerated from it. An `m` under a row that is not orphaned aborts the parse
   — except under a row the trade screens of §18.1 queued, or a row §7 offers
   a candidate as its match because the candidate moves more than one
-  currency or the FX-leg gate holds the row back (or whose match the
+  currency or the FX-leg gate holds the row back, or a line of a
+  multi-currency source account (§7) (or whose match the
   user chose there earlier: the same choice seen again is a no-op or that
   row's approval, as for a rebind below; a different one on an applied row
   needs `autobook undo`), where the user's choice of a candidate is that
   row's match decision. Each of these — an orphan rebind, a trade-screen
-  choice (§18.1) and a §7 FX confirmation — is a **chosen match**: its
+  choice (§18.1), a §7 FX confirmation and the match of a line of a
+  multi-currency source account (§7) — is a **chosen match**: its
   recorded identity must resolve to exactly one entry that passes the match
   predicate, is unclaimed by another row and still has the review
   fingerprint the review showed, at `decide`, at apply, in the read-back,
@@ -2482,7 +2476,7 @@ row. FX books it once, from the canonical side, with both observed amounts:
 
 **What its proposal must settle:** the pairing predicate and how the approval
 is bound to both lines; conversions within one account (two legs, one
-entry); whether spending from a foreign-currency balance to
+entry, held to user decisions in v1, §7); whether spending from a foreign-currency balance to
 an account in another currency, with both amounts observed, is in scope (it
 stays held back until then); whether same-currency transfers touching a
 multi-currency account (out of scope in v1, §7) can be paired, and how; the currency checks per posting (a posting's own
