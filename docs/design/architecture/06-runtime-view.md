@@ -89,8 +89,10 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    balance, and per line the ID, date, amount, name and memo. The memo is taken
    as it arrives; normalisation happens later, in Autobook.
 3. Check the content. Every line has a date, an amount and a currency, and
-   every amount is a whole number of cents. The account ID is one the
-   configuration maps to a ledger account. The statement's currency, every
+   every amount is a whole number of cents. The **qualified** account
+   identity (the account ID with its institution qualifier, proposal 0005
+   §4.5; for a credit card the configured issuer) maps to exactly one
+   configured source; none or several rejects the statement. The statement's currency, every
    line's effective currency and the currency of a stated balance are ones
    that account's `open` directive declares and the configuration lists as
    that source's statement currencies (proposal 0005 §5, which the FX-leg gate

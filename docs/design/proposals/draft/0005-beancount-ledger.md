@@ -131,7 +131,9 @@ book are held back as §7 and §18 say — for FX legs the FX-leg gate decides
 wrote); every other such line gets the disposition `out_of_scope` (an
 investment statement, which v1 cannot parse, is rejected whole instead,
 §18): recorded, shown as skipped,
-kept out of the review queue, and **excluded from coverage and drift metrics**.
+kept out of the review queue (except on a multi-currency source account,
+where §7 keeps the row in review for `m`, `s` or `x`), and **excluded from
+coverage and drift metrics**.
 Otherwise the drift detector sees permanently low coverage and is tuned until
 it stops catching real drift. The same disposition marks the few investment
 transactions that are booked from another statement (§18.2).
@@ -2468,7 +2470,9 @@ verbatim copy fails it, and the dependent row is queued.
   that could affect that commodity in that account — on the same commodity,
   or one whose effect on the account's commodities is not known (a merger
   or spin-off delivering units of another security blocks every sale in the
-  account) — and that can affect lot selection (a
+  account) — and that can affect lot selection **or cost basis** (a
+  basis-adjusting return of capital, `RETOFCAP`, included: it leaves the
+  lot in place but changes its gain; a
   purchase, a sale, a transfer of units, a split, or an event whose effect
   is unknown; not a cash-only event left to the cash statement) is staged
   but not applied, or is applied but its entry is no longer in the ledger
@@ -2487,8 +2491,10 @@ verbatim copy fails it, and the dependent row is queued.
   (that an admitted replacement covers it, or that it held nothing for the
   account), never cleared automatically by a later admission. A rejected
   investment input that cannot be attributed to an account (unparseable,
-  unknown or ambiguous identity) is such a gap for **every** investment
-  account until the user attributes or clears it. The gain is an explicit posting.
+  unknown or ambiguous identity), and any rejected input whose statement
+  type cannot be established (a file truncated before its statement-type
+  tag may be an investment statement), is such a gap for **every**
+  investment account until the user attributes or clears it. The gain is an explicit posting.
   A booking that a later or backdated change would make select differently
   is detected, not trusted.
 - **A match is on the whole trade.** A hand-written entry resolves a line
@@ -2525,7 +2531,9 @@ verbatim copy fails it, and the dependent row is queued.
   hand, or of one whose target or date cannot be established — is, like a
   rejected statement, a lot-history gap **whatever its dates**: every sale
   and every position assertion in that account waits until the user
-  decides it.
+  decides it, and so does every purchase there that cannot be ruled out as
+  its original (one whose target is unknown holds every purchase in the
+  account).
   Admitting a reversal gives the original's row a new revision, so a saved
   approval of it fails at apply; apply rechecks the reversal link, and the
   two rows are reviewed together.
@@ -2548,7 +2556,7 @@ verbatim copy fails it, and the dependent row is queued.
   with its units and queued for review, so it never rejects the statement
   it arrives in.
 - **Nothing disappears from review.** Only an event the cash booking fully
-  represents (income with no effect on units, and never an explicit
+  represents (income with no effect on units or cost basis, and never an explicit
   reversal or an event an unresolved reversal points at, which the reversal
   rule keeps in review) is left to the cash
   statement, and only once a settlement line is **applied** that it is

@@ -89,7 +89,8 @@ The constraints that keep "the books must be correct at the end" true:
   the stated total exactly is a fact to establish in milestone B0, before any writer code.
 - Corporate actions (splits, mergers, spin-offs, transfers of units between brokers) and
   any investment transaction S2 does not book are queued for the user. The one exception
-  is an event the cash booking fully represents (income with no effect on units, and not
+  is an event the cash booking fully represents (income with no effect on units or cost
+  basis, and not
   an explicit reversal or an event an unresolved reversal points at, which both stay in
   review): it is
   left to the settlement statement only while a settlement line it is reconciled with
