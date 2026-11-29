@@ -1344,8 +1344,9 @@ review can book it. Step 2 of apply never drops an `unverified` row on its
 ID's presence; `autobook resolve` run again checks it against the ledger as it
 stands and marks it `applied` once it passes (after the user fixed the entry);
 for a row the trade screens of §18.1 govern, the approval evidence the journal
-held (candidate baseline, settlement evidence and its claim cutoff,
-reviewed content hash, trade-screen inputs) is kept
+held (candidate baseline, settlement evidence and its claim cutoff, the
+entries the original batch created, which every retry leaves out of its
+counts, reviewed content hash, trade-screen inputs) is kept
 in staging with the row until it is applied or rejected, so that check is
 the original one,
 or `--reject ID` records it `rejected` and leaves the entry as the user's,
@@ -2011,8 +2012,10 @@ settlement statement:
   to the accounts the rules give them, like any other line.
 
 A purchase or sale is recognised by a **trade rule**: a memo-pattern rule in
-the rules file (§6.1), scoped to one settlement account, whose destination is
-that account's clearing account and nothing else. A trade rule belongs to its
+the rules file (§6.1) marked `kind: trade` and scoped to one settlement
+source. It names no destination: its destination is resolved at proposal to
+that source's **active** clearing account (§7) and nothing else, so the rule
+outlives any clearing account it has booked to. A trade rule belongs to its
 settlement source, not to the clearing account: when the source has no
 active clearing account (its clearing account was retired without a
 replacement), a line its trade rules match is still a trade line, queued for
@@ -2267,7 +2270,10 @@ the units the broker states as positions.
   returns to the queue. An undo that would
   change the lots any surviving reduction selects (a purchase whose lot a
   later sale took, or a sale whose removal frees a lot a later sale would
-  then take) is refused, and recovery and `autobook resolve` check the same. Likewise, repairing a
+  then take) is refused, and recovery and `autobook resolve` check the same.
+  `resolve` treats a trade and the cash row it is reconciled with as one
+  group: it marks them applied, pending or unverified together, never one
+  side alone. Likewise, repairing a
   settlement match an applied trade depends on (§8.2's `x` or rebind on an
   orphaned row) is refused until that trade is undone.
 - **Positions are asserted** after the read-back, like the closing balance
