@@ -801,7 +801,9 @@ statements carry more than one currency, per account **and currency** of the
 movement (§7), in candidate selection, chosen-match validation and the
 closing-balance candidate check alike. An entry is claimed for a source account
 when **another** staged row of that account that is still `pending`,
-`approved` or `applied` refers to it — a row's own `matched_entry` never
+`approved`, `unverified` or `applied` refers to it (an `unverified` create
+reserves its written entry, by its proposal ID, until it is resolved or
+explicitly released) — a row's own `matched_entry` never
 excludes its own candidate, and a `rejected` or `skipped` row releases its claim: the row that created
 it, through its proposal ID (the entry's `autobook-id`) once it is `applied`,
 or a row that matched it, through `matched_entry` from proposal on, not
@@ -1799,9 +1801,13 @@ statement_lines(
 reviews(
   review_id,                                   -- PK; ULID in the review file's header
   version_tuple, row_revisions, ts,            -- the tuple and each listed row's revision when written
-  gate_results                                 -- per row and leg: account, currency and the FX-leg gate
+  gate_results,                                -- per row and leg: account, currency and the FX-leg gate
                                                -- result shown (§7), so a warning shown for one
                                                -- destination never authorises another
+  baselines                                    -- per row, every approval baseline the review showed
+                                               -- (§18.1: exact-match, settlement evidence,
+                                               -- amount-independent transfer screen); kept on the
+                                               -- row while it is unverified, for resolve retries
 )
 
 operations(
@@ -2267,7 +2273,12 @@ shows the row with its existing entry separately; an `a` there is a
 the evidence the new review showed — built with the same own-entry
 exclusion `resolve` uses (the row's uniquely verified write is not its own
 candidate or evidence; copies and edits of it still count) — writes no entry, and `resolve` then validates the
-existing entry against it, read-back checks included.
+existing entry against it, read-back checks included. The **new**
+approval governs the retry: its destination and its create checks (a
+memo that now makes the line a trade requires the clearing account), so
+an existing entry that does not match it — an expense booking where the
+new review shows clearing — stays `unverified` until the user undoes or
+edits it.
 
 A trade line whose **active** clearing account (the create destination) is
 not open on the line's date is queued ("clearing account not open") and

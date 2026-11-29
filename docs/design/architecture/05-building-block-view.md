@@ -738,7 +738,8 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
 clearing_accounts(account PK, source_account, currency, state)  -- every clearing account ever configured; active | retired (proposal 0005 §7)
 
 reviews(review_id PK, version_tuple, row_revisions, ts,
-        gate_results)                     -- per row and leg: account, currency, FX-leg gate result shown (proposal 0005 §7)
+        gate_results,                     -- per row and leg: account, currency, FX-leg gate result shown (proposal 0005 §7)
+        baselines)                        -- per row, every approval baseline shown (§18.1); kept on unverified rows for resolve
 
 transfers_pending(counterpart_account, amount, currency, window_start, window_end,
                   proposal_id)            -- first side of a cross-batch transfer
