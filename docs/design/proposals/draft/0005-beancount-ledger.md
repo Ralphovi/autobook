@@ -1176,8 +1176,12 @@ of the temporary file (which holds the swapped-out content after the exchange),
 the errors the first load reported, the first load's balance of every
 account, and the owned file's mode, owner and group as last checked before
 the exchange, and the candidate baseline of every trade-screen create
-(§18.1: the shown set, an empty set distinct from none) for recovery to
-check. It is removed only after staging is updated.
+(§18.1: the shown set, an empty set distinct from none), the content hash
+of every trade-screen match the user confirmed, and the trade-screen inputs
+in force (the clearing accounts, retired ones included, and the known
+statement currencies), so recovery checks against what apply checked, not
+against a configuration changed since. It is removed only after staging is
+updated.
 
 **Durability.** A journal that can be lost while the exchange survives is no
 journal, and a half-written journal blocks every command without telling
@@ -2032,7 +2036,10 @@ to the review-file specification (below).
   read-back and in recovery. Such a match is proposed but **never
   pre-marked**: the cash amount does not say which trade it is (a BUY of one
   security can match a hand-written BUY of another for the same amount), so
-  the user confirms it in the review file. An entry with the
+  the user confirms it in the review file. The confirmation is bound to the
+  content hash of the entry the review showed, also for an entry Autobook
+  created (whose `autobook-id` stays its claim identity): an entry edited
+  since does not pass. An entry with the
   right cash amount and no such movement — a trade written in full from the
   settlement account included — is not evidence of this trade.
 - **With no candidate**, claimed or not, an unconflicted trade line is the
