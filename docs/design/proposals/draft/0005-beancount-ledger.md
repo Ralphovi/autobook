@@ -2443,7 +2443,12 @@ check below that relies on an earlier entry being **unchanged** (a cash
 dependency, a cash-only event, a prior trade in lot history): the entry
 must still have its recorded fingerprint (`applied_hash`) **and** its
 canonical claim key (§8.2) must resolve to exactly one ledger entry — a
-verbatim copy fails it, and the dependent row is queued.
+verbatim copy fails it, and the dependent row is queued. And one
+definition covers every **lot-history gap** below (a rejected statement,
+an unresolved reversal or correction, a queued trade from a producer that
+does not mark reversals): it holds **every trade in the account, purchase
+or sale, and every position assertion**, whatever its dates, until the
+user clears it.
 
 
 - **The security binding is rechecked at apply.** Apply resolves each
@@ -2612,7 +2617,9 @@ verbatim copy fails it, and the dependent row is queued.
   together, never on one of them alone. Likewise, repairing a
   settlement match an applied trade, or any trade whose entry is still in
   the ledger, depends on (§8.2's `x` or rebind on an
-  orphaned row) is refused until that trade is undone. A trade whose entry
+  orphaned row) is refused until that trade is undone. A **matched** trade
+  whose entry the user removed is undone as usual, staging-only (its claim
+  released, the ledger untouched). A **created** trade whose entry
   the user removed by hand cannot be undone: it is first repaired as an
   orphan itself, by an attended, staging-only repair: the user confirms
   the created trade entry is verified absent, its row returns to `pending`

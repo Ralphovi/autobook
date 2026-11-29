@@ -334,7 +334,10 @@ one does not produce an error — it produces a wrong ledger.
   be booked. A line is also checked amount-independently against entries
   Autobook already booked from another account's line into this account (same
   sign, within the window, not yet matched here); one found queues the line
-  ("transfer amounts disagree") instead of booking a second transfer. `transfers_pending` is recorded at proposal,
+  ("transfer amounts disagree") instead of booking a second transfer — unless
+  the user approved a create over exactly that shown entry (bound to its
+  review fingerprint; a new or changed entry queues it again, proposal 0005
+  §7). `transfers_pending` is recorded at proposal,
   and apply queues the second of two created rows that are one transfer's two
   sides — compared by net movement per account and currency, so a split with
   a fee leg, or two legs to the same account, is caught. The owned path must be
