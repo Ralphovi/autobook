@@ -101,7 +101,9 @@ still be accepted for an indirect dependency by an exception.
 - The check reads metadata only. A wheel that bundles binaries under licences its
   metadata does not name is caught only where a human reads the licence file, as for
   scipy.
-- It runs on the gate's platform. A dependency required only on another platform, by an
-  environment marker, is not seen.
+- It runs on the gate's platform and interpreter. A dependency required only on another
+  platform, by an environment marker, is not seen. Where a supported interpreter resolves
+  a different release (scipy 1.17.1 on Python 3.11), each declaration is reviewed and
+  pinned; an exception may list several.
 - If Beancount ever drops `regex`, or `regex` changes licence, the exception fails as
   stale or as drifted, and is removed.

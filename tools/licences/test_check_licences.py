@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import email.message
 import hashlib
 import sys
@@ -43,7 +44,7 @@ def exception(name: str, **declared: str) -> cl.LicenceException:
         required_by="x",
         reason="reviewed",
         declared=declared.get("declared"),
-        declared_sha256=declared.get("sha"),
+        declared_sha256=frozenset([declared["sha"]]) if "sha" in declared else frozenset(),
     )
 
 
@@ -146,6 +147,15 @@ class Declaration(unittest.TestCase):
             meta(licence="UNKNOWN", classifiers=("License :: OSI Approved :: MIT License",))
         )
         self.assertEqual((d.source, d.expression), ("classifiers", "MIT"))
+
+    def test_spdx_shaped_license_with_an_unknown_id_is_not_read_past(self) -> None:
+        d = cl.declaration(
+            meta(
+                licence="Apache-2.0 AND BSD-2-Clause-Typo",
+                classifiers=("License :: OSI Approved :: MIT License",),
+            )
+        )
+        self.assertEqual((d.source, d.expression), ("License", None))
 
     def test_licence_text_is_pinned_with_the_classifiers(self) -> None:
         bsd = ("License :: OSI Approved :: BSD License",)
@@ -256,6 +266,20 @@ class Direct(unittest.TestCase):
             self.assertEqual(cl.imported_distributions(src, owners), {"scikit-learn", "regex"})
 
 
+class DynamicImports(unittest.TestCase):
+    def test_literal_dynamic_imports_count_as_imports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            (src / "a.py").write_text(
+                "import importlib as il\nil.import_module('regex.x')\n", encoding="utf-8"
+            )
+            self.assertEqual(cl.imported_distributions(src, {"regex": ["regex"]}), {"regex"})
+
+    def test_relative_dynamic_import_is_first_party(self) -> None:
+        tree = ast.parse("import importlib\nimportlib.import_module('.x', 'pkg')")
+        self.assertEqual(cl.imported_modules(tree), [(1, "importlib")])
+
+
 class Table(unittest.TestCase):
     def load(self, text: str) -> dict[str, cl.LicenceException]:
         with tempfile.TemporaryDirectory() as tmp:
@@ -290,6 +314,19 @@ class Table(unittest.TestCase):
         ):
             with self.assertRaises(cl.TableError, msg=text):
                 self.load(text)
+
+    def test_several_reviewed_hashes_are_accepted(self) -> None:
+        table = self.load(
+            self.ROW + 'declared-sha256 = ["' + "a" * 64 + '", "' + "b" * 64 + '"]\n'
+        )
+        found = cl.Declaration("License", "x", None)
+        self.assertFalse(table["py-thing"].matches(found))
+        self.assertEqual(table["py-thing"].declared_sha256, {"a" * 64, "b" * 64})
+
+    def test_empty_or_malformed_hash_list_is_refused(self) -> None:
+        for value in ("[]", '["abc"]', "[1]"):
+            with self.assertRaises(cl.TableError, msg=value):
+                self.load(self.ROW + f"declared-sha256 = {value}\n")
 
     def test_duplicate_names_are_refused(self) -> None:
         row = self.ROW + 'declared = "a"\n'

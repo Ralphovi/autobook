@@ -14,67 +14,25 @@ check it.
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
 
 import pytest
+
+# The import detection is shared with the licence checker, which needs the same view
+# of what Autobook imports (tools/licences/check_licences.py).
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "licences"))
+from check_licences import imported_modules
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 LEDGER_PACKAGE = SRC / "autobook" / "book"
 NOWHERE = ("gnucash", "ofxstatement")
 
 
-def _dynamic_importers(tree: ast.AST) -> tuple[set[str], set[str]]:
-    """Names bound to a module that offers an import function, and to such a function.
-
-    Follows `import importlib as il`, `from importlib import import_module as im` and the
-    `builtins` spellings, so an alias does not hide a dynamic import.
-    """
-    modules = {"importlib", "builtins"}
-    functions = {"__import__"}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for a in node.names:
-                if a.name in ("importlib", "builtins"):
-                    modules.add(a.asname or a.name)
-        elif isinstance(node, ast.ImportFrom) and node.module in ("importlib", "builtins"):
-            for a in node.names:
-                if a.name in ("import_module", "__import__"):
-                    functions.add(a.asname or a.name)
-    return modules, functions
-
-
-def imported(tree: ast.AST) -> list[tuple[int, str | None]]:
-    """(line, top-level module name) for each import; None for a non-literal dynamic one."""
-    modules, functions = _dynamic_importers(tree)
-    found: list[tuple[int, str | None]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            found.extend((node.lineno, a.name.split(".")[0]) for a in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level == 0 and node.module:
-                found.append((node.lineno, node.module.split(".")[0]))
-        elif isinstance(node, ast.Call):
-            func = node.func
-            dynamic = (
-                isinstance(func, ast.Attribute)
-                and isinstance(func.value, ast.Name)
-                and func.value.id in modules
-                and func.attr in ("import_module", "__import__")
-            ) or (isinstance(func, ast.Name) and func.id in functions)
-            if not dynamic:
-                continue
-            arg = node.args[0] if node.args else None
-            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                found.append((node.lineno, arg.value.lstrip(".").split(".")[0] or None))
-            else:
-                found.append((node.lineno, None))
-    return found
-
-
 def violations(path: Path, source: str) -> list[str]:
     in_ledger = path.is_relative_to(LEDGER_PACKAGE)
     problems = []
-    for line, name in imported(ast.parse(source, filename=str(path))):
+    for line, name in imported_modules(ast.parse(source, filename=str(path))):
         where = f"{path.relative_to(SRC.parent)}:{line}"
         if name is None:
             problems.append(f"{where}: dynamic import with a non-literal name")
@@ -130,5 +88,8 @@ def test_non_literal_dynamic_import_is_caught() -> None:
 
 
 def test_relative_and_unrelated_imports_pass() -> None:
-    source = "from . import beancount\nfrom .beancount import x\nimport json\nimport autobook"
+    source = (
+        "from . import beancount\nfrom .beancount import x\nimport json\nimport autobook\n"
+        "import importlib\nimportlib.import_module('.beancount', 'autobook.pipeline')"
+    )
     assert violations(PIPELINE, source) == []

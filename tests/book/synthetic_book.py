@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
-import gnucash
-from gnucash import Account, GncNumeric, Session, Split, Transaction
+import gnucash  # noqa: TID251 -- GnuCash-era test, removed with the conversion (B1)
+from gnucash import Account, GncNumeric, Session, Split, Transaction  # noqa: TID251
 
 # (path, account type) — created in this order, parents first.
 ACCOUNTS: list[tuple[str, int]] = [

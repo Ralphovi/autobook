@@ -69,8 +69,10 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # Tests assert, use fixtures with shadowing names, and may hardcode sample data.
 "tests/**" = ["S101", "PLR2004"]
+# Imports after the sys.path entry that reaches the shared import detection.
+"tests/test_import_boundary.py" = ["S101", "PLR2004", "E402"]
 # Book-process tests run in testenv/'s `book` container, the only place the bindings exist.
-"tests/book/**" = ["S101", "PLR2004", "TID251", "S603", "S607", "E402"]
+"tests/book/**" = ["S101", "PLR2004", "S603", "S607", "E402"]
 "tests/live/**" = ["S101", "PLR2004", "S310"]
 # noxfile drives subprocesses by design.
 "noxfile.py" = ["S603", "S607"]
@@ -99,8 +101,11 @@ ignore = [
 name = "scipy"
 # The License field holds scipy's whole LICENSE.txt (bundled libraries included), so
 # the pin is its sha256 and changes with most scipy releases: re-read the file then.
-declared-sha256 = "544a935c1fdb8eafa4413e45cdb5441e387efee317cde0f7731555605868ed81"
-licence = "BSD-3-Clause for scipy's own code (LICENSE.txt). Its wheels bundle runtime libraries under BSD-3-Clause, BSD-3-Clause-Open-MPI and GPL-3.0-or-later WITH GCC-exception-3.1."
+declared-sha256 = [
+    "544a935c1fdb8eafa4413e45cdb5441e387efee317cde0f7731555605868ed81",  # 1.18.1, Python 3.12-3.14
+    "0c1c627181ffeb64549c507cd56760d45ab900e7c39c75d73e17bdae0e2e4b2a",  # 1.17.1, Python 3.11
+]
+licence = "BSD-3-Clause for scipy's own code (LICENSE.txt). Its Linux wheels bundle runtime libraries under BSD-3-Clause, BSD-3-Clause-Open-MPI, LGPL-2.1-or-later (1.17.1) and GPL-3.0-or-later WITH GCC-exception-3.1."
 required-by = "scikit-learn"
 reason = "The metadata names only the generic BSD classifier, which the checker cannot read. The GCC runtime library exception lets the bundled libgfortran and libquadmath be combined with code under any licence."
 

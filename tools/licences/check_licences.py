@@ -176,12 +176,22 @@ _TOKEN = re.compile(r"\s*(\(|\)|[A-Za-z0-9.+:-]+)")
 _ID = re.compile(r"(?:LicenseRef-|DocumentRef-[A-Za-z0-9.-]+:LicenseRef-)?[A-Za-z0-9.+-]+")
 _REF = re.compile(r"(?:DocumentRef-[A-Za-z0-9.-]+:)?LicenseRef-[A-Za-z0-9.-]+")
 _OPERATORS = {"and", "or", "with"}
+# `License` values that old tools wrote when no licence was stated.
+_PLACEHOLDERS = {"UNKNOWN", "NONE"}
 # A declaration longer than this is shown by length and hash, not quoted.
 _SHOWN = 120
 
 
 class ExpressionError(ValueError):
     """Text that is not a well-formed SPDX license expression."""
+
+
+class UnknownIdentifier(ExpressionError):
+    """A well-formed expression naming an identifier or exception the checker does not know.
+
+    Unlike other malformed text, it is never read past: a `License` field shaped like an
+    SPDX expression is the declaration, even when it cannot be judged.
+    """
 
 
 def _tokens(text: str) -> list[str]:
@@ -206,6 +216,9 @@ def evaluate(expression: str, allowed: frozenset[str] = ALLOWED) -> bool:
     """
     tokens = _tokens(expression)
     pos = 0
+    # Unrecognised identifiers are collected, not raised at once: only text that is a
+    # well-formed expression throughout is an UnknownIdentifier; anything else is prose.
+    unknown: list[str] = []
 
     def peek() -> str | None:
         return tokens[pos].lower() if pos < len(tokens) else None
@@ -228,12 +241,14 @@ def evaluate(expression: str, allowed: frozenset[str] = ALLOWED) -> bool:
             raise ExpressionError(f"expected a licence identifier, got {word!r}")
         known = word.lower() in allowed or word.lower() in REJECTED
         if not known and not _REF.fullmatch(word):
-            raise ExpressionError(f"not a recognised SPDX identifier: {word!r}")
+            unknown.append(word)
         if peek() == "with":
             take()
             exception = take()
+            if exception in "()" or exception.lower() in _OPERATORS:
+                raise ExpressionError(f"expected a licence exception, got {exception!r}")
             if exception.lower() not in EXCEPTIONS:
-                raise ExpressionError(f"not a recognised licence exception: {exception!r}")
+                unknown.append(exception)
         return word.lower() in allowed
 
     def conjunction() -> bool:
@@ -253,6 +268,8 @@ def evaluate(expression: str, allowed: frozenset[str] = ALLOWED) -> bool:
     result = disjunction()
     if pos != len(tokens):
         raise ExpressionError(f"unexpected {tokens[pos]!r}")
+    if unknown:
+        raise UnknownIdentifier(f"not a recognised SPDX identifier or exception: {unknown}")
     return result
 
 
@@ -276,19 +293,32 @@ class Metadata(Protocol):
     def get_all(self, name: str, failobj: None = None) -> list[str] | None: ...
 
 
+def _license_field(field: str) -> Declaration | None:
+    """The declaration a `License` field makes on its own, or None to read the classifiers."""
+    if not field:
+        return None
+    try:
+        evaluate(field)
+    except UnknownIdentifier:
+        # Shaped like an expression: it is the declaration, unreadable as it stands.
+        # Only the legacy placeholder for "not stated" is read past.
+        if field.upper() in _PLACEHOLDERS:
+            return None
+        return Declaration("License", field, None)
+    except ExpressionError:
+        return None  # prose, such as a copyright notice: the classifiers say more
+    return Declaration("License", field, field)
+
+
 def declaration(metadata: Metadata) -> Declaration:
     """Read the licence a distribution declares, in the order the module docstring gives."""
     expression = metadata.get("License-Expression")
     if expression:
         return Declaration("License-Expression", expression, expression.strip())
     field = (metadata.get("License") or "").strip()
-    if field:
-        try:
-            evaluate(field)
-        except ExpressionError:
-            pass
-        else:
-            return Declaration("License", field, field)
+    from_field = _license_field(field)
+    if from_field is not None:
+        return from_field
     classifiers = [
         c for c in metadata.get_all("Classifier") or [] if c.startswith("License ::")
     ]
@@ -317,12 +347,12 @@ class LicenceException:
     required_by: str
     reason: str
     declared: str | None
-    declared_sha256: str | None
+    declared_sha256: frozenset[str]
 
     def matches(self, found: Declaration) -> bool:
         if self.declared is not None:
             return found.text == self.declared
-        return found.sha256 == self.declared_sha256
+        return found.sha256 in self.declared_sha256
 
 
 def normalise(name: str) -> str:
@@ -353,11 +383,21 @@ def load_exceptions(pyproject: Path) -> dict[str, LicenceException]:
             raise TableError(f"{where}: unknown key {', '.join(sorted(unknown))}")
         if ("declared" in row) == ("declared-sha256" in row):
             raise TableError(f"{where}: give exactly one of declared, declared-sha256")
-        if not all(isinstance(v, str) and v.strip() for v in row.values()):
+        sha = row.get("declared-sha256", [])
+        # One hash, or several: the declaration a dependency states can differ by the
+        # interpreter it resolves for (scipy on Python 3.11), each reviewed.
+        hashes = [sha] if isinstance(sha, str) else sha
+        others = [v for k, v in row.items() if k != "declared-sha256"]
+        if not all(isinstance(v, str) and v.strip() for v in others):
             raise TableError(f"{where}: every value must be a non-empty string")
-        sha = row.get("declared-sha256")
-        if sha is not None and not re.fullmatch(r"[0-9a-f]{64}", sha):
-            raise TableError(f"{where}: declared-sha256 is not a lowercase sha256")
+        if "declared-sha256" in row and not (
+            isinstance(hashes, list)
+            and hashes
+            and all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes)
+        ):
+            raise TableError(
+                f"{where}: declared-sha256 must be a lowercase sha256 or a non-empty list"
+            )
         name = normalise(row["name"])
         if name in table:
             raise TableError(f"{where}: {row['name']} is listed twice")
@@ -367,7 +407,7 @@ def load_exceptions(pyproject: Path) -> dict[str, LicenceException]:
             required_by=row["required-by"],
             reason=row["reason"],
             declared=row.get("declared"),
-            declared_sha256=sha,
+            declared_sha256=frozenset(hashes),
         )
     return table
 
@@ -411,24 +451,75 @@ def direct_dependencies(pyproject: Path) -> frozenset[str]:
     return frozenset(names)
 
 
+def _dynamic_importers(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """Names bound to a module that offers an import function, and to such a function.
+
+    Follows `import importlib as il`, `from importlib import import_module as im` and the
+    `builtins` spellings, so an alias does not hide a dynamic import.
+    """
+    modules = {"importlib", "builtins"}
+    functions = {"__import__"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name in ("importlib", "builtins"):
+                    modules.add(a.asname or a.name)
+        elif isinstance(node, ast.ImportFrom) and node.module in ("importlib", "builtins"):
+            for a in node.names:
+                if a.name in ("import_module", "__import__"):
+                    functions.add(a.asname or a.name)
+    return modules, functions
+
+
+def imported_modules(tree: ast.AST) -> list[tuple[int, str | None]]:
+    """(line, top-level module) for each absolute import in `tree`.
+
+    Covers import statements anywhere (in functions, behind a `try`) and calls to
+    `importlib.import_module` or `__import__` under any alias. A dynamic import whose
+    name is not a string literal gives None: nothing can say what it loads.
+    Shared with tests/test_import_boundary.py.
+    """
+    modules, functions = _dynamic_importers(tree)
+    found: list[tuple[int, str | None]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.extend((node.lineno, a.name.split(".")[0]) for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module:
+                found.append((node.lineno, node.module.split(".")[0]))
+        elif isinstance(node, ast.Call):
+            func = node.func
+            dynamic = (
+                isinstance(func, ast.Attribute)
+                and isinstance(func.value, ast.Name)
+                and func.value.id in modules
+                and func.attr in ("import_module", "__import__")
+            ) or (isinstance(func, ast.Name) and func.id in functions)
+            if not dynamic:
+                continue
+            arg = node.args[0] if node.args else None
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                if arg.value.startswith("."):
+                    continue  # relative to the importing package: first-party
+                found.append((node.lineno, arg.value.split(".")[0] or None))
+            else:
+                found.append((node.lineno, None))
+    return found
+
+
 def imported_distributions(src: Path, owners: Mapping[str, list[str]]) -> frozenset[str]:
     """Normalised names of the distributions that Autobook's own code imports.
 
     `owners` maps a top-level module to the distributions providing it
-    (`importlib.metadata.packages_distributions()`). Dynamic imports are left to
-    tests/test_import_boundary.py, which refuses a non-literal one.
+    (`importlib.metadata.packages_distributions()`). A non-literal dynamic import is
+    refused by tests/test_import_boundary.py and is not seen here.
     """
     names: set[str] = set()
     for path in sorted(src.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
-            if isinstance(node, ast.Import):
-                modules = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                modules = [node.module]
-            else:
-                continue
-            for module in modules:
-                names.update(normalise(d) for d in owners.get(module.split(".")[0], []))
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for _, module in imported_modules(tree):
+            if module is not None:
+                names.update(normalise(d) for d in owners.get(module, []))
     return frozenset(names)
 
 
