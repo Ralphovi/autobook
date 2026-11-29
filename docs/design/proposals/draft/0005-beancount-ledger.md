@@ -375,6 +375,12 @@ currency is still a possible repeat, and an unresolved one rejects the
 statement), so a corrected purchase with the same total and memo but other
 units or security is never reused as a repeat, and never staged twice.
 
+**Corrections are never fresh lines.** A line the OFX marks as correcting
+or reversing another (`CORRECTFITID` with `CORRECTACTION`, or
+`REVERSALFITID`), on any statement — a bank or settlement statement too —
+is never booked or pre-marked as an ordinary line: it is queued with its
+target shown, and its target, if not yet applied, is held with it.
+
 **Membership.** A line repeated by a later statement keeps its one proposal,
 but belongs to both statements. `statement_lines` records every admitted
 statement's lines, the reused ones included, so the closing-balance assertion
@@ -1001,8 +1007,9 @@ with other tools and with Autobook's own undo. They get a specification under
 #### 10.3 Apply
 
 **Phase scope.** The row checks below (step 3) and the read-back (step 6)
-describe the v1 **cash row**: two postings, one currency, the statement
-amount on the source posting. Wherever they assume that shape — the
+describe the v1 **cash row**: one source posting carrying the statement
+amount and one or more destination postings (a split included), one
+currency; an S1 trade create is the two-posting case of it. Wherever they assume that shape — the
 statement currency declared on the source account, the source posting
 carrying the statement amount, raw amounts summing to zero — an S2 or FX
 entry is checked instead by §18's rules (units at cost in the investment
@@ -1028,9 +1035,11 @@ revision to check). Rows may be deleted or reordered; none may be added. An olde
 re-proposed row can therefore never pass as an account edit.
 **The batch is exactly the rows marked `a` in this file** — except an `a`
 — or any decision (`a`, `m`, `x`) — on an `unverified` row, which is
-staging-only (an `a` is a reapproval, §18.1), recorded before batch
-selection and never part of the write batch (the row stays `unverified`
-until `resolve` passes) — plus orphaned rows
+staging-only (an `a` is a reapproval, §18.1; an `x` is the same
+staging-only rejection as `resolve --reject`: the row is `rejected`, its
+claim released, the entry left as the user's), recorded before batch
+selection and never part of the write batch (after an `a` or `m` the row
+stays `unverified` until `resolve` passes) — plus orphaned rows
 rebound in it with `m` and every other **chosen match** (§8.2) marked `m` in
 it — a trade-screen choice (§18.1) or a §7 FX confirmation, whatever the
 candidate's currencies: an `m` on a candidate is that row's approval
@@ -2282,8 +2291,9 @@ a chosen match, a §7 FX confirmation, a row of a multi-currency source (the
 memo is what tells the user which trade or transfer it is) — a row still `pending`, `approved` or `skipped` is proposed again with a
 new revision; a row
 the user rejected (`x`) keeps its decision, and the change is only reported
-— but any "unrelated" judgement recorded on it (§18.1) is invalidated and
-offered for review again, since the memo may now identify that entry;
+— and in **every** state, any "unrelated" judgement recorded on the row
+(§18.1, bound to the memo it was made under) is invalidated and offered
+for review again, since the memo may now identify that entry;
 an applied row is reported by `autobook status`, never rebooked; an
 `unverified` row keeps its entry, but its old approval is invalidated: it
 needs a fresh review before `resolve` may mark it applied. That review
@@ -2750,7 +2760,9 @@ user clears it.
   another batch**, or any other trade whose entry is still in the ledger
   (`unverified`, or `rejected` by `resolve --reject` with the entry left),
   is reconciled with is refused until
-  that trade is undone or its entry removed (a trade and its cash entry in the same batch are
+  that trade's entry is gone from the ledger — a staging-only undo of a
+  matched units entry releases the match but leaves the entry, so it still
+  blocks removal of its cash entry, and the dependency is kept for that (a trade and its cash entry in the same batch are
   undone together, unless one of them is a matched entry the undo leaves in
   place: the dependency is checked on the entries that survive the undo, at
   undo, in recovery and in `resolve`; when both sides were matched, the
