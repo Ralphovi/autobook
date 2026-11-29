@@ -528,8 +528,9 @@ accounts appears in two statements. Booking both sides double-books.
     result that differs from the one the review showed leaves the row out,
     reported, until a new review shows it; the **saved** postings (with the
     user's edits) are checked for eligibility as above.
-  **A user's edit survives.** A row left out or queued because of a
-  destination the user typed over keeps that edit: the next review is
+  **A user's edit survives.** A row left out or queued, in a file that
+  parsed, because of a destination the user typed over keeps that edit (a
+  parse that aborts records nothing, so the user corrects that file): the next review is
   proposed with the edited destination, and shows its gate result and, for
   a row the trade screens govern, its candidates, for the user to approve.
   These checks decide **eligibility**: a row they put out of scope or queue is
@@ -898,9 +899,10 @@ check, changes nothing, staging included.
    The one exception is a **matched** row rebound with `m` in this file
    (§8.2): its old entry is missing because the user edited it, and the
    rebind names the new one, so it goes on to step 3 and is validated there.
-3. **Check each row.** Both accounts open on its date; its currency declared
-   on the source account and allowed on the other; postings in whole cents
-   summing to exactly zero — these three for a **created** row; a matched row
+3. **Check each row.** The source account open on the line's date, for
+   every row. For a **created** row also: the other account open on that
+   date, its currency declared on the source account and allowed on the
+   other, postings in whole cents summing to exactly zero; a matched row
    writes nothing and is checked by its search below (§7). **No posting of a created row is to the source
    account except the source posting**: a destination equal to the source
    account, or a split posting other than `.0` in it, would net the account
@@ -1693,7 +1695,7 @@ does not guess.
 | Account names | Beancount allows letters (umlauts included), digits and dashes, and each component must start with a capital or a digit. Spaces and punctuation must go. The converter proposes a rename table; it must be one-to-one. |
 | Top-level accounts outside the five roots | Opening-balance and Imbalance accounts sit at the top level in GnuCash and must move under a root. |
 | Transactions on the Imbalance account | Carry them to an explicit account, resolve them in GnuCash first, or hand them to Autobook as pending lines (see *Open questions*). |
-| Securities | Every security commodity carries its ISIN as `isin:` metadata, which S1's trade screen (§18.1) and S2 rely on. Hold at cost with lots, which needs a booking method and gain postings GnuCash never recorded; or hold without cost and convert at each transaction's total price, which reproduces GnuCash's values exactly where the loaded weight equals the total (§18: a total price that does not divide exactly loads slightly off without an error); a transaction where it does not is listed in the decision file and needs another representation, or the conversion fails. S2 (§18.2) reduces lots that exist in the ledger, so an account whose units S2 is to book must be held at cost, with each commodity's ISIN as `isin:` metadata. |
+| Securities | Every security commodity carries its ISIN as `isin:` metadata or, where it has none (privately issued shares), `security: TRUE`; S1's trade screen (§18.1) relies on either, and S2 on the ISIN. Hold at cost with lots, which needs a booking method and gain postings GnuCash never recorded; or hold without cost and convert at each transaction's total price, which reproduces GnuCash's values exactly where the loaded weight equals the total (§18: a total price that does not divide exactly loads slightly off without an error); a transaction where it does not is listed in the decision file and needs another representation, or the conversion fails. S2 (§18.2) reduces lots that exist in the ledger, so an account whose units S2 is to book must be held at cost, with each commodity's ISIN as `isin:` metadata. |
 | Splits with a value but a zero amount | GnuCash allows a split worth an amount in the transaction currency with zero units of the account's own commodity. Beancount cannot express it; each pattern needs a target. |
 | Reconcile state, `online_id`, memo | Drop, or keep as posting metadata. `online_id` should be kept: it is the bank's ID for lines already booked, and dedup can use it. |
 | Placeholder and unused accounts | Open them, or leave them out. Open dates come from first use. |
@@ -2021,7 +2023,8 @@ to the review-file specification (below).
   conflict (above), with or without candidates. Such a row is never pre-marked and never booked automatically.
 - **What other lines may not take.** An entry with a movement in a clearing
   account, with a posting held at cost (`{…}`), or with a priced posting
-  whose units are a commodity the ledger declares with `isin:` metadata (a
+  whose units are a commodity the ledger declares with `isin:` (or
+  `security: TRUE`, §14) metadata (a
   security converted without cost, §14) is evidence of a trade; a priced
   posting in any other commodity is a currency conversion (§18.3) and is
   not. A line that is not a trade line and finds such a candidate is queued
