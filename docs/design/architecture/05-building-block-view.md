@@ -618,8 +618,8 @@ Generates a `git rebase -i`-style text file listing the batch's in-scope rows.
 it lives and opens the editor. The file holds counterparty names, so it should
 be private to the user and short-lived. Each row has a status: `a` accept, `?`
 needs a decision, `s` skip, `x` reject (recorded as a negative example), and
-`m` on a listed candidate line under an orphaned row or a row the trade
-screens queued (proposal 0005 §8.2, §18.1). Rows
+`m` on a listed candidate line for a chosen match: an orphaned row, a row the
+trade screens queued, or a §7 FX confirmation (proposal 0005 §8.2). Rows
 that passed the gates are pre-marked `a`; everything else is `?`. **Saving the
 file is the user's approval of every row marked `a` in the saved file**, with
 the account, amount, currency and date shown. Every row shows its currency.

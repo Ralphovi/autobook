@@ -599,8 +599,11 @@ accounts appears in two statements. Booking both sides double-books.
   the gate would exclude is queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
   the destination stays in review for the user to correct; `a` on it with the
   account unchanged aborts the parse (exit 5).
-  A leg the user has already booked by hand (with a price) is offered as a
-  match to that entry, but **never matched automatically**: one account's
+  A leg the user has already booked by hand is offered as a match to that
+  entry — and so is **any** candidate with movements in more than one
+  currency, however it balances (with a price, or through currency trading
+  accounts with no price at all), matched at the line's search or found
+  for any other line — but **never matched automatically**: one account's
   movement does not show which conversion it is (two crossed transfers each
   look valid), so the review shows both movements of the entry and the user
   confirms it with `m` (a chosen match, held to §18.1's chosen-match rules:
@@ -750,7 +753,7 @@ an orphaned row, and the strict parser aborts on anything else (exit 5):
   strength of the old entry. The candidate line stays in the review file
   regenerated from it. An `m` under a row that is not orphaned aborts the parse
   — except under a row the trade screens of §18.1 queued, or a row §7 offers
-  a hand-written priced transfer as its match (or whose match the
+  a candidate with movements in more than one currency as its match (or whose match the
   user chose there earlier: the same choice seen again is a no-op or that
   row's approval, as for a rebind below; a different one on an applied row
   needs `autobook undo`), where the user's choice of a candidate is that
@@ -899,7 +902,7 @@ revision to check). Rows may be deleted or reordered; none may be added. An olde
 re-proposed row can therefore never pass as an account edit.
 **The batch is exactly the rows marked `a` in this file**, plus orphaned rows
 rebound in it with `m` (§8.2) and rows the trade screens queued, or §7 offered
-a hand-written priced transfer, that are matched in it with `m` (§7, §18.1): an `m` on a candidate is that row's approval
+a multi-currency candidate, that are matched in it with `m` (§7, §18.1): an `m` on a candidate is that row's approval
 of the match, so `apply --from FILE` validates a rebind from the same file. A row that an
 earlier `decide` left `approved` but that this file omits or no longer marks
 `a` is not booked, and returns to `pending` — the same for a match an
@@ -2367,7 +2370,9 @@ the units the broker states as positions.
   the operation being resolved are marked applied, pending or unverified
   together, never part of them alone; rows of that group applied in an
   earlier batch are checked as dependencies and keep their status (a
-  failure there leaves the resolved rows unverified). Likewise, repairing a
+  failure there leaves the resolved rows unverified). A later `resolve`
+  retry, and `resolve --reject`, act on the group's unresolved rows
+  together, never on one of them alone. Likewise, repairing a
   settlement match an applied trade depends on (§8.2's `x` or rebind on an
   orphaned row) is refused until that trade is undone.
 - **Positions are asserted** after the read-back, like the closing balance
