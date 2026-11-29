@@ -2441,7 +2441,7 @@ the units the broker states as positions.
   every fact that affects booking (type, security, units, price, each
   charge), not only date, amount and currency.
 - **The cash currency of an investment statement** (`CURDEF`, and every
-  cash record's currency) is checked against the clearing accounts
+  cash record's currency, and every stated cash balance's) is checked against the clearing accounts
   recorded for the source, active or retired (§7), not the investment
   account, which holds securities: it must be one of their currencies, so a
   historical statement in the currency of a retired clearing account is
@@ -2479,7 +2479,10 @@ the units the broker states as positions.
   `resolve` treats a trade and **every** settlement row it is reconciled
   with (a purchase debit and a separate fee alike) as one group: the rows of
   the operation being resolved are marked applied, pending or unverified
-  together, never part of them alone; rows of that group applied in an
+  together, never part of them alone — in an undo too: a conflicted undo
+  that finds one of the group's entries gone and another still present is
+  never finalized as a mixed result, and stays in conflict until both are
+  present or both are gone; rows of that group applied in an
   earlier batch are checked as dependencies and keep their status (a
   failure there leaves the resolved rows unverified). A later `resolve`
   retry, and `resolve --reject`, act on the group's unresolved rows
@@ -2489,8 +2492,9 @@ the units the broker states as positions.
   orphaned row) is refused until that trade is undone.
 - **Positions are asserted** after the read-back, like the closing balance
   (§10.3 step 7) with units in place of cents. A position is deferred and
-  reported while a queued event whose effect on its commodity's units is
-  unknown (a spin-off, a merger) is dated on or before it.
+  reported while an event whose effect on its commodity's units is
+  unknown (a spin-off, a merger) and not yet booked or verified is dated on
+  or before it — whatever its review status (`s` or `x` does not end it).
 
 **What its proposal must settle:** how a verified hand booking of a queued
 event (a split the user books and then rejects in review) clears the
