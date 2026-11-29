@@ -354,8 +354,9 @@ stated in full in proposal 0002 §5.1:
 
 Two structural checks sit outside the table, like the currency and open-date
 checks: **trade recognition** (§18.1) — a line a trade rule matches is
-decided by that rule, any other tier that would decide it otherwise queues
-it, and document-keyed rules do not apply to it — and the **FX-leg gate**
+decided by that rule; a creditor-ID rule, another memo-pattern rule or an
+ambiguity flag that would decide it otherwise queues it; kNN and the LLM
+never override it; and document-keyed rules do not apply to it — and the **FX-leg gate**
 (§7), whose `out_of_scope` decides over the ordinary "currency not allowed"
 queue when both apply.
 
@@ -1982,7 +1983,9 @@ queued without taking a match. A line a trade rule matches is a
 - the clearing account is reached only through a trade rule. kNN and the LLM
   never propose it, and a row any of whose postings — destination or split
   posting, proposed or saved — is to a clearing account without a trade rule
-  is refused like a destination equal to the source account.
+  is refused like a destination equal to the source account: a rule that
+  proposes it is queued with `(none)` shown (§8.1), and only an account the
+  user typed in aborts the parse.
 
 Recognition is part of the row's proposal. A later statement that repeats a
 bank ID with a changed memo (§5) re-runs it: if the result changes — whether
@@ -2031,9 +2034,11 @@ to the review-file specification (below).
   account, with a posting held at cost (`{…}`), or with a priced posting
   whose units are a commodity the ledger declares with `isin:` (or
   `security: TRUE`, §14) metadata (a
-  security converted without cost, §14) is evidence of a trade; a priced
-  posting in any other commodity is a currency conversion (§18.3) and is
-  not. A line that is not a trade line and finds such a candidate is queued
+  security converted without cost, §14) is evidence of a trade. A priced
+  posting counts as a currency conversion (§18.3), and not as evidence, only
+  when its commodity is positively a currency: one of the statement
+  currencies the configuration lists (§4.5). A priced posting in any other
+  commodity is treated as evidence of a trade. A line that is not a trade line and finds such a candidate is queued
   ("candidate is a trade"), so a fee of the same amount cannot take a
   trade's entry. The reader computes this per candidate (§4.4), and it is
   checked afresh for every ordinary automatic match at apply, in the
@@ -2145,7 +2150,7 @@ the units the broker states as positions.
   cash statement returns that event to the queue. An undo that would
   change the lots any surviving reduction selects (a purchase whose lot a
   later sale took, or a sale whose removal frees a lot a later sale would
-  then take) is refused, and recovery checks the same. Likewise, repairing a
+  then take) is refused, and recovery and `autobook resolve` check the same. Likewise, repairing a
   settlement match an applied trade depends on (§8.2's `x` or rebind on an
   orphaned row) is refused until that trade is undone.
 - **Positions are asserted** after the read-back, like the closing balance

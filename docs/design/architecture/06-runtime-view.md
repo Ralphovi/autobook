@@ -153,7 +153,9 @@ otherwise                 → queue
 FX-leg gate on the        → out_of_scope or queue (proposal 0005 §7); runs
 proposed postings           again on the saved review
 transfer?                 → counterpart not bookable (the gate excluded it) →
-                            queue, before any side is chosen; else the
+                            queue, before any side is chosen; neither side
+                            represents both movements → queue both
+                            ("transfer amounts disagree"); else the
                             canonical side of a pair; else queue "pending
                             transfer" if the counterpart is pending; else book
                             it from this side and record it in
@@ -242,8 +244,8 @@ whole or not at all.
    present in the ledger. A matched row approved for the first time has only a
    `matched_entry` and goes on to step 3.
 3. **Check each row.** For every row, the source account is open on the
-   line's date. For a created row also: the other account is open on that date;
-   its currency is declared on the source account and allowed on the other;
+   line's date and declares the line's currency. For a created row also: the
+   other account is open on that date and allows the currency;
    its postings are in whole cents and sum to exactly zero; no posting but the
    source posting is in the source account. A matched row writes nothing and
    is not held to these (a hand-written priced transfer would fail them,
