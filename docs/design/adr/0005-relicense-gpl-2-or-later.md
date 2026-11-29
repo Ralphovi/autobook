@@ -96,7 +96,7 @@ agreement, as this one would have, had there been other contributors.
 ### 5. What changes with this ADR
 
 In the pull request that accepts it: `LICENSE` (the GPL version 2 text), `NOTICE`,
-`pyproject.toml` (`license = "GPL-2.0-or-later"` and the classifier), `CONTRIBUTING.md`,
+`pyproject.toml` (`license = "GPL-2.0-or-later"`, an SPDX expression; no licence classifier), `CONTRIBUTING.md`,
 the licence section of `README.md`, and the licence row in architecture chapter 2.
 
 ## Consequences

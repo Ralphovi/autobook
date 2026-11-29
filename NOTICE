@@ -8,7 +8,7 @@ Licensed under the GNU General Public License, version 2 or (at your option) any
 later version. A copy of the License is in the LICENSE file at the root of this
 repository.
 
-Autobook imports Beancount, which is licensed under the GNU General Public
-License, version 2 only. Distributed together with Beancount, the combined work
-is conveyed under GPLv2. See docs/design/adr/0005-relicense-gpl-2-or-later.md
+Autobook is designed to import Beancount, which is licensed under the GNU
+General Public License, version 2 only. When Autobook is distributed together
+with Beancount, the combined work is conveyed under GPLv2. See docs/design/adr/0005-relicense-gpl-2-or-later.md
 for the reasoning.
