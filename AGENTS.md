@@ -233,7 +233,7 @@ one does not produce an error — it produces a wrong ledger.
   by canonical identity and review fingerprint, proposal 0005 §18.1) the closing-balance assertion is deferred and reported, never failed
   and never satisfied by marking the line applied. Where the bank's balance
   carries a time before the end of the day and the account has any movement
-  on that date, the assertion is likewise deferred ("intraday cutoff"): a
+  in that balance's currency on that date, the assertion is likewise deferred ("intraday cutoff"): a
   date-only ledger cannot say which of that day's movements the bank counted.
 - **Money is exact.** Amounts are `Decimal` built from **integer cents** and
   printed with exactly two decimals. Never floats, in any code path, including
@@ -319,7 +319,8 @@ one does not produce an error — it produces a wrong ledger.
   and every split posting except the source posting, is another account; the
   parser rejects such an edit (exit 5), a classifier proposing it is queued,
   apply step 3 queues the row, and the read-back requires exactly one posting
-  in the source account. Otherwise `-x + x = 0` hides the bank movement from
+  in the source account (v1 cash rows; S2 lot postings sum to the approved
+  unit reduction, proposal 0005 §18.2). Otherwise `-x + x = 0` hides the bank movement from
   every balance check.
 - **A matched hand-written entry is identified by its content hash**, excluding
   metadata and file position, field-delimited (not Beancount's `hash_entry`,

@@ -1281,8 +1281,8 @@ check, changes nothing, staging included.
      **An intraday cutoff.** Where `closing_balance_time` is set and is not
      the end of the day, the bank's balance may exclude some of that day's
      movements, and a date-only ledger cannot say which. If the account has
-     any posting on `closing_balance_date` — in the ledger or among the lines
-     not yet applied — the assertion is deferred with the reason "intraday
+     any posting **in `balance_currency`** on `closing_balance_date` — in the
+     ledger or among the lines not yet applied — the assertion is deferred with the reason "intraday
      cutoff" and reported; otherwise it runs as above.
      A closing balance is cumulative, so "the lines" are **every staged line
      of that source account** up to the closing date, from this statement and
@@ -2091,7 +2091,9 @@ full. The classification, privacy and review-file rules there are unchanged.
 - **Undo is narrow.** It removes an entry only if its ID belongs to a created
   row of that batch and the entry is in the owned file; both are asserted.
 - **A created row never posts back to its source account.** Its destination,
-  and every split posting but the source posting, is another account.
+  and every split posting but the source posting, is another account (a v1
+  cash row; an S2 sale's costed lot postings in the investment account sum
+  to the approved unit reduction instead, §18.2).
 - **The exchange keeps the ledger's mode.** The scratch file is created `0600`
   and given the owned file's mode before the exchange, checked with `fstat`;
   the journal and staging are `0600` in a `0700` directory.
