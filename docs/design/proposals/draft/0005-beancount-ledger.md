@@ -608,7 +608,17 @@ accounts appears in two statements. Booking both sides double-books.
   look valid), so the review shows both movements of the entry and the user
   confirms it with `m` (a chosen match, held to §18.1's chosen-match rules:
   bound to the review fingerprint of the entry, whose two movements the
-  review shows, and rechecked at apply, in the read-back and in recovery). Nothing is written, so this is not
+  review shows, and rechecked at apply, in the read-back and in recovery).
+  The same holds for **any row the FX-leg gate holds back** that resolves
+  against an existing entry, also one that moves a single currency (a EUR
+  transfer into a multi-currency account the user booked by hand): it is
+  confirmed with `m` as a chosen match, never matched automatically. The
+  restriction is checked again for every **ordinary** match too, at apply,
+  in the read-back and in recovery: one whose entry has become
+  multi-currency since the review (an edit that keeps its `autobook-id` and
+  its source movement) queues the row. Where a candidate both passes the
+  trade predicate (§18.1) and moves more than one currency, this rule
+  governs: it is a chosen match, confirmed with `m`. Nothing is written, so this is not
   booking FX before its step lands. The create checks of §10.3 step 3
   (the other account's currency, the raw sum) do not apply to a matched row,
   which writes nothing; it is validated, like every matched row, by running
@@ -753,7 +763,8 @@ an orphaned row, and the strict parser aborts on anything else (exit 5):
   strength of the old entry. The candidate line stays in the review file
   regenerated from it. An `m` under a row that is not orphaned aborts the parse
   — except under a row the trade screens of §18.1 queued, or a row §7 offers
-  a candidate with movements in more than one currency as its match (or whose match the
+  a candidate as its match because the candidate moves more than one
+  currency or the FX-leg gate holds the row back (or whose match the
   user chose there earlier: the same choice seen again is a no-op or that
   row's approval, as for a rebind below; a different one on an applied row
   needs `autobook undo`), where the user's choice of a candidate is that
@@ -2227,7 +2238,9 @@ to the review-file specification (below).
   aborts the parse instead of leaving an orphaned claim. Uniqueness among
   candidates and the trade predicate apply only to automatic matches; a
   chosen identity must still resolve to exactly one entry (§8.2). On a row
-  whose proposal is an automatic trade match, `a` confirms that match;
+  whose proposal is an automatic trade match, `a` confirms that match (a
+  candidate with movements in more than one currency is never one: §7
+  makes it a chosen match);
   creating instead is the separate create-over-the-shown-candidate decision
   above, so a saved review always says which one the user approved.
 - **Every trade-screen create is bound to what the review showed.** The
@@ -2354,7 +2367,8 @@ the units the broker states as positions.
   transaction type the proposal does not support is queued.
 - **The reconciliation survives undo.** Undoing a batch whose settlement row
   — a created clearing entry or a matched entry — an applied trade **of
-  another batch** is reconciled with is refused until
+  another batch**, or an `unverified` one whose entry is still in the
+  ledger, is reconciled with is refused until
   that trade is undone (a trade and its cash entry in the same batch are
   undone together),
   and recovery treats the pair the same way, like a transfer another batch
