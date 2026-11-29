@@ -2342,9 +2342,11 @@ to the review-file specification (below).
   holds it — so at apply, before the write, every other row of the batch
   whose settlement window would hold such a split is queued again, never
   rolled back after it; rows are selected in a fixed order — date, then
-  proposal ID — and a row is queued only for a split an earlier selected
-  row will actually write, so two splits in each other's windows do not
-  queue each other: the first is written, the second queued): an entry
+  proposal ID — and a row is selected only if no already selected row
+  writes a split into its window **and** its own write, if a split, enters
+  no already selected row's window; otherwise it is queued. So a conflict
+  between two rows, in either order, writes the first and queues the
+  second, and the written set never changes a selected row's evidence): an entry
   the batch created for another row never becomes a second candidate, but
   one edited since (same `autobook-id`, other postings) counts like any
   entry. Every other entry counts, also one the
@@ -2468,7 +2470,9 @@ verbatim copy fails it, and the dependent row is queued.
   event before the sale in ledger order (the earlier of its stated period's
   start and any lot-affecting record's date on or before the sale's date,
   the same day included; a lot-affecting record without a reliable date,
-  or with one contradicting the period, makes it count always) is a gap
+  or with one contradicting the period, makes it count always, as does a
+  rejected statement of the account with neither a readable period nor
+  readable records) is a gap
   in lot history: later sales in that account are queued until it is
   admitted or the user reconciles the gap. The gain is an explicit posting.
   A booking that a later or backdated change would make select differently
@@ -2493,7 +2497,10 @@ verbatim copy fails it, and the dependent row is queued.
   OFX marks as reversing another (`REVERSALFITID`) is held out of ordinary
   booking and queued with the transaction it reverses shown, never booked as
   a fresh purchase or sale; the original it reverses, if not yet applied, is
-  held out of ordinary booking with it until the user decides both.
+  held out of ordinary booking with it until the user decides both. An
+  unresolved reversal of an **applied** trade affects lot history from the
+  original trade's date, not its own: the sale guard and position deferral
+  treat it as an earlier unresolved event there.
   Admitting a reversal gives the original's row a new revision, so a saved
   approval of it fails at apply; apply rechecks the reversal link, and the
   two rows are reviewed together.
