@@ -1964,9 +1964,13 @@ correction_holds(
                                                -- then the fully qualified identity, kept beside
                                                -- the original, never overwriting it
   checksum, statement_ordinal,                 -- the rejected file and the statement's position in
-                                               -- it: with ofx_identity, the stable key that finds
-                                               -- each hold (and its attribution) on re-admission,
-                                               -- one per corrective statement of a multi-statement file
+                                               -- it: with ofx_identity, the key for audit and exact
+                                               -- retries, one per corrective statement of a
+                                               -- multi-statement file
+  correction_key,                              -- the correction's stable fields (its bank ID, action
+                                               -- and target): a later export with another checksum
+                                               -- repeating the same correction, matched by these
+                                               -- unambiguously, reuses the hold and its attribution
   ts                                           -- the hold
                                                -- survives any later rejection of that file and has
                                                -- no clearing path in v1 and S1 (§5)
@@ -2361,7 +2365,9 @@ rules changes the rule-file hash in the version tuple, so they are proposed
 again under S1 like after any classifier change.
 
 **When a phase lands**, the staged `out_of_scope` rows of the kinds it books
-are proposed again: same proposal ID, a new revision (§10.3), so a review
+that are still `pending` or `skipped` are proposed again (a row the user
+rejected with `x` keeps its rejection; only the evidence-only review may
+reopen its evidence, leaving the rejection intact): same proposal ID, a new revision (§10.3), so a review
 written before cannot approve them. This covers lines v1 stages, from bank
 and card statements (an FX transfer leg). An investment statement handed
 over before S2 is **rejected** at admission ("investment statements not
