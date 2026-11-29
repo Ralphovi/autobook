@@ -368,10 +368,13 @@ lines against the covering statement already staged (count-aware: an observed GB
 the covering GBP statement — £10 against £11 — rejects the incoming statement
 whole), but its other lines in that currency are not required to have
 been staged; and where two overlapping statements both only **observe** a
-currency (neither covers it), neither can show whether their lines in it
-are the same or distinct (two £10 fees on one day, or one fee reported
-twice), so **any** observed line in that currency in the overlapping
-period rejects the incoming statement whole — so
+currency (neither covers it) and the source's line IDs are **synthesised**,
+neither can show whether their lines in it are the same or distinct (two
+£10 fees on one day, or one fee reported twice), so **any** observed line
+in that currency in the overlapping period rejects the incoming statement
+whole (with **bank-supplied** IDs the bank-ID rule decides first: the same
+ID with the same date, amount and currency is a repeat, distinct IDs are
+distinct lines) — so
 separate EUR and GBP statements for one month are both admitted. Unit-only investment events (S2), which carry no
 cash currency, are compared separately, count-aware on **every fact that
 affects booking** (§18.2's correction rule governs: type, date, security,
@@ -399,7 +402,9 @@ so it is refused, not guessed). The user books the correction by hand; a
 later specification may admit them. The rejection also **holds the
 source** ("correction pending", recorded in staging against the
 qualified OFX identity even when no ledger account is mapped to it yet,
-and checked when a mapping is added): every line of that
+and checked when a mapping is added; a correction whose identity lacks an
+optional qualifier, `BRANCHID`, holds **every** configured source
+compatible with its remaining fields until its identity is established): every line of that
 source, staged before or after (a target may arrive after its correction),
 gets a new revision and is held out of booking, **and so is every create
 from another source with a posting into the held account** (a transfer
@@ -1631,7 +1636,11 @@ current row statuses and claims on every retry, so a sibling the user
 rejected with its entry left counts again, and a sibling still
 `unverified` is **never** left out: its write is a hard hold (§8.2), applied
 before any exclusion, so the row being resolved stays `unverified` while it
-lasts — reviewed fingerprint,
+lasts — unless both are resolved **jointly**: `resolve` checks a batch's
+`unverified` rows together, each sibling's write excluded from the other's
+counts, and commits them together only if every read-back check and
+assertion passes for all of them, so two valid same-amount trades never
+block each other for good — reviewed fingerprint,
 trade-screen inputs) is kept
 in staging with the row until it is applied or rejected, so that check is
 the original one (trade recognition under the current rules — a changed
