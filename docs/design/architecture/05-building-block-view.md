@@ -182,7 +182,9 @@ whole or not at all** (proposal 0005 §5). It is rejected, with the reason
 recorded and no line staged, if:
 
 - the file does not parse as OFX;
-- a line lacks a date, an amount or a currency, or an amount is not a whole
+- a line lacks a date, an amount or a currency (from S2, amount and
+  currency only for cash records; a valid unit-only investment record still
+  needs its date, proposal 0005 §18.2), or an amount is not a whole
   number of cents;
 - the account ID is not in the configuration;
 - the statement's currency, a line's, or a stated balance's is not one the
