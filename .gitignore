@@ -32,6 +32,9 @@ htmlcov/
 *.gnucash.*
 *.beancount
 *.bean
+*.beancount.*
+*.bean.*
+*.picklecache
 *.gcm
 *.qif
 *.ofx

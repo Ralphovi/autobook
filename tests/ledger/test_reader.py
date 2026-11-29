@@ -9,16 +9,21 @@ written to a temporary directory, apart from `tests/fixtures/synthetic/ledger.be
 
 from __future__ import annotations
 
+import decimal
 import hashlib
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
 from beancount import loader
+from beancount.utils import encryption
 
 from autobook import contracts
 from autobook.book import reader
 
+_READ_ENCRYPTED = encryption.read_encrypted_file
 SYNTHETIC = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic"
 SOURCES = (("Aktiva", "Girokonto"), ("Aktiva", "Revolut"))
 
@@ -85,6 +90,101 @@ def test_the_loaded_files_are_listed_with_their_hashes(tmp_path: Path) -> None:
     assert {(f.path, f.sha256) for f in reading.files} == {
         (path, hashlib.sha256(path.read_bytes()).hexdigest()) for path in (main, owned)
     }
+
+
+def test_an_error_the_contracts_cannot_hold_is_reported_not_raised(tmp_path: Path) -> None:
+    # Beancount reports the close before the open and keeps both directives; a coa
+    # built from them would break the contract before the error could be shown.
+    body = "2019-12-31 close Ausgaben:Lebensmittel\n"
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + body)
+    reading = reader.read(main, SOURCES)
+    assert reading.errors
+    with pytest.raises(reader.LedgerLoadError):
+        reading.coa()
+
+
+def test_a_currency_written_twice_is_listed_once(tmp_path: Path) -> None:
+    main = write(tmp_path, "main.beancount", "2020-01-01 open Assets:Bank EUR,USD,EUR\n")
+    [account] = reader.read(main, ()).coa().accounts
+    assert account.currencies == ("EUR", "USD")
+
+
+def test_cents_are_exact_whatever_the_decimal_context(tmp_path: Path) -> None:
+    # The load itself needs the default context to balance the entry; the rows are
+    # then built under a context that would round the amount to four digits.
+    body = ENTRY.replace("10.00 EUR", "123456789.45 EUR")
+    entries, errors, _ = reader.load(
+        write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + body)
+    )
+    assert errors == []
+    with decimal.localcontext(prec=4):
+        [row] = reader._corpus_rows(entries, {"Aktiva:Girokonto"}, frozenset())
+    assert row.amount_cents == 12345678945
+
+
+def test_a_symlinked_main_file_finds_includes_beside_the_link(tmp_path: Path) -> None:
+    # Relative includes are found from the directory the user named, as Beancount's
+    # own loader does, not from where the link points.
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    write(here, "owned.beancount", ROOT_OPTIONS + ENTRY)
+    write(there, "owned.beancount", ROOT_OPTIONS + ENTRY.replace("10.00", "99.00"))
+    target = write(
+        there, "main.beancount", ROOT_OPTIONS + OPENS + 'include "owned.beancount"\n'
+    )
+    link = here / "main.beancount"
+    link.symlink_to(target)
+    reading = reader.read(link, SOURCES)
+    assert reading.errors == ()
+    [row] = reading.corpus().rows
+    assert row.amount_cents == 1000
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("secret.gpg", "binary, never read"),
+        ("secret.asc", "-----BEGIN PGP MESSAGE-----\nnot really\n-----END PGP MESSAGE-----\n"),
+    ],
+)
+def test_an_encrypted_file_is_refused_before_gpg_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, text: str
+) -> None:
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: started.append(a))
+    write(tmp_path, name, text)
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + f'include "{name}"\n')
+    with pytest.raises(reader.EncryptedLedgerError, match=name):
+        reader.read(main, SOURCES)
+    assert started == []
+    # The refusal lasts only for the load.
+    assert encryption.read_encrypted_file is _READ_ENCRYPTED
+
+
+def test_an_include_that_is_not_a_regular_file_is_refused(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "pipe.beancount")
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "*.beancount"\n')
+    with pytest.raises(reader.RefusedLedgerError, match="not a regular file"):
+        reader.read(main, SOURCES)
+
+
+def test_only_the_main_file_may_extend_the_plugin_import_path(tmp_path: Path) -> None:
+    (tmp_path / "shared").mkdir()
+    write(tmp_path / "shared", "extra.beancount", 'option "insert_pythonpath" "TRUE"\n')
+    include = 'include "shared/extra.beancount"\n'
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + include)
+    with pytest.raises(reader.RefusedLedgerError, match="insert_pythonpath"):
+        reader.read(main, SOURCES)
+    write(tmp_path / "shared", "extra.beancount", "")
+    write(tmp_path, "main.beancount", 'option "insert_pythonpath" "TRUE"\n' + include)
+    assert reader.read(main, ()).errors == ()
+
+
+def test_an_encrypted_main_file_is_refused(tmp_path: Path) -> None:
+    main = write(tmp_path, "main.gpg", "binary, never read")
+    with pytest.raises(reader.EncryptedLedgerError):
+        reader.read(main, SOURCES)
 
 
 def test_a_load_error_withholds_the_contracts(tmp_path: Path) -> None:
@@ -231,6 +331,16 @@ def test_an_owned_file_the_ledger_does_not_include_is_refused(tmp_path: Path) ->
     main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS)
     reading = reader.read(main, SOURCES)
     assert reader.owned_file_problems(reading, owned) == (f"{owned} is not included by {main}",)
+
+
+def test_the_main_file_is_not_an_owned_file(tmp_path: Path) -> None:
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS)
+    alias = tmp_path / "alias.beancount"
+    alias.symlink_to(main)
+    reading = reader.read(main, SOURCES)
+    for owned in (main, alias):
+        [problem] = reader.owned_file_problems(reading, owned)
+        assert "is the main file" in problem
 
 
 def test_default_roots_on_both_sides_need_no_options(tmp_path: Path) -> None:

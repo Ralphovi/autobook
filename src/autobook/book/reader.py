@@ -13,9 +13,26 @@ It only reads. Two properties of Beancount's loader matter for that:
   holds. It calls the uncached loader, ``beancount.loader._load``, instead; that is
   a private name, so the dependency is held below Beancount 4 and a test checks that
   no cache is read, written or removed.
-* Loading runs the plugins the ledger names, and an included ``.gpg`` file is
-  decrypted by running ``gpg``. Both are the user's own configuration of their
-  ledger; the reader adds no plugin of its own.
+* Before the load, the reader walks the include tree itself, resolving includes
+  as Beancount does, and refuses (:class:`RefusedLedgerError`) a ledger that names:
+
+  - an encrypted file (``.gpg``, or ``.asc`` holding a PGP message), as the main
+    file or an include. Beancount decrypts it by running ``gpg``, and Autobook
+    starts no other program (AGENTS.md). As a second guard, decryption during the
+    load raises :class:`EncryptedLedgerError` before ``gpg`` starts;
+  - something other than a regular file, such as a FIFO an include pattern
+    matches, which would block the load;
+  - ``insert_pythonpath`` in an included file. Beancount puts that file's
+    directory first on the import path before it imports the ledger's plugins, so
+    an included directory could supply the code of a plugin the main file names.
+
+  After the load, the files Beancount read must be exactly the files walked;
+  otherwise something changed in between and the load is refused.
+* Loading runs the plugins the main file names. They are the user's own
+  configuration of their ledger, in this process; the reader adds none.
+* The main file is loaded by its absolute path, not with symlinks resolved, as
+  Beancount's own loader does: relative includes are found from the directory the
+  user named, not from wherever a symlink points.
 
 The file hashes in :class:`Reading` are taken from the files on disk after the
 load. They identify what was loaded only if nothing changed in between; the writer
@@ -25,15 +42,20 @@ replacing"). Nothing written is based on this reader yet.
 
 from __future__ import annotations
 
+import contextlib
+import glob
 import hashlib
-from collections.abc import Collection, Iterable
+import os
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
 
 from beancount import loader
 from beancount.core import data
 from beancount.parser import parser
+from beancount.utils import encryption
 
 from autobook.contracts import (
     CoaAccount,
@@ -44,9 +66,11 @@ from autobook.contracts import (
 )
 
 __all__ = [
+    "EncryptedLedgerError",
     "LedgerLoadError",
     "LoadedFile",
     "Reading",
+    "RefusedLedgerError",
     "RootNames",
     "load",
     "owned_file_problems",
@@ -78,6 +102,14 @@ class LedgerLoadError(Exception):
     Beancount drops an entry it cannot load and carries on, so a ``coa`` or
     ``corpus`` built from a load with errors silently lacks whatever was dropped.
     """
+
+
+class RefusedLedgerError(Exception):
+    """The reader will not load this ledger at all (module docstring)."""
+
+
+class EncryptedLedgerError(RefusedLedgerError):
+    """The ledger names an encrypted file, which only ``gpg`` could read."""
 
 
 @dataclass(frozen=True)
@@ -131,42 +163,47 @@ class Reading:
     root_names: RootNames
     files: tuple[LoadedFile, ...]
     errors: tuple[str, ...]
-    _coa: CoaContract
-    _corpus: CorpusContract
+    # Built only from a clean load: entries Beancount reported errors for may not
+    # satisfy the contracts at all (an account closed before it opens).
+    _coa: CoaContract | None
+    _corpus: CorpusContract | None
 
     def coa(self) -> CoaContract:
-        self._require_clean()
+        if self.errors or self._coa is None:
+            raise self._load_error()
         return self._coa
 
     def corpus(self) -> CorpusContract:
-        self._require_clean()
+        if self.errors or self._corpus is None:
+            raise self._load_error()
         return self._corpus
 
-    def _require_clean(self) -> None:
-        if self.errors:
-            shown = "\n".join(self.errors)
-            raise LedgerLoadError(f"the ledger has {len(self.errors)} load error(s):\n{shown}")
+    def _load_error(self) -> LedgerLoadError:
+        shown = "\n".join(self.errors)
+        return LedgerLoadError(f"the ledger has {len(self.errors)} load error(s):\n{shown}")
 
 
 def read(main: Path, source_accounts: Collection[tuple[str, ...]]) -> Reading:
     """Load the ledger whose main file is ``main`` and build its contracts.
 
     ``source_accounts`` are the configured source accounts, as component tuples;
-    they decide which transactions are corpus rows.
+    they decide which transactions are corpus rows. Raises
+    :class:`EncryptedLedgerError` if the ledger names an encrypted file.
     """
-    main = main.resolve(strict=True)
+    main = _absolute(main)
     entries, errors, options = load(main)
     root_names = RootNames.from_options(options)
     sources = {SEPARATOR.join(account) for account in source_accounts}
+    clean = not errors
     return Reading(
         main=main,
         root_names=root_names,
         files=tuple(_hash(Path(name)) for name in options["include"]),
         errors=tuple(_describe(error) for error in errors),
-        _coa=_coa(entries, root_names),
-        _corpus=CorpusContract(
-            rows=tuple(_corpus_rows(entries, sources, _securities(entries)))
-        ),
+        _coa=_coa(entries, root_names) if clean else None,
+        _corpus=CorpusContract(rows=tuple(_corpus_rows(entries, sources, _securities(entries))))
+        if clean
+        else None,
     )
 
 
@@ -175,10 +212,69 @@ def load(main: Path) -> tuple[list[data.Directive], list[Any], dict[str, Any]]:
 
     Returns the loaded entries, the load's errors and the options. Only the ledger
     package and its tests use Beancount's objects; everything else gets contracts.
+    Raises :class:`RefusedLedgerError` for a ledger the reader will not load.
     """
-    path = str(main.resolve(strict=True))
-    entries, errors, options = loader._load([(path, True)], None, None, None)
+    path = str(_absolute(main))
+    walked = _walk(path)
+    with _no_decryption():
+        entries, errors, options = loader._load([(path, True)], None, None, None)
+    if set(options["include"]) != walked:
+        raise RefusedLedgerError(f"the files under {path} changed while it was loading")
     return entries, list(errors), options
+
+
+def _walk(main: str) -> set[str]:
+    """Every file the load will read, refusing the ledger as the module says.
+
+    Mirrors how Beancount's loader resolves includes: each pattern is a glob,
+    relative to the directory of the file that names it. An include that matches
+    nothing is left for the load to report.
+    """
+    seen: set[str] = set()
+    pending = [main]
+    while pending:
+        filename = os.path.normpath(pending.pop(0))
+        if filename in seen or not os.path.exists(filename):
+            continue
+        if not os.path.isfile(filename):
+            raise RefusedLedgerError(f"{filename} is not a regular file")
+        if encryption.is_encrypted_file(filename):
+            raise EncryptedLedgerError(
+                f"{filename} is encrypted; Autobook does not run gpg to read it"
+            )
+        seen.add(filename)
+        _, _, options = parser.parse_file(filename)
+        if filename != main and options.get("insert_pythonpath"):
+            raise RefusedLedgerError(
+                f"{filename} sets insert_pythonpath; only the main file may"
+            )
+        directory = os.path.dirname(filename)
+        for pattern in options["include"]:
+            search = pattern if os.path.isabs(pattern) else os.path.join(directory, pattern)
+            pending.extend(
+                match if os.path.isabs(match) else os.path.join(directory, match)
+                for match in sorted(glob.glob(search, recursive=True))
+            )
+    return seen
+
+
+@contextlib.contextmanager
+def _no_decryption() -> Iterator[None]:
+    # Beancount decides a file is encrypted with encryption.is_encrypted_file and
+    # then calls encryption.read_encrypted_file, which runs gpg. Replacing the
+    # second for the length of the load refuses exactly the files Beancount would
+    # decrypt, before gpg starts.
+    def refuse(filename: str | Path) -> str:
+        raise EncryptedLedgerError(
+            f"{filename} is encrypted; Autobook does not run gpg to read it"
+        )
+
+    original = encryption.read_encrypted_file
+    encryption.read_encrypted_file = refuse
+    try:
+        yield
+    finally:
+        encryption.read_encrypted_file = original
 
 
 def root_names_of(path: Path) -> RootNames:
@@ -195,12 +291,16 @@ def root_names_of(path: Path) -> RootNames:
 def owned_file_problems(reading: Reading, owned: Path) -> tuple[str, ...]:
     """Why the owned file cannot take Autobook's entries, if it cannot.
 
-    Two checks, both exit code 4 at apply (proposal 0005 section 4.3): the owned
-    file must be among the files the ledger loaded, and the root names it declares
-    must be the main file's.
+    Three checks, all exit code 4 at apply (proposal 0005 section 4.3): the owned
+    file must not be the main file, it must be among the files the ledger loaded,
+    and the root names it declares must be the main file's.
     """
     owned = owned.resolve(strict=True)
     problems = []
+    if owned == reading.main.resolve():
+        # The main file is among the loaded files and agrees with itself, so the
+        # other checks would pass.
+        return (f"{owned} is the main file; the owned file must be a file it includes",)
     if owned not in {loaded.path.resolve() for loaded in reading.files}:
         problems.append(f"{owned} is not included by {reading.main}")
     declared = root_names_of(owned)
@@ -235,7 +335,8 @@ def _coa(entries: Iterable[data.Directive], roots: RootNames) -> CoaContract:
                 root=roots.root_of(name),
                 open=entry.date,
                 close=None if close is None else close.date,
-                currencies=tuple(entry.currencies or ()),
+                # Beancount accepts "EUR,EUR"; the contract lists each once.
+                currencies=tuple(dict.fromkeys(entry.currencies or ())),
             )
         )
     return CoaContract(accounts=tuple(accounts))
@@ -316,14 +417,36 @@ def _cents(
     number, opposite = units.number, other.number
     if not plain or units.currency in securities or number is None or opposite is None:
         return None
-    # scaleb shifts the exponent; it does not divide, so nothing is rounded.
-    cents = number.copy_abs().scaleb(2)
-    if number + opposite != 0 or number == 0 or cents != cents.to_integral_value():
+    # copy_negate and comparison are exact; arithmetic would round to the context.
+    if number == 0 or number.copy_negate() != opposite:
         return None
-    return int(cents)
+    return _whole_cents(number)
+
+
+def _whole_cents(number: Decimal) -> int | None:
+    """``abs(number)`` in cents, by integer arithmetic, or None if not whole cents."""
+    if not number.is_finite():
+        return None
+    _, digits, exponent = number.as_tuple()
+    if not isinstance(exponent, int):
+        return None
+    magnitude = int("".join(map(str, digits)))
+    shift = exponent + 2
+    if shift >= 0:
+        return magnitude * int(10**shift)
+    whole, rest = divmod(magnitude, 10**-shift)  # both ints, so exact
+    return whole if rest == 0 else None
 
 
 # --- helpers -----------------------------------------------------------------------
+
+
+def _absolute(path: Path) -> Path:
+    # Absolute, without resolving symlinks (module docstring).
+    absolute = Path(os.path.abspath(path))
+    if not absolute.is_file():
+        raise FileNotFoundError(f"{absolute} is not a file")
+    return absolute
 
 
 def _hash(path: Path) -> LoadedFile:
