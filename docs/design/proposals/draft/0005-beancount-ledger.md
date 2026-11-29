@@ -2344,7 +2344,9 @@ the units the broker states as positions.
   on the same commodity in that account that can affect lot selection (a
   purchase, a sale, a transfer of units, a split, or an event whose effect
   is unknown; not a cash-only event left to the cash statement) is staged
-  but not applied and not
+  but not applied, or is applied but its entry is no longer in the ledger
+  unchanged (`applied_hash`; the sale is queued, the missing entry never
+  recreated), and not
   earlier in the same batch (a queued sale or purchase), since it could
   change which lots the sale takes — earlier rows of the batch are accounted
   for by the batch's own ledger-order replay (§18), but only rows that pass

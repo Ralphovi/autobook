@@ -129,7 +129,10 @@ out_of_scope?             → disposition out_of_scope, stop (a staged FX leg is
 trade rule matches?       → trade line: decided by the trade screens of
                             proposal 0005 §18.1, not by this cascade; stop
 transfer?                 → match_existing in the source account (side booked
-                            in an earlier batch); else pairing, side choice and
+                            in an earlier batch), **provisional** until the
+                            FX-leg gate has run on the candidate's and the
+                            proposed postings (§7: if it holds the row back,
+                            the match needs `m`); else pairing, side choice and
                             reservation after classification and the FX-leg
                             gate, as proposal 0005 §7 defines them; stop
 creditor-ID rule fires?   → account or split spec, method=rule
