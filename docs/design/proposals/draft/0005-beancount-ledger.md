@@ -899,9 +899,10 @@ candidate check — an entry counts as accounted for only when its claim is
 **validated** (the claiming row `applied`, the entry unchanged); a
 `pending`, `approved` or `unverified` claim does not hide it. An entry
 claimed by an `unverified` row is a **hard hold**: it queues every create
-whose screen it enters, and no approval over shown candidates — however
-exactly the baseline matches — overrides it, until its conflict is
-resolved.
+whose screen it enters, **and every match to it** (a transfer's second side
+matching an `unverified` first-side write waits), and no approval over shown
+candidates — however exactly the baseline matches — overrides it, until its
+conflict is resolved.
 
 **Claims are per source account** — and, on a source account whose
 statements carry more than one currency, per account **and currency** of the
