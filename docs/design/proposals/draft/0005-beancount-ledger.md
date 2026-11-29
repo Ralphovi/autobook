@@ -2115,11 +2115,17 @@ to the review-file specification (below).
   statements in (the same history the FX-leg gate keeps, §7). A priced posting in any other
   commodity is treated as evidence of a trade. A line that is not a trade line and finds such a candidate is queued
   ("candidate is a trade"), so a fee of the same amount cannot take a
-  trade's entry. A line on a settlement account that is not a trade line is
-  also never pre-marked while that account holds, within the match window,
-  an entry with trade evidence that no row has claimed: a fee may already
-  be inside a trade booked by hand as one entry, so the row is queued with
-  that entry shown, never matched to it automatically. The reader computes this per candidate (§4.4), and it is
+  trade's entry.
+- **The settlement screen.** For **every** row of a settlement account,
+  trade line or not, the entries in that account within the match window
+  that are trade evidence and that no row has claimed, at any amount, are
+  part of what its review showed and what its approval is bound to. While
+  there are any, the row is never pre-marked and never matched to one
+  automatically (a fee may be inside a trade booked by hand as one entry).
+  The screen runs at proposal and again at apply, in the read-back and in
+  recovery: an evidence entry the review did not show queues the row (at
+  apply) or fails the batch (after the write), like any change in a bound
+  candidate set below. The reader computes this per candidate (§4.4), and it is
   checked afresh for every ordinary automatic match at apply, in the
   read-back and in recovery (a commodity given `isin:` since the review makes
   its entries trade evidence).
@@ -2165,9 +2171,12 @@ to the review-file specification (below).
   survives"); the approval is not carried forward.
 
 These screens decide only whether a row may be created or matched. The
-**closing-balance candidate check** (§10.3 step 7) is unchanged for every
-line, trade or not: it uses the ordinary predicate with its claim and cutoff
-filters.
+**closing-balance candidate check** (§10.3 step 7) uses the ordinary
+predicate with its claim and cutoff filters, as for every line, and in
+addition is **deferred** for a settlement account while one of its lines not
+yet applied faces settlement-screen evidence dated on or before the closing
+date (a combined trade-and-fee entry that no exact candidate represents):
+reported, never failed and never satisfied by marking a line applied.
 
 **What the review-file specification must settle** for these rows. Its
 review-file part — the syntax and the decision semantics below — is written
