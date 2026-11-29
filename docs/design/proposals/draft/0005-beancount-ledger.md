@@ -356,7 +356,11 @@ judged **per currency**: two statements overlap only in a currency both
 cover (a statement covers its declared currency, `CURDEF`, and the
 currencies its lines and balances carry, so an empty EUR statement still
 covers EUR), so
-separate EUR and GBP statements for one month are both admitted.
+separate EUR and GBP statements for one month are both admitted. Unit-only investment events (S2), which carry no
+cash currency, are compared separately, count-aware on (date, type,
+security, units), across every overlapping statement of the account
+whatever its cash currencies; an unresolved overlap among them rejects the
+statement whole.
 
 **Membership.** A line repeated by a later statement keeps its one proposal,
 but belongs to both statements. `statement_lines` records every admitted
