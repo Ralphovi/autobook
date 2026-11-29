@@ -288,7 +288,8 @@ A statement is **admitted whole or not at all**. It is rejected, with the
 reason recorded and no line staged, if:
 
 - the file does not parse as OFX;
-- a line lacks a date, an amount or a currency, or an amount is not a whole
+- a line lacks a date, an amount or a currency (from S2, a valid unit-only
+  investment record needs no cash amount or currency, §18.2), or an amount is not a whole
   number of cents;
 - the qualified account identity is not in the configuration, or matches more
   than one configured source;
@@ -1013,8 +1014,10 @@ check, changes nothing, staging included.
    is searched again in its source account, against the ledger as loaded in
    step 1, with the full match predicate: an entry the user booked by hand
    after the proposal is a candidate, and the row is queued ("needs a match
-   decision") rather than duplicating it. The create of a trade line, and a
+   decision") rather than duplicating it. The create of a trade line, a
    create the user approved over the candidates its review showed (§18.1),
+   and every create on a multi-currency source account (§7, on any account,
+   settlement or not; likewise at read-back and recovery),
    is checked against exactly the claim-blind set its review showed (an
    empty set included) instead, and any difference queues it. Every other
    create is also screened **claim-blind** for candidates that are trade
