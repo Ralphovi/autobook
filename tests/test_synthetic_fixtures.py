@@ -1,4 +1,5 @@
-"""The synthetic fixtures: a seeded corpus builder and a `coa.json` document.
+"""The synthetic fixtures: a seeded corpus builder, and the `coa.json` and `corpus.json`
+documents the reader emits for `ledger.beancount`.
 
 The builder and `autobook.contracts` are loaded inside each test, never at module
 scope.
@@ -78,24 +79,23 @@ def test_corpus_round_trips_through_the_contract() -> None:
     assert contracts.serialise_corpus(contracts.parse_corpus(document)) == document
 
 
-def test_coa_json_is_a_valid_coa_document_for_the_synthetic_book_tree() -> None:
+def test_coa_json_is_a_valid_coa_document_for_the_synthetic_ledger() -> None:
     contracts = _contracts()
     document = json.loads((SYNTHETIC / "coa.json").read_text(encoding="utf-8"))
     coa = contracts.parse_coa(document)
     assert contracts.serialise_coa(coa) == document
-    assert [(a.path, a.type) for a in coa.accounts] == [
-        (("Aktiva",), "ASSET"),
-        (("Aktiva", "Girokonto"), "BANK"),
-        (("Aktiva", "Revolut"), "BANK"),
-        (("Ausgaben",), "EXPENSE"),
-        (("Ausgaben", "Lebensmittel"), "EXPENSE"),
-        (("Ausgaben", "Miete"), "EXPENSE"),
-        (("Einnahmen",), "INCOME"),
-        (("Einnahmen", "Gehalt"), "INCOME"),
+    assert [(a.path, a.root) for a in coa.accounts] == [
+        (("Aktiva", "Girokonto"), "assets"),
+        (("Aktiva", "Revolut"), "assets"),
+        (("Ausgaben", "Altvertrag"), "expenses"),
+        (("Ausgaben", "Lebensmittel"), "expenses"),
+        (("Ausgaben", "Miete"), "expenses"),
+        (("Eigenkapital", "Eroeffnung"), "equity"),
+        (("Einnahmen", "Gehalt"), "income"),
     ]
-    assert all(
-        not a.placeholder
-        and (a.commodity.namespace, a.commodity.mnemonic) == ("CURRENCY", "EUR")
-        and a.fraction == 100
-        for a in coa.accounts
-    )
+
+
+def test_corpus_json_is_a_valid_corpus_document() -> None:
+    contracts = _contracts()
+    document = json.loads((SYNTHETIC / "corpus.json").read_text(encoding="utf-8"))
+    assert contracts.serialise_corpus(contracts.parse_corpus(document)) == document

@@ -1,0 +1,241 @@
+"""The reader against synthetic ledgers (build order B0, spikes 1 and 3).
+
+Spike 1: the reader emits the `coa` and `corpus` contracts from a synthetic ledger,
+with `beancount` imported only inside the ledger package. Spike 3: an included file
+does not inherit the main file's root-name options, and the check that compares the
+owned file's header with the main file's. Every ledger here is invented, and is
+written to a temporary directory, apart from `tests/fixtures/synthetic/ledger.beancount`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+from beancount import loader
+
+from autobook import contracts
+from autobook.book import reader
+
+SYNTHETIC = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic"
+SOURCES = (("Aktiva", "Girokonto"), ("Aktiva", "Revolut"))
+
+ROOT_OPTIONS = """\
+option "name_assets" "Aktiva"
+option "name_liabilities" "Passiva"
+option "name_equity" "Eigenkapital"
+option "name_income" "Einnahmen"
+option "name_expenses" "Ausgaben"
+"""
+
+OPENS = """\
+2020-01-01 open Aktiva:Girokonto
+2020-01-01 open Ausgaben:Lebensmittel
+"""
+
+ENTRY = """\
+2026-03-02 * "BEISPIELMARKT"
+  Aktiva:Girokonto       -10.00 EUR
+  Ausgaben:Lebensmittel   10.00 EUR
+"""
+
+
+def write(directory: Path, name: str, text: str) -> Path:
+    path = directory / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def corpus_of(tmp_path: Path, body: str) -> list[contracts.CorpusRow]:
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + body)
+    return list(reader.read(main, SOURCES).corpus().rows)
+
+
+# --- spike 1: coa and corpus from a synthetic ledger --------------------------------
+
+
+def test_the_synthetic_ledger_reads_as_the_fixture_documents() -> None:
+    reading = reader.read(SYNTHETIC / "ledger.beancount", SOURCES)
+    assert reading.errors == ()
+    coa = json.loads((SYNTHETIC / "coa.json").read_text(encoding="utf-8"))
+    corpus = json.loads((SYNTHETIC / "corpus.json").read_text(encoding="utf-8"))
+    assert contracts.serialise_coa(reading.coa()) == coa
+    assert contracts.serialise_corpus(reading.corpus()) == corpus
+
+
+def test_the_root_category_does_not_depend_on_the_root_name(tmp_path: Path) -> None:
+    default = write(tmp_path, "default.beancount", "2020-01-01 open Assets:Bank EUR\n")
+    renamed = write(
+        tmp_path, "renamed.beancount", ROOT_OPTIONS + "2020-01-01 open Aktiva:Bank EUR\n"
+    )
+    for main in (default, renamed):
+        [account] = reader.read(main, ()).coa().accounts
+        assert account.root == "assets"
+
+
+def test_the_loaded_files_are_listed_with_their_hashes(tmp_path: Path) -> None:
+    owned = write(tmp_path, "owned.beancount", ROOT_OPTIONS + ENTRY)
+    main = write(
+        tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "owned.beancount"\n'
+    )
+    reading = reader.read(main, SOURCES)
+    assert reading.errors == ()
+    assert {(f.path, f.sha256) for f in reading.files} == {
+        (path, hashlib.sha256(path.read_bytes()).hexdigest()) for path in (main, owned)
+    }
+
+
+def test_a_load_error_withholds_the_contracts(tmp_path: Path) -> None:
+    # The entry posts to an account that is never opened, so Beancount drops it.
+    main = write(
+        tmp_path,
+        "main.beancount",
+        ROOT_OPTIONS + OPENS + ENTRY.replace("Lebensmittel", "Unbekannt"),
+    )
+    reading = reader.read(main, SOURCES)
+    assert reading.errors
+    assert all(error.startswith(f"{main}:") for error in reading.errors)
+    with pytest.raises(reader.LedgerLoadError):
+        reading.corpus()
+    with pytest.raises(reader.LedgerLoadError):
+        reading.coa()
+
+
+@pytest.mark.parametrize(
+    ("body", "why"),
+    [
+        (ENTRY.replace('* "', '! "'), "not confirmed"),
+        (ENTRY.replace("-10.00 EUR", "-10.00 EUR @ 1 EUR"), "a price"),
+        (
+            ENTRY.replace("-10.00 EUR", "-10.005 EUR").replace(" 10.00 EUR", " 10.005 EUR"),
+            "not whole cents",
+        ),
+        (
+            ENTRY.replace("-10.00 EUR", "-0.00 EUR").replace(" 10.00 EUR", " 0.00 EUR"),
+            "zero",
+        ),
+        (
+            ENTRY + "  Ausgaben:Lebensmittel 0.00 EUR\n",
+            "three postings",
+        ),
+        (
+            '2020-01-01 commodity ACME\n  isin: "XX0000000001"\n'
+            + ENTRY.replace("EUR", "ACME"),
+            "a security, by ISIN",
+        ),
+        (
+            "2020-01-01 commodity ACME\n  security: TRUE\n" + ENTRY.replace("EUR", "ACME"),
+            "a security, without an ISIN",
+        ),
+    ],
+)
+def test_entries_that_are_not_corpus_rows(tmp_path: Path, body: str, why: str) -> None:
+    assert corpus_of(tmp_path, body) == [], why
+
+
+def test_a_pad_entry_is_not_a_corpus_row(tmp_path: Path) -> None:
+    body = (
+        "2020-01-01 open Eigenkapital:Eroeffnung\n"
+        "2026-01-01 pad Aktiva:Girokonto Eigenkapital:Eroeffnung\n"
+        "2026-01-02 balance Aktiva:Girokonto 100.00 EUR\n"
+    )
+    # The pad's own transaction (flag "P") has two postings, one in a source account.
+    assert corpus_of(tmp_path, body) == []
+
+
+def test_an_elided_amount_is_read_as_loaded(tmp_path: Path) -> None:
+    [row] = corpus_of(tmp_path, ENTRY.replace("   10.00 EUR", ""))
+    assert (row.amount_cents, row.sign) == (1000, "out")
+
+
+def test_the_source_posting_may_come_second(tmp_path: Path) -> None:
+    body = (
+        '2026-03-02 * "BEISPIEL ERSTATTUNG"\n'
+        "  Ausgaben:Lebensmittel  -2.50 EUR\n"
+        "  Aktiva:Girokonto        2.50 EUR\n"
+    )
+    [row] = corpus_of(tmp_path, body)
+    assert (row.amount_cents, row.sign) == (250, "in")
+    assert row.source_account == ("Aktiva", "Girokonto")
+    assert row.destination_account == ("Ausgaben", "Lebensmittel")
+
+
+def test_the_payee_is_not_the_raw_memo(tmp_path: Path) -> None:
+    [row] = corpus_of(tmp_path, ENTRY.replace('"BEISPIELMARKT"', '"Beispielmarkt" "KARTE 17"'))
+    assert row.raw_memo == "KARTE 17"
+
+
+# --- the loader's pickle cache is never read, written or removed ---------------------
+
+
+def test_the_reader_leaves_the_ledger_directory_as_it_was(tmp_path: Path) -> None:
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + ENTRY)
+    # Beancount's load_file unpickles this file. When that fails it deletes the file
+    # (and writes a new one after a slow load); with BEANCOUNT_DISABLE_LOAD_CACHE set
+    # it deletes it unread.
+    planted = write(tmp_path, ".main.beancount.picklecache", "not a pickle")
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    reading = reader.read(main, SOURCES)
+    assert reading.errors == ()
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+    # The hazard the reader avoids, shown on the same directory.
+    loader.load_file(str(main))
+    assert not planted.exists()
+
+
+# --- spike 3: root-name options ------------------------------------------------------
+
+
+def ledger(tmp_path: Path, owned_header: str) -> tuple[Path, Path]:
+    owned = write(tmp_path, "owned.beancount", owned_header + ENTRY)
+    main = write(
+        tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "owned.beancount"\n'
+    )
+    return main, owned
+
+
+def test_an_include_does_not_inherit_renamed_roots(tmp_path: Path) -> None:
+    main, owned = ledger(tmp_path, "")
+    reading = reader.read(main, SOURCES)
+    # The parser judges the owned file's accounts by its own, default, root names.
+    assert any(
+        error.startswith(f"{owned}:") and "Invalid account name: Aktiva:Girokonto" in error
+        for error in reading.errors
+    ), reading.errors
+    assert reader.owned_file_problems(reading, owned)
+
+
+def test_an_include_that_repeats_the_root_options_loads(tmp_path: Path) -> None:
+    main, owned = ledger(tmp_path, ROOT_OPTIONS)
+    reading = reader.read(main, SOURCES)
+    assert reading.errors == ()
+    assert reader.owned_file_problems(reading, owned) == ()
+    assert len(reading.corpus().rows) == 1
+
+
+def test_the_main_files_root_names_are_the_ledgers(tmp_path: Path) -> None:
+    # Options set in an included file do not reach the ledger's options.
+    main, owned = ledger(tmp_path, ROOT_OPTIONS.replace('"Passiva"', '"Schulden"'))
+    reading = reader.read(main, SOURCES)
+    assert reading.root_names.liabilities == "Passiva"
+    assert reader.root_names_of(owned).liabilities == "Schulden"
+    assert reader.owned_file_problems(reading, owned) == (
+        f"{owned}: option 'name_liabilities' is 'Schulden', the main file's is 'Passiva'",
+    )
+
+
+def test_an_owned_file_the_ledger_does_not_include_is_refused(tmp_path: Path) -> None:
+    owned = write(tmp_path, "owned.beancount", ROOT_OPTIONS + ENTRY)
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS)
+    reading = reader.read(main, SOURCES)
+    assert reader.owned_file_problems(reading, owned) == (f"{owned} is not included by {main}",)
+
+
+def test_default_roots_on_both_sides_need_no_options(tmp_path: Path) -> None:
+    owned = write(tmp_path, "owned.beancount", "")
+    main = write(tmp_path, "main.beancount", 'include "owned.beancount"\n')
+    reading = reader.read(main, ())
+    assert reading.errors == ()
+    assert reader.owned_file_problems(reading, owned) == ()

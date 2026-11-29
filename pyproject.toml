@@ -22,14 +22,15 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Office/Business :: Financial :: Accounting",
 ]
-# scikit-learn fits the kNN tier's character n-gram TF-IDF vectors (ch.5 section
-# 5.2). Other dependencies land with the code that needs them rather than being
-# declared speculatively: `beancount` with the first ledger code (build order B0).
+# beancount (GPL-2.0-only) is the ledger: only the ledger package imports it. It is
+# held below 4 because the reader calls its uncached loader, a private name
+# (src/autobook/book/reader.py). scikit-learn fits the kNN tier's character n-gram
+# TF-IDF vectors (ch.5 section 5.2).
 # Every runtime dependency, direct or not, must pass `nox -s licences` (ADR-0005,
 # ADR-0007; exceptions in [tool.autobook] below). ofxstatement is never a
 # dependency, and python3-gnucash, which only the one-off conversion's export half
 # needs, is a system package and is never declared here.
-dependencies = ["scikit-learn>=1.5"]
+dependencies = ["beancount>=3.2,<4", "scikit-learn>=1.5"]
 
 [project.urls]
 Homepage = "https://github.com/Ralphovi/autobook"
@@ -108,6 +109,20 @@ declared-sha256 = [
 licence = "BSD-3-Clause for scipy's own code (LICENSE.txt). Its Linux wheels bundle runtime libraries under BSD-3-Clause, BSD-3-Clause-Open-MPI, LGPL-2.1-or-later (1.17.1) and GPL-3.0-or-later WITH GCC-exception-3.1."
 required-by = "scikit-learn"
 reason = "The metadata names only the generic BSD classifier, which the checker cannot read. The GCC runtime library exception lets the bundled libgfortran and libquadmath be combined with code under any licence."
+
+[[tool.autobook.licence-exceptions]]
+name = "regex"
+declared = "Apache-2.0 AND CNRI-Python"
+licence = "Apache-2.0 AND CNRI-Python, as declared (LICENSE.txt): the part derived from CPython's re module is under CNRI's Python 1.6 licence, all additions under Apache-2.0."
+required-by = "beancount"
+reason = "Beancount's own dependency: its parser and beancount.core.account import it, so every program that loads a Beancount ledger runs it. Autobook neither imports regex nor distributes it (ADR-0007 section 2)."
+
+[[tool.autobook.licence-exceptions]]
+name = "tzdata"
+declared = "Apache-2.0"
+licence = "Apache-2.0, as declared (LICENSE, licenses/LICENSE_APACHE). The IANA data files it ships state that they are in the public domain (zoneinfo/zone1970.tab)."
+required-by = "python-dateutil"
+reason = "Required by python-dateutil, which Beancount requires. It is time-zone data, not code, and Beancount's loader does not import dateutil; Autobook neither imports tzdata nor distributes it (ADR-0007 section 2)."
 
 [tool.ruff.format]
 docstring-code-format = true

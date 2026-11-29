@@ -106,18 +106,25 @@ Wire shape, implemented in `autobook.contracts` for `corpus` and `coa`:
   `"in"` when it enters it; the kNN index is keyed by `(source_account, sign)`.
   `provenance` is always `"observed"`: the contract refuses `corrected`. This
   design does not change the `corpus` contract.
-- `coa` is `{"contract", "version", "accounts"}`. **The implemented version 1
-  still has the fields of the earlier GnuCash design**: `path`, `type` (one of
-  GnuCash's account-type names, such as `BANK` or `EXPENSE`), `placeholder`,
-  `commodity` (`{"namespace", "mnemonic"}`) and `fraction` (an integer greater
-  than zero). None of these but `path` exists in a Beancount ledger. Under this
-  design `coa` gets a new version with the fields in the table below; the code
-  and its tests change when the reader is built.
+- `coa` is `{"contract", "version", "accounts"}`, version 2. An account has
+  `path`, `root` (one of `assets`, `liabilities`, `equity`, `income`,
+  `expenses`, whatever the ledger names its roots), `open` (`YYYY-MM-DD`),
+  `close` (`YYYY-MM-DD` or null, not before `open`) and `currencies` (the
+  currencies its `open` directive allows, in the order written, none twice;
+  empty means any). No path is listed twice. Version 1 had the fields of the
+  earlier GnuCash design (`type`, `placeholder`, `commodity`, `fraction`) and is
+  refused.
+- The reader (section 5.3) builds `corpus` from **confirmed** transactions only
+  (flag `*`): a `!` entry and the loader's own (padding and the like) are not
+  history. Exactly one of the two postings is in a source account, so a transfer
+  between two source accounts is not a row; the two amounts are exact opposites
+  in whole cents. `raw_memo` is the narration; the payee is not used (proposal
+  0005, open question *Payee*).
 
 | Contract | Direction | Carries | State |
 |----------|-----------|---------|-------|
-| `corpus` | ledger package → pipeline | One row per historical transaction with exactly two postings, one of them in a configured source account, both in the same currency, neither with a cost or a price, and none in a commodity the ledger declares as a security (proposal 0005 §4.4; the wire format is unchanged, only eligibility): `(raw memo, amount_cents, sign, source_account, destination_account, post_date)`, every one with provenance `observed`. `corrected` rows never come from the ledger; the pipeline adds them from staging. | Implemented, version 1, unchanged |
-| `coa` | ledger package → pipeline | The live account list. Per account: the path (a component list); the root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, whatever the ledger's root names are); the date of its `open` directive; the date of its `close` directive, or null; the currencies its `open` directive allows (empty means any). | Designed. The implemented version 1 has the GnuCash-shaped fields above |
+| `corpus` | ledger package → pipeline | One row per historical transaction with exactly two postings, one of them in a configured source account, both in the same currency, neither with a cost or a price, and none in a commodity the ledger declares as a security (proposal 0005 §4.4; the wire format is unchanged, only eligibility): `(raw memo, amount_cents, sign, source_account, destination_account, post_date)`, every one with provenance `observed`. `corrected` rows never come from the ledger; the pipeline adds them from staging. | Implemented, version 1, unchanged; read from the ledger since B0 |
+| `coa` | ledger package → pipeline | The live account list. Per account: the path (a component list); the root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, whatever the ledger's root names are); the date of its `open` directive; the date of its `close` directive, or null; the currencies its `open` directive allows (empty means any). | Implemented, version 2 (B0) |
 | `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its claim key (the `autobook-id` if it has one, else the content hash), its **content hash** and its review fingerprint (what approvals bind to, proposal 0005 §18.1), claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search; for every settlement account also its settlement-window evidence: every entry in the window moving that account, trade evidence or ordinary, at any amount, claim-blind, independent of the exact-match filter (proposal 0005 §18.1). The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1).  Also, per source account and per searched destination leg into one of the user's accounts (unimported ones included), the raw, claim-blind movements for §7's amount-independent transfer screen in each line's window, in that account's own sign and currency, as a list of occurrences (each with its `autobook-id`, fingerprint and the ID's ledger-wide count; proposal 0005 §4.4).| Designed, not implemented |
 | `apply-in` | pipeline → ledger package | Approved rows: `proposal_id`, disposition, source and destination accounts (or split specification), `amount_cents`, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided and its canonical identity; and every check input apply, read-back and recovery need, all journaled: approval baselines, FX gate inputs and results, the clearing-account registry, the claims and claim fingerprints the screens rely on, the holds in force and the closing-balance inputs (proposal 0005 §4.4, which points to the `apply-in` specification for the field-by-field list). | Designed, not implemented |
 | `positions` (S2) | ledger package → pipeline | Per investment account and commodity: units on a date, lots with cost and date, the booking method, each commodity's ISIN and any declared `ofx-secid:`. With S2, `apply-in` also carries units, commodity, cost or price and the lots reduced (proposal 0005 §4.4, §18). | Planned with S2 |
@@ -796,7 +803,9 @@ one.
 The ledger package has two parts: the **reader**, which only reads, and the
 **writer**, which writes and exists from build step 5. The reader starts with
 milestone B0, as a spike that emits `coa` and `corpus` from a synthetic ledger
-(chapter 9). Nothing outside the ledger package parses ledger text.
+(chapter 9): `autobook.book.reader`, with the content hash in
+`autobook.book.identity`. It loads through Beancount's uncached loader, because
+`load_file` reads and writes a pickle cache beside the main file. Nothing outside the ledger package parses ledger text.
 
 | Component | Responsibility |
 |-----------|----------------|
