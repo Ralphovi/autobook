@@ -347,7 +347,14 @@ when the configuration says the IDs are bank-supplied. A bank ID that occurs
 twice **within one statement** rejects the statement whole ("duplicate bank ID
 in the statement"): the two lines would collide on one staging key. A later statement that
 repeats a bank ID reuses its proposal only if the date, amount and currency
-agree; a different memo is recorded but is not a conflict. If any of the three
+agree — and, for an investment record (S2), **every booking fact** §18.2's
+correction rule lists (type, security, units, price, each charge), so a
+reissued purchase keeping its FITID and total but changing units or
+security is a conflict, never a reuse; a different memo is recorded but is
+not a conflict. A line's **currency** is the statement's `CURDEF` unless
+the line's own `CURRENCY` aggregate overrides it; `ORIGCURRENCY` is
+metadata about the original charge and never changes the posted amount's
+currency (fixtures cover both forms). If any of the three
 differs, the bank changed a fact, and the whole statement is rejected
 ("conflicting line for a known bank ID") for the user to resolve; a
 correction is never silently dropped. Otherwise the ID is
@@ -2677,8 +2684,8 @@ to the review-file specification (below).
   other rows' screens; a matched row writes nothing, and its matched entry
   stays in its own baselines as the review showed it — an entry another row writes
   into a searched account (a transfer leg landing in the broker account) is
-  detected at apply, before the write, and the row whose window it enters
-  is queued (for the **settlement evidence**, only the
+  detected at apply, before the write, and **which** of the two rows is
+  queued is decided by the fixed selection order below (for the **settlement evidence**, only the
   narrower S1 exemption above applies, and a row's own verified write is
   never evidence for that row: a three-posting split the batch created on
   a settlement account is evidence for every **other** row whose window
