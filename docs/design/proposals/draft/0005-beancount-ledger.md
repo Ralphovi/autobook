@@ -603,7 +603,9 @@ accounts appears in two statements. Booking both sides double-books.
   match to that entry, but **never matched automatically**: one account's
   movement does not show which conversion it is (two crossed transfers each
   look valid), so the review shows both movements of the entry and the user
-  confirms it (a chosen match, §18.1). Nothing is written, so this is not
+  confirms it with `m` (a chosen match, held to §18.1's chosen-match rules:
+  bound to the review fingerprint of the entry, whose two movements the
+  review shows, and rechecked at apply, in the read-back and in recovery). Nothing is written, so this is not
   booking FX before its step lands. The create checks of §10.3 step 3
   (the other account's currency, the raw sum) do not apply to a matched row,
   which writes nothing; it is validated, like every matched row, by running
@@ -747,7 +749,8 @@ an orphaned row, and the strict parser aborts on anything else (exit 5):
   is set again only after the read-back, so step 2 never drops the row on the
   strength of the old entry. The candidate line stays in the review file
   regenerated from it. An `m` under a row that is not orphaned aborts the parse
-  — except under a row the trade screens of §18.1 queued (or whose match the
+  — except under a row the trade screens of §18.1 queued, or a row §7 offers
+  a hand-written priced transfer as its match (or whose match the
   user chose there earlier: the same choice seen again is a no-op or that
   row's approval, as for a rebind below; a different one on an applied row
   needs `autobook undo`), where the user's choice of a candidate is that
@@ -889,8 +892,8 @@ that review at all** (a line pasted from a newer review has no saved
 revision to check). Rows may be deleted or reordered; none may be added. An older review of a
 re-proposed row can therefore never pass as an account edit.
 **The batch is exactly the rows marked `a` in this file**, plus orphaned rows
-rebound in it with `m` (§8.2) and rows the trade screens queued that are
-matched in it with `m` (§18.1): an `m` on a candidate is that row's approval
+rebound in it with `m` (§8.2) and rows the trade screens queued, or §7 offered
+a hand-written priced transfer, that are matched in it with `m` (§7, §18.1): an `m` on a candidate is that row's approval
 of the match, so `apply --from FILE` validates a rebind from the same file. A row that an
 earlier `decide` left `approved` but that this file omits or no longer marks
 `a` is not booked, and returns to `pending` — the same for a match an
@@ -952,7 +955,8 @@ check, changes nothing, staging included.
    against the ledger as loaded in step 1: exactly one candidate must remain,
    and it must be the row's `matched_entry`; the account must have no orphaned
    claim. For a row rebound by the user (§8.2), or a match the user chose
-   under a row the trade screens queued (§18.1), the recorded entry must
+   under a row the trade screens queued (§18.1) or a §7 FX confirmation, the
+   recorded entry must
    pass the match predicate and be unclaimed by another row; it need not be
    the only candidate. **Every created row**
    is searched again in its source account, against the ledger as loaded in
@@ -1681,7 +1685,8 @@ the parse.
 
 Status: `a` accept, `?` needs a decision, `s` skip, `x` reject (recorded as a
 negative example), and `m` on a candidate line under an orphaned row, which
-rebinds it (§8.2), or under a row the trade screens queued, which matches it
+rebinds it (§8.2), or under a row the trade screens queued or a §7 FX
+confirmation, which matches it
 (§18.1; the review-file specification fixes the details); a row takes one
 decision. Change an account by typing over it. Rows that passed the
 gates are pre-marked `a`; everything else is `?`.

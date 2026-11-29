@@ -90,8 +90,10 @@ The constraints that keep "the books must be correct at the end" true:
 - Corporate actions (splits, mergers, spin-offs, transfers of units between brokers) and
   any investment transaction S2 does not book are queued for the user. The one exception
   is an event the cash booking fully represents (income with no effect on units): it is
-  left to the settlement statement once its settlement line is applied, and returns to the
-  queue if that line is undone.
+  left to the settlement statement only while a settlement line it is reconciled with
+  exclusively is applied and its entry is still in the ledger unchanged, and returns to
+  the queue as soon as that stops holding (an undo, a rebind, a rejection, an edit or a
+  deletion; proposal 0005 §18.2).
 - Until S2's or FX's build step lands, the lines it would book are held back: they keep
   the disposition `out_of_scope`, except as proposal 0005 §7 decides for FX legs (queued
   as a possible FX leg when a model guessed the destination, or matched to an entry the
