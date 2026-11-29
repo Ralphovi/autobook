@@ -246,8 +246,9 @@ one does not produce an error — it produces a wrong ledger.
   ambiguous reduction is queued; Autobook never chooses a booking method
   (ADR-0006).
 - **The currency is read, never assumed.** Take it from the statement, check
-  that the source account's `open` directive declares it and that the other
-  account's allows it. No hard-coded `EUR`. (From S2 and FX, each posting's
+  that the source account's `open` directive declares it and, for a created
+  row, that the other account's allows it (a matched row writes nothing and
+  is checked by its match predicate). No hard-coded `EUR`. (From S2 and FX, each posting's
   own currency or commodity is checked on its own account, and a cost's or
   price's currency on the cash posting that balances it; proposal 0005 §18.)
 - **Every posting has an explicit amount, and postings sum to exactly zero.**

@@ -129,7 +129,9 @@ out_of_scope?             → disposition out_of_scope, stop (kinds known from t
 trade rule matches?       → trade line (proposal 0005 §18.1): matching
                             paused in the account for an orphaned claim →
                             queue, stop (the orphaned row itself is only
-                            rebound or rejected); otherwise count the
+                            rebound or rejected); clearing account not open
+                            on the line's date → queue, never an automatic
+                            match, stop; otherwise count the
                             ordinary candidates ignoring claims; exactly one,
                             unclaimed, with an equal and opposite clearing
                             movement → match; none → create to the clearing

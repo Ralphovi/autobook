@@ -524,8 +524,14 @@ accounts appears in two statements. Booking both sides double-books.
     the row is eligible like any other (it may be the canonical side). A
     change in the gate's result for a row re-proposes it with a new revision,
     so only a review that showed this reason can approve it; at `decide`
-    and `apply` a gate result that differs from the one the review showed
-    leaves the row out, reported, until a new review shows it.
+    and `apply` the gate is run again on the **proposed** postings, and a
+    result that differs from the one the review showed leaves the row out,
+    reported, until a new review shows it; the **saved** postings (with the
+    user's edits) are checked for eligibility as above.
+  **A user's edit survives.** A row left out or queued because of a
+  destination the user typed over keeps that edit: the next review is
+  proposed with the edited destination, and shows its gate result and, for
+  a row the trade screens govern, its candidates, for the user to approve.
   These checks decide **eligibility**: a row they put out of scope or queue is
   never chosen as the canonical side and holds no reservation, at proposal or
   at apply. It still counts as a possible counterpart for a **same-currency**
