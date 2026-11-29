@@ -629,14 +629,21 @@ accounts appears in two statements. Booking both sides double-books.
   (a EUR debit and a GBP credit on the same statement) cannot be resolved
   leg by leg under one claim. v1 tells two cases apart, before
   classification. Legs **the bank marks as a pair** are held back
-  (`out_of_scope`, reported) and that account's closing-balance assertion is
-  deferred while they are. Lines that only **look** like one — two lines of
+  (`out_of_scope`, reported) and a closing-balance assertion of that account
+  is deferred while they are, but only one in a currency of a held-back leg
+  and dated on or after its date — a June EUR balance is not deferred by a
+  July conversion. Lines that only **look** like one — two lines of
   the same account in different currencies with opposite signs within the
   match window, or a memo a conversion rule recognises — are queued as
   "possible conversion", visible and never pre-marked, since date, sign and
   currency do not prove a conversion: the user decides each (`s` to hold it
   for a hand booking, or `a` if it is unrelated). The FX proposal settles
-  both (§18.3).
+  both (§18.3). The bank's pair marker is parsed and staged with each leg,
+  and the screen runs again whenever a statement is admitted: a change in
+  its result for a line — a pair marker that appears, or a newly staged
+  opposite leg that makes an approved line a possible conversion —
+  re-proposes both legs with a new revision, so an earlier review cannot
+  book them.
   The create checks of §10.3 step 3
   (the other account's currency, the raw sum) do not apply to a matched row,
   which writes nothing; it is validated, like every matched row, by running
