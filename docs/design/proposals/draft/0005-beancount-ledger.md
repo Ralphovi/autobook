@@ -1629,7 +1629,9 @@ claim and is a hard hold (§8.2) until a later `resolve` validates it, or
 `--reject ID` records it `rejected` (a new revision; the entry is left as
 the user's and never removed by a later undo), never creating a second
 entry. Rows that hold each other, and a trade with its settlement rows, are
-resolved together, never one alone. **For an undo**, only **created** rows
+resolved together, never one alone: the holds between them are lifted for
+that check (their position assertions run on the proposed result), and none
+is committed unless all pass. **For an undo**, only **created** rows
 are checked: one whose removal is verified (its ID and its rendered
 fingerprint both absent; where an edited copy cannot be ruled out, the user
 confirms) returns to `pending` as a successful undo would, one still present
