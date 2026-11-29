@@ -510,9 +510,10 @@ accounts appears in two statements. Booking both sides double-books.
     including the line's, and the row is queued and never pre-marked
     ("destination currency unknown"). The review shows the account and the
     currency; the user's `a` on it, account unchanged, books it (the account
-    allows the currency, so §12 and apply step 3 accept it), and from
-    then on the row is eligible like any other (it may be the canonical
-    side).
+    allows the currency, so §12 and apply step 3 accept it), and from then on
+    the row is eligible like any other (it may be the canonical side). A
+    change in the gate's result for a row re-proposes it with a new revision,
+    so only a review that showed this reason can approve it.
   These checks decide **eligibility**: a row they put out of scope or queue is
   never chosen as the canonical side and holds no reservation, at proposal or
   at apply. It still counts as a possible counterpart for a **same-currency**
@@ -885,8 +886,10 @@ check, changes nothing, staging included.
    to zero and hide the bank movement. For a matched row, the **search is run again**
    against the ledger as loaded in step 1: exactly one candidate must remain,
    and it must be the row's `matched_entry`; the account must have no orphaned
-   claim. For a row rebound by the user (§8.2), the recorded entry must pass
-   the match predicate and be unclaimed by another row. **Every created row**
+   claim. For a row rebound by the user (§8.2), or a match the user chose
+   under a row the trade screens queued (§18.1), the recorded entry must
+   pass the match predicate and be unclaimed by another row; it need not be
+   the only candidate. **Every created row**
    is searched again in its source account, against the ledger as loaded in
    step 1, with the full match predicate: an entry the user booked by hand
    after the proposal is a candidate, and the row is queued ("needs a match
@@ -1985,10 +1988,15 @@ to the review-file specification (below).
   shows the row's candidates. The user can match the row to one candidate
   (also a trade written without a clearing posting), create it over the
   candidates shown (to the clearing account for a trade line, to its own
-  destination otherwise), skip or reject it.
+  destination otherwise), skip or reject it. A match the user **chose** is
+  validated like a rebind (§8.2) at apply, in the read-back and in
+  recovery: the chosen entry must pass the ordinary predicate and be
+  unclaimed by another row. Uniqueness and the trade predicate apply only
+  to automatic matches.
 - **Every trade-screen create is bound to what the review showed.** The
   create of a trade line, and a create the user approved over shown
-  candidates, is bound to the claim-blind candidate set its review showed —
+  candidates, is bound to the claim-blind candidates its review showed, with
+  how many entries share each content hash —
   an empty set included, for a trade line proposed with no candidate. If the
   set is not exactly the same at apply, in the read-back or in recovery, the
   row is queued again, never booked. Every count of this section in the

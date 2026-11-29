@@ -202,8 +202,9 @@ one does not produce an error — it produces a wrong ledger.
   read-back finds its proposal ID exactly once with the approved date, accounts,
   and each posting's amount and currency. A matched row wrote nothing, so its ID is not looked for: its
   search, run again, must find exactly one candidate and it must be the recorded
-  entry — except for a row the user rebound, whose recorded entry must pass the
-  full predicate, unclaimed, but need not be the only candidate. The search runs at proposal, again at apply, and again in the
+  entry — except for a row the user rebound, or a match the user chose under
+  a row proposal 0005 §18.1's trade screens queued, whose recorded entry must
+  pass the full predicate, unclaimed, but need not be the only candidate. The search runs at proposal, again at apply, and again in the
   read-back.
 - **The assertions.** The load reports no error it did not report before the
   write. No other file changed, and the owned file's hash is exactly the

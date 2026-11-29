@@ -236,8 +236,9 @@ whole or not at all.
    is not held to these (a hand-written priced transfer would fail them,
    proposal 0005 §7). For a matched row, the search is run
    again: exactly one candidate must remain, the row's `matched_entry`, in an account
-   with no orphaned claim; for a trade line, its candidates are counted again
-   ignoring claims and must still be that one entry, at apply, in the
+   with no orphaned claim; for an automatic trade match, its candidates are
+   counted again ignoring claims and must still be that one entry (a match
+   the user chose is checked like a rebind instead), at apply, in the
    read-back and in recovery (proposal 0005 §18.1). A row the user rebound (proposal 0005 §8.2) must
    instead have its recorded entry pass the predicate, unclaimed by another row. A row that fails is queued, and the batch goes on without it.
    **A batch with no created rows** (only matched rows) writes nothing: steps
