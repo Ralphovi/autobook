@@ -560,7 +560,9 @@ Assigns each row exactly one of `create | create_split | match_existing |
 out_of_scope | queue`. Out-of-scope rows (lines a phase of proposal 0005 §18
 would book before its build step lands, and investment-statement events that S2
 leaves to an applied cash line; S1 settlement lines are ordinary lines) are recorded and visible but excluded from the queue and
-from coverage and drift metrics.
+from coverage and drift metrics — except a row on a multi-currency source
+account, which stays in the review (`m`, `s`, `x`; no create) while still
+excluded from the metrics (proposal 0005 §7).
 
 **`queue`** means the row is shown for review as `?`, neither booked nor lost,
 and counted as outstanding in the balance check. A queued row carries its

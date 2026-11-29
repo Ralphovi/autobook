@@ -1184,8 +1184,9 @@ check, changes nothing, staging included.
      evidence in `balance_currency` dated on or before the closing date
      (§18.1: a combined trade-and-fee entry no exact candidate represents),
      which defers the assertion like a candidate — an S1 trade entry
-     Autobook created and that is still exactly as written does not count
-     here, since its cash movement is its own line's, and neither does
+     Autobook created and that is still exactly as written, and whose
+     `autobook-id` resolves to exactly one ledger entry (a verbatim copy
+     counts), does not count here, since its cash movement is its own line's, and neither does
      evidence a recorded "unrelated" judgement for this line covers (§18.1,
      exactly the review fingerprints the user saw, with their counts — an
      identical copy added later is new evidence; in this candidate check
@@ -2224,7 +2225,12 @@ to the review-file specification (below).
   without a clearing movement, a second candidate (claimed or not); and a
   conflict (above), with or without candidates. Such a row is never pre-marked and never booked automatically.
 - **What other lines may not take.** An entry is **trade evidence** if any
-  of these holds: it moves a clearing account (§7, active or retired); it
+  of these holds: it moves a clearing account (§7, active or retired, a
+  suspense account the user booked trades through by hand before S1
+  included: the configuration lists it as retired); on a settlement
+  account, it has three or more postings (a combined trade-and-fee entry,
+  whatever its other accounts; a regression case covers a €105 debit split
+  €100 to a legacy suspense account and €5 to fees); it
   has a posting held at cost (`{…}`); it has a posting, of any kind and with
   or without cost or price, in a commodity the ledger declares as a security
   (`isin:`, `ofx-secid:` or `security: TRUE` metadata, §14) — so a trade
@@ -2445,6 +2451,9 @@ the units the broker states as positions.
   booking and queued with the transaction it reverses shown, never booked as
   a fresh purchase or sale; the original it reverses, if not yet applied, is
   held out of ordinary booking with it until the user decides both.
+  Admitting a reversal gives the original's row a new revision, so a saved
+  approval of it fails at apply; apply rechecks the reversal link, and the
+  two rows are reviewed together.
 - **A correction is never dropped.** Dedup and the overlap rule compare
   every fact that affects booking (type, security, units, price, each
   charge), not only date, amount and currency.
