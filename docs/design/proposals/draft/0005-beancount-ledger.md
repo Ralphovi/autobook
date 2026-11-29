@@ -951,7 +951,9 @@ check, changes nothing, staging included.
    decision") rather than duplicating it. The create of a trade line, and a
    create the user approved over the candidates its review showed (§18.1),
    is checked against exactly the claim-blind set its review showed (an
-   empty set included) instead, and any difference queues it. **A created row
+   empty set included) instead, and any difference queues it. Every other
+   create is also screened **claim-blind** for candidates that are trade
+   evidence (§18.1): one its review did not show queues the row. **A created row
    whose destination is another of the user's own accounts** (a transfer,
    also one the user made so by editing the account) is searched again too,
    in its source account and in its destination account, against the ledger
@@ -2004,7 +2006,12 @@ settlement statement:
 
 A purchase or sale is recognised by a **trade rule**: a memo-pattern rule in
 the rules file (§6.1), scoped to one settlement account, whose destination is
-that account's clearing account and nothing else. Recognition is decided before
+that account's clearing account and nothing else. A trade rule belongs to its
+settlement source, not to the clearing account: when the source has no
+active clearing account (its clearing account was retired without a
+replacement), a line its trade rules match is still a trade line, queued for
+the user to match or reject, never created and never classified as an
+ordinary line. Recognition is decided before
 correlation, together with conflict detection over the rule tiers known from
 the line (creditor-ID, memo patterns, ambiguity flags). Document-keyed rules
 (proposal 0002) do not apply to trade lines, and a trade line takes no part
@@ -2065,9 +2072,10 @@ to the review-file specification (below).
 - **What resolves it automatically.** Its ordinary candidates (§8.2),
   counted **ignoring claims**, are exactly one; that entry is not claimed by
   another row; and besides the net movement in the settlement account it has
-  an equal and opposite net movement in the same currency in that settlement
-  account's clearing account (the **trade predicate**), and that clearing
-  account is open on the line's date — all rechecked at apply, in the
+  an equal and opposite net movement in the same currency in one of the
+  clearing accounts recorded for that settlement source, active or retired
+  (§7) (the **trade predicate**), and that clearing account is open on the
+  line's date — all rechecked at apply, in the
   read-back and in recovery. Such a match is proposed but **never
   pre-marked**: the cash amount does not say which trade it is (a BUY of one
   security can match a hand-written BUY of another for the same amount), so
@@ -2212,8 +2220,10 @@ the units the broker states as positions.
   that trade is undone (a trade and its cash entry in the same batch are
   undone together),
   and recovery treats the pair the same way, like a transfer another batch
-  matched (§10.5). Undoing the settlement row of a cash-only event left to the
-  cash statement returns that event to the queue. An undo that would
+  matched (§10.5). A cash-only event is left to the cash statement only
+  while its settlement row is validated `applied`; whenever it stops being
+  so (an undo, a rebind that clears `applied_entry`, a rejection), the event
+  returns to the queue. An undo that would
   change the lots any surviving reduction selects (a purchase whose lot a
   later sale took, or a sale whose removal frees a lot a later sale would
   then take) is refused, and recovery and `autobook resolve` check the same. Likewise, repairing a
