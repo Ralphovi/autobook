@@ -98,8 +98,9 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    that source's statement currencies (proposal 0005 §5, which the FX-leg gate
    of §7 relies on). An investment statement is rejected until S2 lands
    (§18).
-4. Balance check where the statement states balances: lines sum exactly to
-   closing minus opening, in cents.
+4. Balance check where the statement states balances: the lines **in the
+   balance currency** and within the balance interval sum exactly to
+   closing minus opening, in cents (proposal 0005 §5).
 5. Assign row keys, each including `source_account`. Where the configuration
    says the line IDs are bank-supplied, the key is the bank's ID. Otherwise the
    ID was synthesised by the converter and is not trusted as an identity: the
