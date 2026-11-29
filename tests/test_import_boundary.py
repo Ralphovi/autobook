@@ -87,6 +87,9 @@ def test_gnucash_and_ofxstatement_are_caught_everywhere(name: str) -> None:
 
 def test_non_literal_dynamic_import_is_caught() -> None:
     assert violations(PIPELINE, "import importlib\nimportlib.import_module(name)")
+    assert violations(
+        PIPELINE, "from importlib import import_module\nload = import_module\nload('beancount')"
+    )
 
 
 def test_relative_and_unrelated_imports_pass() -> None:

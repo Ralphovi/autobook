@@ -76,7 +76,8 @@ An exception also covers metadata that the checker cannot read but a human has v
 from the licence file, as for scipy.
 
 The check fails when an exception's declaration changes, when the distribution it covers
-passes on its own, when that distribution is no longer installed, or when Autobook lists
+passes on its own, when that distribution is no longer installed, when the dependency
+the exception names as requiring it no longer does, or when Autobook lists
 it in `[project].dependencies` or imports it from `src/`: ADR-0005's rule then applies
 with no exception. An exception is
 therefore always one that someone reviewed against what is installed. `regex` and
@@ -101,7 +102,9 @@ still be accepted for an indirect dependency by an exception.
 - The check reads metadata only. A wheel that bundles binaries under licences its
   metadata does not name is caught only where a human reads the licence file, as for
   scipy.
-- It runs on the gate's platform and interpreter. A dependency required only on another
+- It runs on Linux, the one platform Autobook supports (its writer needs `renameat2`);
+  wheels for other platforms can state other licence text and are not pinned.
+- It runs on the gate's interpreter. A dependency required only on another
   platform, by an environment marker, is not seen. Where a supported interpreter resolves
   a different release (scipy 1.17.1 on Python 3.11), each declaration is reviewed and
   pinned; an exception may list several.

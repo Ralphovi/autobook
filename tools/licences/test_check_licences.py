@@ -37,11 +37,21 @@ def dist(
     return cl.Distribution(name, "1.0", cl.declaration(meta(expression, licence, classifiers)))
 
 
+PARENT = "parent"
+
+
+def requiring(*names: str) -> cl.Distribution:
+    """The distribution every test exception names as `required-by`."""
+    return cl.Distribution(
+        PARENT, "1.0", cl.declaration(meta(expression="MIT")), frozenset(names)
+    )
+
+
 def exception(name: str, **declared: str) -> cl.LicenceException:
     return cl.LicenceException(
         name=name,
         licence="BSD-3-Clause",
-        required_by="x",
+        required_by=PARENT,
         reason="reviewed",
         declared=declared.get("declared"),
         declared_sha256=frozenset([declared["sha"]]) if "sha" in declared else frozenset(),
@@ -210,25 +220,34 @@ class Check(unittest.TestCase):
     def test_exception_with_matching_declaration_passes(self) -> None:
         d = dist("regex", expression="Apache-2.0 AND CNRI-Python")
         ex = exception("regex", declared="Apache-2.0 AND CNRI-Python")
-        self.assertEqual(cl.check([d], {"regex": ex}), [])
+        self.assertEqual(cl.check([d, requiring("regex")], {"regex": ex}), [])
 
     def test_exception_by_sha256_passes(self) -> None:
         text = "Copyright (c) 2001 X\n" + "long licence text " * 20
         d = dist("scipy", licence=text)
         sha = hashlib.sha256(text.strip().encode()).hexdigest()
-        self.assertEqual(cl.check([d], {"scipy": exception("scipy", sha=sha)}), [])
+        self.assertEqual(
+            cl.check([d, requiring("scipy")], {"scipy": exception("scipy", sha=sha)}), []
+        )
 
     def test_exception_whose_declaration_drifted_fails(self) -> None:
         d = dist("regex", expression="Apache-2.0")
         ex = exception("regex", declared="Apache-2.0 AND CNRI-Python")
-        (problem,) = cl.check([d], {"regex": ex})
+        (problem,) = cl.check([d, requiring("regex")], {"regex": ex})
         self.assertIn("declaration changed", problem)
 
     def test_exception_for_a_passing_distribution_fails(self) -> None:
         (problem,) = cl.check(
-            [dist("a", expression="MIT")], {"a": exception("a", declared="MIT")}
+            [dist("a", expression="MIT"), requiring("a")], {"a": exception("a", declared="MIT")}
         )
         self.assertIn("remove its licence exception", problem)
+
+    def test_exception_whose_parent_no_longer_requires_it_fails(self) -> None:
+        d = dist("regex", expression="Apache-2.0 AND CNRI-Python")
+        ex = exception("regex", declared="Apache-2.0 AND CNRI-Python")
+        for parents in ([], [requiring("other")]):
+            (problem,) = cl.check([d, *parents], {"regex": ex})
+            self.assertIn("no longer so", problem)
 
     def test_exception_for_a_missing_distribution_fails(self) -> None:
         (problem,) = cl.check([], {"gone": exception("gone", declared="X")})
@@ -306,6 +325,15 @@ class DynamicImports(unittest.TestCase):
             "__import__('x', level=n)",
         ):
             self.assertEqual(self.targets(source), [None], source)
+
+    def test_import_function_used_other_than_as_a_call_gives_none(self) -> None:
+        for source in (
+            "from importlib import import_module\nload = import_module\nload('beancount')",
+            "import importlib\nload = importlib.import_module",
+            "load = __import__",
+            "f(importlib.import_module)",
+        ):
+            self.assertIn(None, self.targets("import importlib\n" + source), source)
 
     def test_absolute_dunder_import_is_read(self) -> None:
         self.assertEqual(self.targets("__import__('regex', level=0)"), ["regex"])

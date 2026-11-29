@@ -417,6 +417,7 @@ class Distribution:
     name: str
     version: str
     declaration: Declaration
+    requires: frozenset[str] = frozenset()  # normalised names of its runtime requirements
 
 
 def installed() -> list[Distribution]:
@@ -425,7 +426,12 @@ def installed() -> list[Distribution]:
         name = normalise(dist.metadata["Name"] or "")
         if name and name not in found:
             metadata = cast("Metadata", dist.metadata)
-            found[name] = Distribution(name, dist.version, declaration(metadata))
+            requires = frozenset(
+                normalise(m.group(1))
+                for r in dist.requires or []
+                if "extra" not in r and (m := re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", r))
+            )
+            found[name] = Distribution(name, dist.version, declaration(metadata), requires)
     return sorted(found.values(), key=lambda d: d.name)
 
 
@@ -529,6 +535,7 @@ def imported_modules(tree: ast.AST) -> list[tuple[int, str | None]]:
     """
     modules, functions = _dynamic_importers(tree)
     found: list[tuple[int, str | None]] = []
+    called: set[int] = set()  # the func nodes of the dynamic-import calls read below
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             found.extend((node.lineno, a.name.split(".")[0]) for a in node.names)
@@ -548,7 +555,19 @@ def imported_modules(tree: ast.AST) -> list[tuple[int, str | None]]:
                 function = functions[func.id]
             else:
                 continue
+            called.add(id(func))
             found.append((node.lineno, _dynamic_target(node, function)))
+    # An import function used any other way (`load = import_module`, passed as an
+    # argument) cannot be followed: it counts as a dynamic import of unknown target.
+    for node in ast.walk(tree):
+        escaped = (isinstance(node, ast.Name) and node.id in functions) or (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id in modules
+            and node.attr in ("import_module", "__import__")
+        )
+        if escaped and id(node) not in called and isinstance(node, ast.expr):
+            found.append((node.lineno, None))
     return found
 
 
@@ -578,6 +597,8 @@ def check(
     `direct` holds the distributions Autobook depends on or imports itself: ADR-0005's
     rule holds for them with no exception.
     """
+    dists = list(dists)
+    by_name = {d.name: d for d in dists}
     problems: list[str] = []
     seen: set[str] = set()
     for dist in dists:
@@ -597,6 +618,14 @@ def check(
             )
             continue
         if exception is not None:
+            parent = by_name.get(normalise(exception.required_by))
+            if parent is None or dist.name not in parent.requires:
+                problems.append(
+                    f"{dist.name} {dist.version}: its licence exception says "
+                    f"{exception.required_by} requires it, which is no longer so; "
+                    "re-review the exception"
+                )
+                continue
             if verdict is True:
                 problems.append(
                     f"{dist.name} {dist.version}: passes on its own ({shown}); "
