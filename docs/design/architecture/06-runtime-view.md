@@ -124,7 +124,8 @@ The cascade for one row — rules, then k-nearest-neighbour (kNN) search, then t
 large language model (LLM) tail — after the structural checks:
 
 ```
-out_of_scope?             → disposition out_of_scope, stop
+out_of_scope?             → disposition out_of_scope, stop (a staged FX leg is
+                            searched and gated again on every run, §7)
 trade rule matches?       → trade line: decided by the trade screens of
                             proposal 0005 §18.1, not by this cascade; stop
 transfer?                 → match_existing in the source account (side booked

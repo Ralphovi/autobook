@@ -493,7 +493,8 @@ accounts appears in two statements. Booking both sides double-books.
   qualified OFX identity is never remapped to another, nor that identity
   to another ledger account (exit 2), so an account's currency history
   stays with it. A clearing
-  account is never also a source (exit 2). A clearing account that is
+  account is never also a source, nor the clearing account of two sources
+  (exit 2). A clearing account that is
   replaced is kept in the configuration as **retired**: never the
   destination of a new cash-side trade line again, but still trade evidence
   (§18.1), and still the account the units side of its own trades is booked
@@ -548,7 +549,9 @@ accounts appears in two statements. Booking both sides double-books.
     user's edits) are checked for eligibility as above, and a result the
     review did not show that only the saved postings produce ("destination
     currency unknown" from an edit) queues the row with the edit preserved,
-    so only a new review that shows it can approve it.
+    so only a new review that shows it can approve it. The comparison is per
+    leg and names the account and currency, not only the reason: a warning
+    the review showed for one account does not cover an edit to another.
   **A user's edit survives.** A row left out or queued, in a file that
   parsed, because of a destination the user typed over keeps that edit (a
   parse that aborts records nothing, so the user corrects that file): the next review is
@@ -2064,7 +2067,9 @@ to the review-file specification (below).
 - **With no candidate**, claimed or not, an unconflicted trade line is the
   clearing-account create (pre-marked only when its trade rule has
   `auto: true`, and queued instead when the clearing account does not allow
-  the line's currency; a match the user chooses stays possible) — unless matching is paused in the settlement account for
+  the line's currency; a match the user chooses stays possible, and a row
+  reopened by an undo whose clearing account has been retired since is
+  queued for fresh approval, never pre-marked, §7) — unless matching is paused in the settlement account for
   an orphaned claim (§8.2), which takes precedence over both automatic
   branches: every trade line there is queued, and the orphaned row itself is
   only rebound or rejected.
@@ -2096,7 +2101,9 @@ to the review-file specification (below).
   destination otherwise), skip or reject it. A match the user **chose** is
   validated like a rebind (§8.2) at apply, in the read-back and in
   recovery: the chosen entry must pass the ordinary predicate, be unclaimed
-  by another row, and still have the content hash the review showed. `decide` runs the same check under the writer
+  by another row, still have the content hash the review showed, and be the
+  only entry with that identity (an identical second entry makes the choice
+  ambiguous and queues the row). `decide` runs the same check under the writer
   lock before it records the choice, so a candidate edited since the review
   aborts the parse instead of leaving an orphaned claim. Uniqueness and the
   trade predicate apply only to automatic matches.
