@@ -2047,8 +2047,8 @@ These rules bind every phase:
   carries as `isin:` metadata, or, where the input names it otherwise (a
   CUSIP or a ticker), by the identifier the user declares there as
   `ofx-secid:`; a security named by neither, or by an identifier that
-  resolves to more than one commodity (two instruments sharing a ticker),
-  rejects its statement whole.
+  resolves to no commodity or to more than one (two instruments sharing a
+  ticker), rejects its statement whole.
 - **Exact.** Cash amounts stated by the input (totals, balances, line
   amounts), and every amount of a v1 entry, are integer cents; a quoted unit
   price is kept as the exact `Decimal` the input states, never rounded, as everywhere (an amount derived from the
@@ -2400,9 +2400,14 @@ the units the broker states as positions.
   identifier **type and value together** (`CUSIP:037833100`, or a ticker
   qualified by its type and the issuer the OFX names), matched as a pair,
   never as a bare value from another namespace), resolving to exactly one commodity. A security the statement
-  names by neither, or by an identifier that resolves to several, is an
-  admission failure for the whole statement, re-checked when it is handed
+  names by neither, or by an identifier that resolves to no commodity or to
+  several, is an admission failure for the whole statement, re-checked when it is handed
   over again.
+- **Trades only from a producer that marks reversals.** A broker can reverse
+  a purchase with an ordinary sell that carries no marker, which would book
+  as a plausible sale with a wrong gain. S2 therefore books trades only from
+  an input whose producer the configuration declares to mark reversals
+  (`REVERSALFITID`); trades from any other producer are queued.
 - **An explicit reversal is a correction, not a trade.** A transaction the
   OFX marks as reversing another (`REVERSALFITID`) is held out of ordinary
   booking and queued with the transaction it reverses shown, never booked as
@@ -2446,7 +2451,8 @@ the units the broker states as positions.
   failure there leaves the resolved rows unverified). A later `resolve`
   retry, and `resolve --reject`, act on the group's unresolved rows
   together, never on one of them alone. Likewise, repairing a
-  settlement match an applied trade depends on (§8.2's `x` or rebind on an
+  settlement match an applied trade, or an `unverified` one whose entry is
+  still in the ledger, depends on (§8.2's `x` or rebind on an
   orphaned row) is refused until that trade is undone.
 - **Positions are asserted** after the read-back, like the closing balance
   (§10.3 step 7) with units in place of cents.

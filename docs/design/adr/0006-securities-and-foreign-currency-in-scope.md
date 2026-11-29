@@ -77,8 +77,8 @@ The constraints that keep "the books must be correct at the end" true:
 - Autobook MUST NOT write `price` or `commodity` directives, and MUST NOT choose a booking
   method. Commodities, their ISINs and the booking method are the user's, declared in the
   ledger. A security the statement names neither by an ISIN nor by an identifier the user
-  declares on a commodity (proposal 0005 §18.2), or by one that resolves to more than one
-  commodity, is an admission failure for the investment statement, re-checked when the statement is handed over again.
+  declares on a commodity (proposal 0005 §18.2), or by one that resolves to no commodity or
+  to more than one, is an admission failure for the investment statement, re-checked when the statement is handed over again.
   Cash statements are admitted as proposal 0005 §5 says; their currencies need no
   `commodity` directive.
 - A sale MUST name the lots it reduces explicitly, as the ledger's own booking method would
