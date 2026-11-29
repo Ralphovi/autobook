@@ -125,7 +125,10 @@ large language model (LLM) tail — after the structural checks:
 ```
 out_of_scope?             → disposition out_of_scope, stop (kinds known from the
                             line alone)
-trade rule matches?       → trade line (proposal 0005 §18.1): count the
+trade rule matches?       → trade line (proposal 0005 §18.1): matching
+                            paused in the account for an orphaned claim →
+                            queue, stop (the orphaned row itself is only
+                            rebound or rejected); otherwise count the
                             ordinary candidates ignoring claims; exactly one,
                             unclaimed, with an equal and opposite clearing
                             movement → match; none → create to the clearing
@@ -240,7 +243,9 @@ whole or not at all.
    proposal 0005 §7). For a matched row, the search is run
    again: exactly one candidate must remain, the row's `matched_entry`, in an account
    with no orphaned claim; for an automatic trade match, its candidates are
-   counted again ignoring claims and must still be that one entry (a match
+   counted again ignoring claims and must still be that one entry, and that
+   entry must still have the equal and opposite movement in the configured
+   clearing account (a match
    the user chose is checked like a rebind instead), at apply, in the
    read-back and in recovery (proposal 0005 §18.1). A row the user rebound (proposal 0005 §8.2) must
    instead have its recorded entry pass the predicate, unclaimed by another row. A row that fails is queued, and the batch goes on without it.

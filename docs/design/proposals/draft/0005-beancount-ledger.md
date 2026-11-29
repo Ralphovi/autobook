@@ -2291,7 +2291,8 @@ like any other group and mostly become creditor-ID rules.
    account aborts the parse; the clearing account saved on a line no trade
    rule matches is refused, also as one posting of a split; a trade line that
    an ambiguity flag also matches is queued; a hand-written entry with the right cash amount
-   but no clearing or cost posting does not match a trade line; a transfer leg
+   but no clearing movement (with or without a cost posting) does not match a
+   trade line automatically and queues it; a transfer leg
    in a currency its destination's statements do not carry is `out_of_scope`
    with or without its counterpart, also as one posting of a split; a
    transfer touching a multi-currency account is `out_of_scope` even with a
