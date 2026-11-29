@@ -303,7 +303,8 @@ reason recorded and no line staged, if:
   account's `open` directive declares (for an investment statement, from S2,
   §18.2's check against the source's clearing accounts replaces this
   `open`-directive check and the configured-currency check; the balance
-  reconciliation below still applies wherever cash balances are stated),
+  reconciliation below still applies to an investment statement as §18.2
+  scopes it — one stated cash balance per currency),
   or not one the configuration lists as that source's statement currencies
   (§4.5), so an admitted statement never contradicts the list the FX-leg gate
   relies on (§7);
@@ -2433,8 +2434,11 @@ an explicit judgement that the shown evidence is **unrelated** ends that
 deferral for a line — a create over it, or an "unrelated" decision the
 review-file specification defines — bound to the evidence the user saw, so
 evidence that appears later defers again; `s` and `x` keep their meanings
-(skip, reject) and do not end it. The entry stays evidence for duplicate
-screening either way.
+(skip, reject) and do not end it. A row already rejected (`x`) is offered
+again in review for this evidence alone — an evidence-only decision that
+records the entries judged unrelated and leaves the rejection as it is —
+so one rejected row cannot defer later assertions for good. The entry stays
+evidence for duplicate screening either way.
 
 **What the review-file specification must settle** for these rows. Its
 review-file part — the syntax and the decision semantics below — is written
@@ -2499,7 +2503,11 @@ user clears it.
   offsets (a separately booked fee validated to its expense account
   contributes none and is not required to) (a cash side matched to a trade booked directly from
   the settlement account has none: the trade is then resolved by a
-  whole-trade match, or queued). A cash row that is pending, skipped or fails validation queues the
+  whole-trade match, or queued). A **whole-trade match** is likewise tied
+  to that cash side: if the cash rows were booked through clearing, the
+  matched entry must offset exactly their clearing movements; if they were
+  matched to an entry booked directly from the settlement account, it must
+  be that same entry. A cash row that is pending, skipped or fails validation queues the
   trade.
 - **Each trade is reconciled one to one** with its cash side: the S1 line or
   lines it settles, and every fee, tax and charge in it is booked exactly
