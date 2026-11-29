@@ -609,6 +609,10 @@ accounts appears in two statements. Booking both sides double-books.
   confirms it with `m` (a chosen match, held to §18.1's chosen-match rules:
   bound to the review fingerprint of the entry, whose two movements the
   review shows, and rechecked at apply, in the read-back and in recovery).
+  An early `match_existing` result is **provisional** until this gate has
+  run: the gate is applied to the matched entry's postings as if they were
+  the row's own, and if it would hold the row back, the match becomes a
+  chosen match that needs `m`.
   The same holds for **any row the FX-leg gate holds back** that resolves
   against an existing entry, also one that moves a single currency (a EUR
   transfer into a multi-currency account the user booked by hand): it is
@@ -912,8 +916,9 @@ that review at all** (a line pasted from a newer review has no saved
 revision to check). Rows may be deleted or reordered; none may be added. An older review of a
 re-proposed row can therefore never pass as an account edit.
 **The batch is exactly the rows marked `a` in this file**, plus orphaned rows
-rebound in it with `m` (§8.2) and rows the trade screens queued, or §7 offered
-a multi-currency candidate, that are matched in it with `m` (§7, §18.1): an `m` on a candidate is that row's approval
+rebound in it with `m` and every other **chosen match** (§8.2) marked `m` in
+it — a trade-screen choice (§18.1) or a §7 FX confirmation, whatever the
+candidate's currencies: an `m` on a candidate is that row's approval
 of the match, so `apply --from FILE` validates a rebind from the same file. A row that an
 earlier `decide` left `approved` but that this file omits or no longer marks
 `a` is not booked, and returns to `pending` — the same for a match an
