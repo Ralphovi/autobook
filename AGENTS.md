@@ -153,7 +153,8 @@ one does not produce an error — it produces a wrong ledger.
   checked again when handed over again.
 - **A statement is admitted whole or not at all.** A statement that fails any
   admission check (parse, a line without date, amount or currency — from S2,
-  a cash record; a valid unit-only investment record is admitted and
+  amount and currency are required of a cash record only; a valid
+  unit-only investment record still needs its date, and is admitted and
   queued, proposal 0005 §18.2 — an unknown
   account ID, a currency the ledger account does not declare — from S2, for
   an investment statement, a cash currency none of the source's clearing

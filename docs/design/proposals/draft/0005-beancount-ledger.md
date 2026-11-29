@@ -351,7 +351,10 @@ the line takes the key `(statement checksum, ordinal)` and the overlap rule
 decides whether a later statement repeats it. The overlap rule compares lines
 count-aware on `(post_date, amount, currency, raw_memo)`: proposal 0002 §3.4's
 tuple plus the **currency**, since an account may hold several and the same
-number in another currency is a different line.
+number in another currency is a different line. Overlap is likewise
+judged **per currency**: two statements overlap only in a currency both
+cover (a statement covers the currencies its lines and balances carry), so
+separate EUR and GBP statements for one month are both admitted.
 
 **Membership.** A line repeated by a later statement keeps its one proposal,
 but belongs to both statements. `statement_lines` records every admitted
@@ -1001,9 +1004,10 @@ that review at all** (a line pasted from a newer review has no saved
 revision to check). Rows may be deleted or reordered; none may be added. An older review of a
 re-proposed row can therefore never pass as an account edit.
 **The batch is exactly the rows marked `a` in this file** — except an `a`
-on an `unverified` row, which is a staging-only reapproval (§18.1),
-recorded before batch selection and never part of the write batch (the
-row stays `unverified` until `resolve` passes) — plus orphaned rows
+— or any decision (`a`, `m`, `x`) — on an `unverified` row, which is
+staging-only (an `a` is a reapproval, §18.1), recorded before batch
+selection and never part of the write batch (the row stays `unverified`
+until `resolve` passes) — plus orphaned rows
 rebound in it with `m` and every other **chosen match** (§8.2) marked `m` in
 it — a trade-screen choice (§18.1) or a §7 FX confirmation, whatever the
 candidate's currencies: an `m` on a candidate is that row's approval
