@@ -60,7 +60,7 @@ jobs:
       - name: Run the gate
         run: nox -s gate
 
-  # Full interpreter matrix for the test suite. The `gate` job above runs tests on
+  # Full interpreter matrix for the test suite and the licence check. The `gate` job above runs tests on
   # one interpreter so that the local command stays fast; this is where the rest
   # of the supported range is proven. Required alongside `gate`. Keep this list in
   # step with PYTHONS in noxfile.py and requires-python in pyproject.toml.
@@ -82,7 +82,10 @@ jobs:
       - name: Install nox
         run: python -m pip install --upgrade nox
 
-      - name: Run the test suite
+      - name: Run the test suite and the licence check
         # --error-on-missing-interpreters so a missing interpreter fails loudly
-        # instead of skipping to a green run that checked nothing.
-        run: nox --error-on-missing-interpreters -s "test-${{ matrix.python-version }}"
+        # instead of skipping to a green run that checked nothing. The licence check
+        # runs per interpreter because each can resolve different releases (ADR-0007).
+        run: >-
+          nox --error-on-missing-interpreters
+          -s "test-${{ matrix.python-version }}" "licences-${{ matrix.python-version }}"

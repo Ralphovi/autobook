@@ -4,17 +4,21 @@
 harness (Ralphovi/autobook-pdca) delegates to it through `engine/nox.sh` rather
 than re-declaring any of it. If a check is not here, it is not a gate.
 
-Two properties are deliberate:
+Three properties are deliberate:
 
 1. **The default sessions never see GnuCash.** Every session below runs in a
-   clean virtualenv. Only `applier` is created with `venv_params` granting access
-   to system site-packages, because `python3-gnucash` lives in `dist-packages`
-   and cannot be pip-installed. That split is what keeps "the pipeline does not
-   depend on libgnucash" true rather than aspirational — see AGENTS.md. The
-   session keeps the name `applier`, but it runs every book-process test: the
-   read-only exporter's (from build step 2) and the applier's (from step 5).
+   clean virtualenv; GnuCash appears only in the test environment's `book`
+   image, for the GnuCash-era tests that remain until the one-off conversion of
+   a GnuCash book (proposal 0005 §14, build order B1) is done. The `applier`
+   session runs them; it keeps its name because the PDCA harness and the
+   `testenv` workflow use it. See AGENTS.md.
 
-2. **Missing external tools warn and skip; they never silently pass.** A skipped
+2. **Every runtime dependency's licence is checked** (`licences`): in a fresh
+   virtualenv holding Autobook and its runtime dependencies only, every
+   distribution must declare a licence compatible with GPLv2, or be a reviewed
+   exception in `pyproject.toml` (ADR-0005, ADR-0007).
+
+3. **Missing external tools warn and skip; they never silently pass.** A skipped
    step prints why. Never report a skipped step as having run.
 """
 
@@ -46,7 +50,7 @@ LINT_DEPS = ["ruff==0.14.2"]
 TYPE_DEPS = ["mypy==1.18.2", "pytest>=8"]
 TEST_DEPS = ["pytest>=8", "pytest-cov>=5"]
 
-SOURCES = ("src", "tests", "noxfile.py")
+SOURCES = ("src", "tests", "tools", "noxfile.py")
 
 
 @nox.session(python=None)
@@ -95,6 +99,23 @@ def typos(session: nox.Session) -> None:
         )
         return
     session.run("typos", external=True)
+
+
+@nox.session(python=PYTHONS, reuse_venv=False)
+def licences(session: nox.Session) -> None:
+    """Check the licence of every runtime dependency (ADR-0005, ADR-0007).
+
+    The venv is created afresh each run and gets `.` without extras, so it holds
+    exactly the runtime closure (plus pip): a reused venv could still hold a
+    dependency that has since been dropped, or miss one's new version. Parametrized
+    like `test`, because each interpreter can resolve different releases; the gate
+    runs the current one and CI's matrix runs each.
+    """
+    session.run("python", "-I", "-m", "unittest", "discover", "-s", "tools/licences", "-q")
+    session.install(".")
+    session.run(
+        "python", "-I", "tools/licences/check_licences.py", "--pyproject", "pyproject.toml"
+    )
 
 
 @nox.session(python=None, venv_backend="none")
@@ -170,5 +191,13 @@ def gate(session: nox.Session) -> None:
             f"interpreter, or add {CURRENT_PYTHON} to PYTHONS in noxfile.py and "
             "to requires-python in pyproject.toml once it is genuinely supported."
         )
-    for name in ("fmt", "lint", "types", f"test-{CURRENT_PYTHON}", "typos", "docs"):
+    for name in (
+        "fmt",
+        "lint",
+        "types",
+        f"test-{CURRENT_PYTHON}",
+        f"licences-{CURRENT_PYTHON}",
+        "typos",
+        "docs",
+    ):
         session.notify(name)

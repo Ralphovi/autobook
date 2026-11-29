@@ -5,13 +5,13 @@ build-backend = "hatchling.build"
 [project]
 name = "autobook"
 version = "0.0.0"
-description = "Automatic destination-account assignment for GnuCash bank imports"
+description = "Books OFX bank statements into a Beancount ledger, with destination accounts proposed for review"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "GPL-2.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Eduard Ralph", email = "eduard@ralphovi.net" }]
-keywords = ["gnucash", "accounting", "bookkeeping", "ofx", "classification"]
+keywords = ["beancount", "accounting", "bookkeeping", "ofx", "classification"]
 classifiers = [
     "Development Status :: 1 - Planning",
     "Intended Audience :: End Users/Desktop",
@@ -23,11 +23,12 @@ classifiers = [
     "Topic :: Office/Business :: Financial :: Accounting",
 ]
 # scikit-learn fits the kNN tier's character n-gram TF-IDF vectors (ch.5 section
-# 5.2); it is the first runtime dependency, with build order step 2. The other
-# pipeline dependencies (ofxstatement, …) land with the code that needs them rather
-# than being declared speculatively. The book process's dependency,
-# python3-gnucash, is a SYSTEM package in dist-packages and is never declared
-# here; see ADR-0002 and the pipeline/book-process boundary in AGENTS.md.
+# 5.2). Other dependencies land with the code that needs them rather than being
+# declared speculatively: `beancount` with the first ledger code (build order B0).
+# Every runtime dependency, direct or not, must pass `nox -s licences` (ADR-0005,
+# ADR-0007; exceptions in [tool.autobook] below). ofxstatement is never a
+# dependency, and python3-gnucash, which only the one-off conversion's export half
+# needs, is a system package and is never declared here.
 dependencies = ["scikit-learn>=1.5"]
 
 [project.urls]
@@ -68,18 +69,45 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # Tests assert, use fixtures with shadowing names, and may hardcode sample data.
 "tests/**" = ["S101", "PLR2004"]
+# Imports after the sys.path entry that reaches the shared import detection.
+"tests/test_import_boundary.py" = ["S101", "PLR2004", "E402"]
 # Book-process tests run in testenv/'s `book` container, the only place the bindings exist.
-"tests/book/**" = ["S101", "PLR2004", "TID251", "S603", "S607", "E402"]
+"tests/book/**" = ["S101", "PLR2004", "S603", "S607", "E402"]
 "tests/live/**" = ["S101", "PLR2004", "S310"]
 # noxfile drives subprocesses by design.
 "noxfile.py" = ["S603", "S607"]
+# The licence checker is a command-line tool: it prints its findings.
+"tools/licences/check_licences.py" = ["T201"]
+"tools/licences/test_check_licences.py" = ["S101", "PT", "PLR2004", "E402"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-# The pipeline/book-process boundary, enforced mechanically rather than by
-# review. Only the book process may import gnucash: its read-only exporter gets
-# a per-file ignore when it arrives (build order step 2), its applier when that
-# arrives (step 5). See AGENTS.md.
-"gnucash".msg = "Only the book process may import gnucash — the pipeline must run with no GnuCash installed. See AGENTS.md."
+# The import boundary, enforced mechanically rather than by review (AGENTS.md).
+# Nothing in src/ imports gnucash or ofxstatement; only the GnuCash-era tests under
+# tests/book/ carry an exception, until the conversion (B1) is done. That only the
+# ledger package imports beancount cannot be said per package here; the AST test
+# tests/test_import_boundary.py checks it.
+"gnucash".msg = "Nothing imports gnucash except the one-off conversion's export half. See AGENTS.md."
+"ofxstatement".msg = "Nothing imports ofxstatement: it is GPLv3, and Autobook is handed OFX files. See AGENTS.md and ADR-0005."
+
+# ---------------------------------------------------------------------------
+# Licence check (`nox -s licences`, ADR-0005 and ADR-0007). Every installed runtime
+# distribution must declare a licence compatible with GPLv2. An entry here is a
+# reviewed exception: who requires the distribution, the licence a human verified,
+# and why it is acceptable, pinned to the exact declaration the metadata states
+# (`declared`, or `declared-sha256` for a long one). The checker fails when that
+# declaration changes, when the distribution passes on its own, or when it is no
+# longer installed.
+[[tool.autobook.licence-exceptions]]
+name = "scipy"
+# The License field holds scipy's whole LICENSE.txt (bundled libraries included), so
+# the pin is its sha256 and changes with most scipy releases: re-read the file then.
+declared-sha256 = [
+    "544a935c1fdb8eafa4413e45cdb5441e387efee317cde0f7731555605868ed81",  # 1.18.1, Python 3.12-3.14
+    "0c1c627181ffeb64549c507cd56760d45ab900e7c39c75d73e17bdae0e2e4b2a",  # 1.17.1, Python 3.11
+]
+licence = "BSD-3-Clause for scipy's own code (LICENSE.txt). Its Linux wheels bundle runtime libraries under BSD-3-Clause, BSD-3-Clause-Open-MPI, LGPL-2.1-or-later (1.17.1) and GPL-3.0-or-later WITH GCC-exception-3.1."
+required-by = "scikit-learn"
+reason = "The metadata names only the generic BSD classifier, which the checker cannot read. The GCC runtime library exception lets the bundled libgfortran and libquadmath be combined with code under any licence."
 
 [tool.ruff.format]
 docstring-code-format = true
@@ -87,7 +115,7 @@ docstring-code-format = true
 # ---------------------------------------------------------------------------
 [tool.mypy]
 python_version = "3.11"
-files = ["src", "tests"]
+files = ["src", "tests", "tools"]
 strict = true
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
