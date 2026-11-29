@@ -1296,7 +1296,9 @@ account, and the owned file's mode, owner and group as last checked before
 the exchange, and the candidate baseline of every trade-screen create and
 of every create on a multi-currency source account (§7), and
 the settlement evidence of every settlement-account row, matched rows
-included (§18.1: the shown sets, an empty set distinct from none), the review fingerprint
+included (§18.1: the shown sets, an empty set distinct from none), with the
+claim key and `applied_hash` of every earlier S1 entry the screen exempted
+(also passed in `apply-in`), so an exempt entry edited since is told apart, the review fingerprint
 of every chosen match and confirmed trade match, the review fingerprint of
 every entry the batch creates as written (so recovery and `resolve` can
 tell which created entry an editor changed), and the trade-screen inputs
@@ -2326,8 +2328,11 @@ to the review-file specification (below).
   set is not exactly the same at apply, the row is queued again and the rest
   of the batch goes on; a mismatch in the read-back or in recovery, after the
   write, fails the batch, which is rolled back whole (exit 6, §10.3 step 8). Every count of this section in the
-  read-back and in recovery, for an automatic match too, leaves out the
-  entries this batch created that are still exactly as written: an entry
+  read-back and in recovery, for an automatic match too, leaves out of the
+  **exact-match candidate counts** the entries this batch created that are
+  still exactly as written (for the **settlement evidence**, only the
+  narrower S1 exemption above applies: a three-posting split the batch
+  created on a settlement account is evidence like any entry): an entry
   the batch created for another row never becomes a second candidate, but
   one edited since (same `autobook-id`, other postings) counts like any
   entry. Every other entry counts, also one the
