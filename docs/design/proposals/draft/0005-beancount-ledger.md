@@ -2161,7 +2161,10 @@ to the review-file specification (below).
   line of that account dated within this row's match window (one hop only:
   a neighbour's inherited entries are not passed on; a fee a day after the
   trade still sees the combined entry the trade sees) — at any
-  amount, **claim-blind**: a claim makes an entry exclusive for matching,
+  amount, leaving out only S1 trade entries Autobook created that still
+  have their `applied_hash` (two postings, the whole cash movement already
+  validated against their own line, so they cannot contain another one) —
+  **claim-blind**: a claim makes an entry exclusive for matching,
   but it stays evidence for every other line (a fee or rebate may be inside
   a trade entry another line matched), and no decision, in the same review,
   the same batch or a later one, removes it from a set. This set is part of what its review showed and what its
@@ -2340,7 +2343,10 @@ the units the broker states as positions.
 - **Positions are asserted** after the read-back, like the closing balance
   (§10.3 step 7) with units in place of cents.
 
-**What its proposal must settle:** when lot selections of applied sales are
+**What its proposal must settle:** how a verified hand booking of a queued
+event (a split the user books and then rejects in review) clears the
+"earlier trade pending" block for later sales, without a bare rejection
+bypassing the ledger-order check; when lot selections of applied sales are
 checked again after later ledger edits (an older purchase added after a FIFO
 sale changes what the booking method would select, while the sale's named
 lot still loads) and what a difference leads to; the signed equation for each supported
