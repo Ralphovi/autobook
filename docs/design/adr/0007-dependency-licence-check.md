@@ -53,8 +53,10 @@ This is the project's reading of the licences, not legal advice.
 virtual environment and judges every distribution in it. It reads the `License-Expression`
 field first, then a `License` field that is a well-formed SPDX expression, then the trove
 classifiers. It evaluates the expression over an allowlist of GPLv2-compatible
-identifiers. A distribution whose licence cannot be read fails, as does one that reads as
-incompatible.
+identifiers. An identifier it does not recognise, or an unknown licence exception after
+`WITH`, makes the expression unreadable rather than false, so a misspelt identifier
+cannot pass behind an OR. A distribution whose licence cannot be read fails, as does one
+that reads as incompatible.
 
 ### 2. ADR-0005's rule applies to what Autobook imports; a reviewed exception covers the rest
 
@@ -65,7 +67,8 @@ dependency's own combination. It MAY stand as an exception in the `[tool.autoboo
 `licence-exceptions` table in `pyproject.toml`, which records:
 
 - the distribution and the exact licence declaration its metadata states (or its sha256,
-  for a long one);
+  for a long one). Where the classifiers are judged, the `License` field is part of the
+  declaration, so licence text that changes behind an unchanged classifier is caught;
 - which dependency requires it;
 - the licence a human verified, and why the exception is acceptable.
 
@@ -73,7 +76,9 @@ An exception also covers metadata that the checker cannot read but a human has v
 from the licence file, as for scipy.
 
 The check fails when an exception's declaration changes, when the distribution it covers
-passes on its own, or when that distribution is no longer installed. An exception is
+passes on its own, when that distribution is no longer installed, or when Autobook lists
+it in `[project].dependencies` or imports it from `src/`: ADR-0005's rule then applies
+with no exception. An exception is
 therefore always one that someone reviewed against what is installed. `regex` and
 `tzdata` are added in the pull request that first declares `beancount` (build order B0).
 

@@ -22,11 +22,30 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 LEDGER_PACKAGE = SRC / "autobook" / "book"
 NOWHERE = ("gnucash", "ofxstatement")
 
-_DYNAMIC = {("importlib", "import_module"), (None, "import_module"), (None, "__import__")}
+
+def _dynamic_importers(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """Names bound to a module that offers an import function, and to such a function.
+
+    Follows `import importlib as il`, `from importlib import import_module as im` and the
+    `builtins` spellings, so an alias does not hide a dynamic import.
+    """
+    modules = {"importlib", "builtins"}
+    functions = {"__import__"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name in ("importlib", "builtins"):
+                    modules.add(a.asname or a.name)
+        elif isinstance(node, ast.ImportFrom) and node.module in ("importlib", "builtins"):
+            for a in node.names:
+                if a.name in ("import_module", "__import__"):
+                    functions.add(a.asname or a.name)
+    return modules, functions
 
 
 def imported(tree: ast.AST) -> list[tuple[int, str | None]]:
     """(line, top-level module name) for each import; None for a non-literal dynamic one."""
+    modules, functions = _dynamic_importers(tree)
     found: list[tuple[int, str | None]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -36,13 +55,13 @@ def imported(tree: ast.AST) -> list[tuple[int, str | None]]:
                 found.append((node.lineno, node.module.split(".")[0]))
         elif isinstance(node, ast.Call):
             func = node.func
-            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-                key: tuple[str | None, str] = (func.value.id, func.attr)
-            elif isinstance(func, ast.Name):
-                key = (None, func.id)
-            else:
-                continue
-            if key not in _DYNAMIC:
+            dynamic = (
+                isinstance(func, ast.Attribute)
+                and isinstance(func.value, ast.Name)
+                and func.value.id in modules
+                and func.attr in ("import_module", "__import__")
+            ) or (isinstance(func, ast.Name) and func.id in functions)
+            if not dynamic:
                 continue
             arg = node.args[0] if node.args else None
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
@@ -88,6 +107,10 @@ LEDGER = LEDGER_PACKAGE / "x.py"
         "import importlib\nimportlib.import_module('beancount.loader')",
         "from importlib import import_module\nimport_module('beancount')",
         "__import__('beancount')",
+        "import importlib as il\nil.import_module('beancount')",
+        "from importlib import import_module as im\nim('beancount')",
+        "import builtins\nbuiltins.__import__('beancount')",
+        "from builtins import __import__ as imp\nimp('beancount')",
     ],
 )
 def test_beancount_outside_the_ledger_package_is_caught(source: str) -> None:

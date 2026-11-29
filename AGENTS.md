@@ -52,8 +52,8 @@ not extend those. New ledger code follows the rules below.
 - **Issue linkage (`require-issue`)** — every non-Dependabot PR must reference a
   real issue, not only another PR.
 - **Gate (`ci` / required job: `gate`)** — run `nox -s gate` locally. This is the
-  single-sourced gate: formatting, lint, types, tests, spelling, and the docs
-  lint. It is the same command CI runs and the same command the PDCA (Plan-Do-Check-Act) harness
+  single-sourced gate: formatting, lint, types, tests, the runtime-dependency
+  licence check (`nox -s licences`), spelling, and the docs lint. It is the same command CI runs and the same command the PDCA (Plan-Do-Check-Act) harness
   delegates to; never re-declare gates elsewhere.
 - **Ledger tests are part of `gate`.** Reader and writer tests run against
   synthetic ledgers the tests build in temporary directories, on every
@@ -721,7 +721,8 @@ When a defect class recurs, it graduates to a gate and drops out of review scope
 - Beancount is **GPL-2.0-only**. Autobook is GPL-2.0-or-later (ADR-0005) so
   that it can import it.
 - **A library Autobook imports must be compatible with GPLv2**: MIT, BSD, ISC,
-  LGPL, GPL-2.0-or-later. **Apache-2.0 is not, and neither is GPLv3.** That
+  LGPL-2.x, GPL-2.0-or-later. **Apache-2.0 is not, and neither are GPLv3 and
+  LGPL-3.0** (ADR-0007). That
   rules out `requests`, vendor SDKs under Apache-2.0, and `ofxstatement`.
 - Tools that are run and not imported (nox, ruff, mypy, pytest) are unaffected.
 - Check the licence before proposing a dependency, and say what it is in the

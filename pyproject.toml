@@ -97,7 +97,9 @@ ignore = [
 # longer installed.
 [[tool.autobook.licence-exceptions]]
 name = "scipy"
-declared = "License :: OSI Approved :: BSD License"
+# The License field holds scipy's whole LICENSE.txt (bundled libraries included), so
+# the pin is its sha256 and changes with most scipy releases: re-read the file then.
+declared-sha256 = "544a935c1fdb8eafa4413e45cdb5441e387efee317cde0f7731555605868ed81"
 licence = "BSD-3-Clause for scipy's own code (LICENSE.txt). Its wheels bundle runtime libraries under BSD-3-Clause, BSD-3-Clause-Open-MPI and GPL-3.0-or-later WITH GCC-exception-3.1."
 required-by = "scikit-learn"
 reason = "The metadata names only the generic BSD classifier, which the checker cannot read. The GCC runtime library exception lets the bundled libgfortran and libquadmath be combined with code under any licence."

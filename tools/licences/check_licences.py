@@ -12,12 +12,15 @@ For each distribution the checker reads, in this order:
 
 An expression passes when it evaluates true over the allowlist below: OR takes any
 side, AND needs both, and `X WITH exception` is judged on `X`, since an exception only
-adds permissions. An identifier outside the allowlist is false. A distribution whose
+adds permissions. A recognised identifier outside the allowlist is false; an
+unrecognised one, or an unknown exception, makes the expression unreadable. A distribution whose
 licence cannot be read, or reads false, fails, unless the `[tool.autobook]`
 `licence-exceptions` table in `pyproject.toml` names it, pinned to the declaration
 observed. An exception that matches nothing installed, that no longer matches the
-declaration, or that covers a distribution which passes on its own, fails too: the
-table only ever holds entries someone has reviewed against what is installed.
+declaration, that covers a distribution which passes on its own, or that covers one
+Autobook depends on directly (`[project].dependencies`) or imports from `src/`, fails
+too: the table only ever holds entries someone has reviewed against what is installed,
+and ADR-0005's rule holds without exception for what Autobook itself uses.
 
 This is the project's reading of the licences, not legal advice.
 
@@ -28,6 +31,7 @@ Exit status: 0 = every distribution passes, 1 = problems (listed on stdout),
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import importlib.metadata
 import re
@@ -70,6 +74,78 @@ ALLOWED = frozenset(
     )
 )
 
+# SPDX identifiers the checker recognises but rejects. An identifier in neither set is
+# not recognised: the expression is unreadable rather than false, so a misspelt or
+# invented identifier never hides behind an OR.
+REJECTED = frozenset(
+    s.lower()
+    for s in (
+        "AFL-3.0",
+        "AGPL-3.0",
+        "AGPL-3.0-only",
+        "AGPL-3.0-or-later",
+        "Apache-1.1",
+        "Apache-2.0",
+        "Artistic-1.0",
+        "Artistic-2.0",
+        "BSD-3-Clause-Open-MPI",
+        "BSD-4-Clause",
+        "BSL-1.0",
+        "CC-BY-4.0",
+        "CC-BY-SA-4.0",
+        "CDDL-1.0",
+        "CNRI-Python",
+        "ECL-2.0",
+        "EPL-1.0",
+        "EPL-2.0",
+        "EUPL-1.2",
+        "GPL-1.0",
+        "GPL-1.0-only",
+        "GPL-1.0-or-later",
+        "GPL-3.0",
+        "GPL-3.0+",
+        "GPL-3.0-only",
+        "GPL-3.0-or-later",
+        "HPND",
+        "LGPL-3.0",
+        "LGPL-3.0+",
+        "LGPL-3.0-only",
+        "LGPL-3.0-or-later",
+        "MIT-CMU",
+        "MPL-1.1",
+        "MPL-2.0",
+        "MS-PL",
+        "OFL-1.1",
+        "OpenSSL",
+        "PostgreSQL",
+        "Unicode-3.0",
+        "Unicode-DFS-2016",
+        "UPL-1.0",
+        "W3C",
+        "WTFPL",
+        "X11",
+        "ZPL-2.1",
+    )
+)
+
+# SPDX licence exceptions accepted after WITH. An exception only adds permissions, so
+# `X WITH e` is judged on X; an unknown exception makes the expression unreadable.
+EXCEPTIONS = frozenset(
+    s.lower()
+    for s in (
+        "Autoconf-exception-3.0",
+        "Bison-exception-2.2",
+        "Classpath-exception-2.0",
+        "Font-exception-2.0",
+        "GCC-exception-2.0",
+        "GCC-exception-3.1",
+        "Linux-syscall-note",
+        "LLVM-exception",
+        "OpenJDK-assembly-exception-1.0",
+        "Qt-GPL-exception-1.0",
+    )
+)
+
 # Trove classifiers that name exactly one SPDX licence. "BSD License" is not here: it
 # does not say which BSD, and BSD-4-Clause is incompatible.
 CLASSIFIERS = {
@@ -98,6 +174,7 @@ CLASSIFIERS = {
 
 _TOKEN = re.compile(r"\s*(\(|\)|[A-Za-z0-9.+:-]+)")
 _ID = re.compile(r"(?:LicenseRef-|DocumentRef-[A-Za-z0-9.-]+:LicenseRef-)?[A-Za-z0-9.+-]+")
+_REF = re.compile(r"(?:DocumentRef-[A-Za-z0-9.-]+:)?LicenseRef-[A-Za-z0-9.-]+")
 _OPERATORS = {"and", "or", "with"}
 # A declaration longer than this is shown by length and hash, not quoted.
 _SHOWN = 120
@@ -149,11 +226,14 @@ def evaluate(expression: str, allowed: frozenset[str] = ALLOWED) -> bool:
             return value
         if word == ")" or word.lower() in _OPERATORS or not _ID.fullmatch(word):
             raise ExpressionError(f"expected a licence identifier, got {word!r}")
+        known = word.lower() in allowed or word.lower() in REJECTED
+        if not known and not _REF.fullmatch(word):
+            raise ExpressionError(f"not a recognised SPDX identifier: {word!r}")
         if peek() == "with":
             take()
             exception = take()
-            if exception in "()" or exception.lower() in _OPERATORS:
-                raise ExpressionError(f"expected a licence exception, got {exception!r}")
+            if exception.lower() not in EXCEPTIONS:
+                raise ExpressionError(f"not a recognised licence exception: {exception!r}")
         return word.lower() in allowed
 
     def conjunction() -> bool:
@@ -213,7 +293,12 @@ def declaration(metadata: Metadata) -> Declaration:
         c for c in metadata.get_all("Classifier") or [] if c.startswith("License ::")
     ]
     if classifiers:
+        # The License field, when present, is part of what an exception pins, even
+        # though only the classifiers are judged: licence text can change behind an
+        # unchanged classifier.
         text = "; ".join(classifiers)
+        if field:
+            text = f"License: {field}\nClassifiers: {text}"
         ids = [CLASSIFIERS.get(c) for c in classifiers]
         if all(ids):
             return Declaration("classifiers", text, " AND ".join(str(i) for i in ids))
@@ -314,10 +399,49 @@ def judge(dist: Distribution) -> bool | None:
         return None
 
 
+def direct_dependencies(pyproject: Path) -> frozenset[str]:
+    """Normalised names of `[project].dependencies`."""
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    names = set()
+    for requirement in data.get("project", {}).get("dependencies", []):
+        match = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
+        if match is None:
+            raise TableError(f"cannot read the dependency {requirement!r}")
+        names.add(normalise(match.group(1)))
+    return frozenset(names)
+
+
+def imported_distributions(src: Path, owners: Mapping[str, list[str]]) -> frozenset[str]:
+    """Normalised names of the distributions that Autobook's own code imports.
+
+    `owners` maps a top-level module to the distributions providing it
+    (`importlib.metadata.packages_distributions()`). Dynamic imports are left to
+    tests/test_import_boundary.py, which refuses a non-literal one.
+    """
+    names: set[str] = set()
+    for path in sorted(src.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+            if isinstance(node, ast.Import):
+                modules = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                modules = [node.module]
+            else:
+                continue
+            for module in modules:
+                names.update(normalise(d) for d in owners.get(module.split(".")[0], []))
+    return frozenset(names)
+
+
 def check(
-    dists: Iterable[Distribution], exceptions: Mapping[str, LicenceException]
+    dists: Iterable[Distribution],
+    exceptions: Mapping[str, LicenceException],
+    direct: frozenset[str] = frozenset(),
 ) -> list[str]:
-    """Every problem, one line each; empty when all distributions pass."""
+    """Every problem, one line each; empty when all distributions pass.
+
+    `direct` holds the distributions Autobook depends on or imports itself: ADR-0005's
+    rule holds for them with no exception.
+    """
     problems: list[str] = []
     seen: set[str] = set()
     for dist in dists:
@@ -330,6 +454,12 @@ def check(
             else (f"{decl.source}: {len(decl.text)} characters, sha256 {decl.sha256}")
         )
         exception = exceptions.get(dist.name)
+        if exception is not None and dist.name in direct:
+            problems.append(
+                f"{dist.name} {dist.version}: Autobook depends on or imports it directly, so "
+                "no licence exception may cover it (ADR-0005, ADR-0007)"
+            )
+            continue
         if exception is not None:
             if verdict is True:
                 problems.append(
@@ -355,14 +485,21 @@ def check(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--pyproject", type=Path, default=Path("pyproject.toml"))
+    parser.add_argument("--src", type=Path, default=Path("src"))
     args = parser.parse_args(argv)
     try:
         exceptions = load_exceptions(args.pyproject)
+        direct = direct_dependencies(args.pyproject)
     except (TableError, tomllib.TOMLDecodeError) as err:
         print(f"check_licences: {args.pyproject}: {err}")
         return 2
+    if not args.src.is_dir():
+        print(f"check_licences: {args.src}: not a directory")
+        return 2
+    owners = importlib.metadata.packages_distributions()
+    direct |= imported_distributions(args.src, owners)
     dists = installed()
-    problems = check(dists, exceptions)
+    problems = check(dists, exceptions, direct)
     for problem in problems:
         print(problem)
     excepted = sum(1 for d in dists if d.name in exceptions)

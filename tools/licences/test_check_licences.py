@@ -101,6 +101,28 @@ class Evaluate(unittest.TestCase):
                 cl.evaluate(expr)
 
 
+class Identifiers(unittest.TestCase):
+    def test_unrecognised_identifiers_are_unreadable_not_false(self) -> None:
+        for expr in ("MIT OR made-up", "made-up", "Apache-2.0 OR Nonsense-1.0"):
+            with self.assertRaises(cl.ExpressionError, msg=expr):
+                cl.evaluate(expr)
+
+    def test_unknown_licence_exception_is_unreadable(self) -> None:
+        with self.assertRaises(cl.ExpressionError):
+            cl.evaluate("MIT WITH NotAnException")
+
+    def test_licence_refs_are_recognised_and_rejected(self) -> None:
+        self.assertFalse(cl.evaluate("LicenseRef-Custom OR Apache-2.0"))
+        self.assertTrue(cl.evaluate("LicenseRef-Custom OR MIT"))
+
+    def test_allowed_and_rejected_sets_do_not_overlap(self) -> None:
+        self.assertEqual(cl.ALLOWED & cl.REJECTED, frozenset())
+
+    def test_every_classifier_maps_to_a_recognised_identifier(self) -> None:
+        for spdx in cl.CLASSIFIERS.values():
+            cl.evaluate(spdx)
+
+
 class Declaration(unittest.TestCase):
     def test_license_expression_comes_first(self) -> None:
         d = cl.declaration(meta(expression="MIT", licence="Apache-2.0"))
@@ -118,6 +140,19 @@ class Declaration(unittest.TestCase):
             )
         )
         self.assertEqual((d.source, d.expression), ("classifiers", "MIT"))
+
+    def test_unknown_license_field_falls_through_to_classifiers(self) -> None:
+        d = cl.declaration(
+            meta(licence="UNKNOWN", classifiers=("License :: OSI Approved :: MIT License",))
+        )
+        self.assertEqual((d.source, d.expression), ("classifiers", "MIT"))
+
+    def test_licence_text_is_pinned_with_the_classifiers(self) -> None:
+        bsd = ("License :: OSI Approved :: BSD License",)
+        a = cl.declaration(meta(licence="Copyright 2001 A\nterms one", classifiers=bsd))
+        b = cl.declaration(meta(licence="Copyright 2001 A\nterms two", classifiers=bsd))
+        self.assertIn("terms one", a.text)
+        self.assertNotEqual(a.sha256, b.sha256)
 
     def test_generic_bsd_classifier_cannot_be_read(self) -> None:
         d = cl.declaration(meta(classifiers=("License :: OSI Approved :: BSD License",)))
@@ -188,6 +223,37 @@ class Check(unittest.TestCase):
     def test_exception_for_a_missing_distribution_fails(self) -> None:
         (problem,) = cl.check([], {"gone": exception("gone", declared="X")})
         self.assertIn("not installed", problem)
+
+
+class Direct(unittest.TestCase):
+    def test_exception_for_a_direct_dependency_fails(self) -> None:
+        d = dist("regex", expression="Apache-2.0 AND CNRI-Python")
+        ex = exception("regex", declared="Apache-2.0 AND CNRI-Python")
+        (problem,) = cl.check([d], {"regex": ex}, frozenset({"regex"}))
+        self.assertIn("no licence exception may cover it", problem)
+
+    def test_a_compatible_direct_dependency_passes(self) -> None:
+        self.assertEqual(cl.check([dist("a", expression="MIT")], {}, frozenset({"a"})), [])
+
+    def test_direct_dependencies_are_read_and_normalised(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pyproject.toml"
+            path.write_text(
+                "[project]\n"
+                'dependencies = ["scikit-learn>=1.5", "Py_Thing[x] ; python_version>\'3\'"]\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(cl.direct_dependencies(path), {"scikit-learn", "py-thing"})
+
+    def test_imports_from_src_are_mapped_to_distributions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            (src / "a.py").write_text(
+                "import sklearn.neighbors\nfrom regex import x\nfrom . import y\nimport json\n",
+                encoding="utf-8",
+            )
+            owners = {"sklearn": ["scikit-learn"], "regex": ["regex"], "json": []}
+            self.assertEqual(cl.imported_distributions(src, owners), {"scikit-learn", "regex"})
 
 
 class Table(unittest.TestCase):
