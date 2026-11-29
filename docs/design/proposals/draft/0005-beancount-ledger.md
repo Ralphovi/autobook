@@ -1758,7 +1758,7 @@ does not guess.
 | Account names | Beancount allows letters (umlauts included), digits and dashes, and each component must start with a capital or a digit. Spaces and punctuation must go. The converter proposes a rename table; it must be one-to-one. |
 | Top-level accounts outside the five roots | Opening-balance and Imbalance accounts sit at the top level in GnuCash and must move under a root. |
 | Transactions on the Imbalance account | Carry them to an explicit account, resolve them in GnuCash first, or hand them to Autobook as pending lines (see *Open questions*). |
-| Securities | Every security commodity carries its ISIN as `isin:` metadata or, where it has none (privately issued shares), `security: TRUE`; S1's trade screen (§18.1) relies on either; S2 identifies it by the ISIN or by a declared `ofx-secid:` (§18), so a security without an ISIN carries one of those for S2. Hold at cost with lots, which needs a booking method and gain postings GnuCash never recorded; or hold without cost and convert at each transaction's total price, which reproduces GnuCash's values exactly where the loaded weight equals the total (§18: a total price that does not divide exactly loads slightly off without an error); a transaction where it does not is listed in the decision file and needs another representation, or the conversion fails. S2 (§18.2) reduces lots that exist in the ledger, so an account whose units S2 is to book must be held at cost, with each commodity's ISIN as `isin:` metadata. |
+| Securities | Every security commodity carries its ISIN as `isin:` metadata or, where it has none (privately issued shares), `security: TRUE`; S1's trade screen (§18.1) relies on either; S2 identifies it by the ISIN or by a declared `ofx-secid:` (§18), so a security without an ISIN carries one of those for S2. Hold at cost with lots, which needs a booking method and gain postings GnuCash never recorded; or hold without cost and convert at each transaction's total price, which reproduces GnuCash's values exactly where the loaded weight equals the total (§18: a total price that does not divide exactly loads slightly off without an error); a transaction where it does not is listed in the decision file and needs another representation, or the conversion fails. S2 (§18.2) reduces lots that exist in the ledger, so an account whose units S2 is to book must be held at cost, with each commodity identified by `isin:` or `ofx-secid:` metadata. |
 | Splits with a value but a zero amount | GnuCash allows a split worth an amount in the transaction currency with zero units of the account's own commodity. Beancount cannot express it; each pattern needs a target. |
 | Reconcile state, `online_id`, memo | Drop, or keep as posting metadata. `online_id` should be kept: it is the bank's ID for lines already booked, and dedup can use it. |
 | Placeholder and unused accounts | Open them, or leave them out. Open dates come from first use. |
@@ -1980,7 +1980,9 @@ These rules bind every phase:
   security is identified by its ISIN, which the user's `commodity` directive
   carries as `isin:` metadata, or, where the input names it otherwise (a
   CUSIP or a ticker), by the identifier the user declares there as
-  `ofx-secid:`; a security named by neither rejects its statement whole.
+  `ofx-secid:`; a security named by neither, or by an identifier that
+  resolves to more than one commodity (two instruments sharing a ticker),
+  rejects its statement whole.
 - **Exact.** Cash amounts stated by the input (totals, balances, line
   amounts), and every amount of a v1 entry, are integer cents; a quoted unit
   price is kept as the exact `Decimal` the input states, never rounded, as everywhere (an amount derived from the
@@ -2137,7 +2139,10 @@ to the review-file specification (below).
   currencies (a security on either side — `-125.00 EUR @@ 10 ACME` — makes it
   evidence): one of the statement
   currencies the configuration lists (§4.5), or one staging holds admitted
-  statements in (the same history the FX-leg gate keeps, §7). A priced posting in any other
+  statements in (the same history the FX-leg gate keeps, §7), or the single
+  currency the `open` directive of an unimported cash account declares (an
+  account not held at cost), so a hand-written transfer to such an account
+  is recognised as a conversion. A priced posting in any other
   commodity is treated as evidence of a trade. A line that is not a trade line and finds such a candidate is queued
   ("candidate is a trade"), so a fee of the same amount cannot take a
   trade's entry.
@@ -2154,9 +2159,10 @@ to the review-file specification (below).
   confirmation (above), and no other evidence entry is ever selected
   automatically.
   The screen runs at proposal and again at apply, in the read-back and in
-  recovery: an evidence entry the review did not show queues the row (at
-  apply) or fails the batch (after the write), like any change in a bound
-  candidate set below. A combined entry that no line can match (one €105
+  recovery, comparing the whole set with what the review showed, counts per
+  content hash included: an entry added or removed, or a changed count,
+  queues the row (at apply) or fails the batch (after the write), for a
+  match as for a create, like any change in a bound candidate set below. A combined entry that no line can match (one €105
   debit in the ledger for a €100 trade and a €5 fee on the statement) is
   resolved by the user, never by Autobook, which does not edit the entry.
   Both rows stay queued, and the closing-balance check deferred, until the
@@ -2278,8 +2284,10 @@ the units the broker states as positions.
   identify a trade.
 - **A security is identified by its ISIN** or by an identifier the user
   declares on the commodity for it (a CUSIP or a ticker as `ofx-secid:`
-  metadata). A security the statement names by neither is an admission
-  failure for the whole statement, re-checked when it is handed over again.
+  metadata), resolving to exactly one commodity. A security the statement
+  names by neither, or by an identifier that resolves to several, is an
+  admission failure for the whole statement, re-checked when it is handed
+  over again.
 - **A correction is never dropped.** Dedup and the overlap rule compare
   every fact that affects booking (type, security, units, price, each
   charge), not only date, amount and currency.
