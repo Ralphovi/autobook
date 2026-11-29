@@ -1477,7 +1477,10 @@ check, changes nothing, staging included.
      on A's date, while this account's bank may credit it later (B's July 1).
      A posting in this account **in `balance_currency`** dated on or before
      the closing date, created from another account's line and not yet
-     matched by any staged line of this account in that currency (postings
+     matched by any staged line of this account in that currency — a staged
+     line whose recorded "unrelated" judgement covers that posting (§18.1,
+     by identity and fingerprint) does **not** account for it: that line is
+     subtracted as unapplied and the posting added as ledger-only (postings
      in other currencies never enter this balance), is added to the expected balance **only when admitted
      statements of this account in the posting's currency cover every date
      the bank could have booked it on** (a EUR-only statement proves nothing
@@ -1794,8 +1797,10 @@ is not silently created again.
 #### 10.5 Undo
 
 Undo removes an entry only if its `autobook-id` is the proposal ID of a staged
-row with disposition `create` or `create_split` in that batch **and** the
-entry is in the owned file; both are asserted first. It removes exactly that
+row with disposition `create` or `create_split` in that batch, that row is
+not `rejected` (a row `resolve --reject` left as the user's entry is
+relinquished: never removed by undo, recovery or undo resolution), **and**
+the entry is in the owned file; all are asserted first. It removes exactly that
 entry's lines, under the writer lock, through the same journal, compare-and-replace and restore-on-failure as apply. An
 entry the user edited is still removed, with its differences listed before
 confirmation. Undo of a matched row changes staging only. On success the
@@ -2969,7 +2974,10 @@ restores the hold.
   approval baseline (§18.1's rule: identities and fingerprints, with
   counts), and apply, read-back and recovery all rerun the screen: new or
   changed evidence — a 9-unit entry added after a 10-unit purchase was
-  approved — returns the trade to review.
+  approved — returns the trade to review. At read-back and in recovery the
+  screen leaves out the row's **own** write once it is uniquely verified
+  against its rendered fingerprint (an edited entry or a copy still
+  counts), so a purchase never becomes its own conflicting evidence.
 - **Lots are the ledger's.** A sale names every lot it reduces, as the
   ledger's own booking method selects them in ledger order, through the
   reader; an ambiguous reduction is queued. A purchase or sale that is
