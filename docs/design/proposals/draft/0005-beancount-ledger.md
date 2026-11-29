@@ -635,7 +635,13 @@ accounts appears in two statements. Booking both sides double-books.
   account claimed included), the user decides every line (`m`, `a`, `s`,
   `x`), and a create is bound to exactly the candidates shown, as in §18.1,
   so the entry that holds both legs is in front of the user for each. A
-  user's `m` on such a line is a chosen match (§8.2). The FX proposal settles these conversions (§18.3).
+  user's `m` on such a line is a chosen match (§8.2), also where §18.1 would
+  otherwise propose an automatic trade match: this rule takes precedence.
+  On such an account a **claim is per account and currency**: the EUR leg
+  claims the entry's EUR movement and the GBP leg its GBP movement, so both
+  legs of a conversion booked as one entry can match it, no movement is
+  claimed twice, and the closing-balance candidate check of each currency
+  sees the entry its own leg has not claimed. The FX proposal settles these conversions (§18.3).
   The create checks of §10.3 step 3
   (the other account's currency, the raw sum) do not apply to a matched row,
   which writes nothing; it is validated, like every matched row, by running
@@ -1666,7 +1672,10 @@ statement_lines(
 
 reviews(
   review_id,                                   -- PK; ULID in the review file's header
-  version_tuple, row_revisions, ts             -- the tuple and each listed row's revision when written
+  version_tuple, row_revisions, ts,            -- the tuple and each listed row's revision when written
+  gate_results                                 -- per row and leg: account, currency and the FX-leg gate
+                                               -- result shown (§7), so a warning shown for one
+                                               -- destination never authorises another
 )
 
 operations(
@@ -2264,7 +2273,8 @@ to the review-file specification (below).
   candidates and the trade predicate apply only to automatic matches; a
   chosen identity must still resolve to exactly one entry (§8.2). On a row
   whose proposal is an automatic trade match, `a` confirms that match (a
-  candidate with movements in more than one currency is never one: §7
+  candidate with movements in more than one currency, or any candidate of
+  a line on a multi-currency source account, is never one: §7
   makes it a chosen match);
   creating instead is the separate create-over-the-shown-candidate decision
   above, so a saved review always says which one the user approved.
