@@ -139,6 +139,17 @@ class Declaration(unittest.TestCase):
         d = cl.declaration(meta(expression="MIT", licence="Apache-2.0"))
         self.assertEqual((d.source, d.expression), ("License-Expression", "MIT"))
 
+    def test_empty_license_expression_is_unreadable(self) -> None:
+        d = cl.declaration(
+            meta(expression="", classifiers=("License :: OSI Approved :: MIT License",))
+        )
+        self.assertEqual(d.source, "License-Expression")
+        self.assertIsNone(cl.judge(cl.Distribution("a", "1", d)))
+
+    def test_importlib_attributes_are_not_escapes(self) -> None:
+        tree = ast.parse("import importlib\nimportlib.metadata.version('x')")
+        self.assertEqual(cl.imported_modules(tree), [(1, "importlib")])
+
     def test_spdx_shaped_license_field_is_read(self) -> None:
         d = cl.declaration(meta(licence="GPL-2.0-only"))
         self.assertEqual((d.source, d.expression), ("License", "GPL-2.0-only"))
@@ -332,6 +343,8 @@ class DynamicImports(unittest.TestCase):
             "import importlib\nload = importlib.import_module",
             "load = __import__",
             "f(importlib.import_module)",
+            "loader = importlib\nloader.import_module('beancount')",
+            "f(importlib)",
         ):
             self.assertIn(None, self.targets("import importlib\n" + source), source)
 

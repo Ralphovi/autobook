@@ -313,7 +313,7 @@ def _license_field(field: str) -> Declaration | None:
 def declaration(metadata: Metadata) -> Declaration:
     """Read the licence a distribution declares, in the order the module docstring gives."""
     expression = metadata.get("License-Expression")
-    if expression:
+    if expression is not None:  # present but empty is unreadable, not absent
         return Declaration("License-Expression", expression, expression.strip())
     field = (metadata.get("License") or "").strip()
     from_field = _license_field(field)
@@ -558,8 +558,18 @@ def imported_modules(tree: ast.AST) -> list[tuple[int, str | None]]:
             called.add(id(func))
             found.append((node.lineno, _dynamic_target(node, function)))
     # An import function used any other way (`load = import_module`, passed as an
-    # argument) cannot be followed: it counts as a dynamic import of unknown target.
+    # argument) cannot be followed, nor can an importer module bound to another name
+    # (`loader = importlib`): each counts as a dynamic import of unknown target.
+    attribute_bases = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Name)
+            and node.id in modules
+            and id(node) not in attribute_bases
+            and isinstance(node.ctx, ast.Load)
+        ):
+            found.append((node.lineno, None))
+            continue
         escaped = (isinstance(node, ast.Name) and node.id in functions) or (
             isinstance(node, ast.Attribute)
             and isinstance(node.value, ast.Name)

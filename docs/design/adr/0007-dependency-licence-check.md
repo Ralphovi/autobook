@@ -104,6 +104,9 @@ still be accepted for an indirect dependency by an exception.
   scipy.
 - It runs on Linux, the one platform Autobook supports (its writer needs `renameat2`);
   wheels for other platforms can state other licence text and are not pinned.
+- Whether the dependency an exception names still requires the excepted one is read from
+  its requirement names, without evaluating environment markers; the pinned declaration,
+  not that check, is what keeps an exception honest.
 - It runs on the gate's interpreter. A dependency required only on another
   platform, by an environment marker, is not seen. Where a supported interpreter resolves
   a different release (scipy 1.17.1 on Python 3.11), each declaration is reviewed and
