@@ -608,7 +608,9 @@ accounts appears in two statements. Booking both sides double-books.
   destination changed) is left out and reported, and the rest of the batch goes on:
   for such a row the gate is decided before §12's currency check, so it does
   not abort the file. A row with any typed-over posting that the gate
-  excludes — whichever posting causes it — aborts the parse.
+  excludes — whichever posting causes it — aborts the parse; this rule takes
+  precedence over leaving the row out for a changed gate result (above), so
+  a file with such a row records no decision.
   Only a **rule that decides the row** — `auto: true` and not overridden by
   an ambiguity flag (§6) — can put a row out of scope through its postings;
   a rule that only proposes is treated like a model guess below. A user who
@@ -713,8 +715,10 @@ accounts appears in two statements. Booking both sides double-books.
   for the user to resolve, never booked as a new transfer. A create the
   user approved over exactly that shown entry (§18.1's
   create-over-shown-candidates, an explicit "unrelated" decision) passes
-  this screen for that entry, by its review fingerprint; a new or changed
-  entry queues the line again.
+  this screen for that entry, bound to the screen's full result as shown —
+  each entry's canonical identity and review fingerprint, with their counts
+  — so a new entry, even one with the same fingerprint, or a changed one
+  queues the line again.
 - **PayPal** follows `paypal_mode`. `account` (default): PayPal is its own
   ledger account and its statement is imported; bank lines to PayPal are
   transfers, not expenses. `pass_through`: PayPal statements are never
@@ -2363,7 +2367,10 @@ to the review-file specification (below).
   **exact-match candidate counts** the entries this batch created that are
   still exactly as written, whose `autobook-id` resolves to exactly one
   entry (a verbatim copy counts, on the first `resolve` as on a retry),
-  **for the account they are claimed in** — an entry another row writes
+  **for the account they are claimed in**, and a row's own uniquely verified
+  entry is left out of every account searched **for that row** (a
+  transfer's destination leg included), while staying visible to other
+  rows' screens — an entry another row writes
   into a searched account (a transfer leg landing in the broker account) is
   detected at apply, before the write, and the row whose window it enters
   is queued (for the **settlement evidence**, only the
