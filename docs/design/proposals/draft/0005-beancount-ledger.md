@@ -728,8 +728,9 @@ accounts appears in two statements. Booking both sides double-books.
   books it by hand; a skipped row returns as `?` on the next run, whose
   `match_existing` search then offers that entry as its match (`x` rejects
   the line for good). A row a deciding rule put `out_of_scope` is not in the
-  review; the user books it by hand and the next `propose` finds the entry
-  (below). A kNN or LLM proposal that its own validation
+  review — except for an evidence-only decision on its exact candidates
+  (§18.1), which it is shown for, with create still barred; the user books
+  it by hand and the next `propose` finds the entry (below). A kNN or LLM proposal that its own validation
   keeps (an account whose `open` allows the line's currency, §6.3) and that
   the gate would exclude is queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
   the destination stays in review for the user to correct; `a` on it with the
@@ -1967,13 +1968,20 @@ correction_holds(
                                                -- it: with ofx_identity, the key for audit and exact
                                                -- retries, one per corrective statement of a
                                                -- multi-statement file
-  correction_key,                              -- the correction's stable fields (its bank ID, action
-                                               -- and target): a later export with another checksum
-                                               -- repeating the same correction, matched by these
-                                               -- unambiguously, reuses the hold and its attribution
   ts                                           -- the hold
                                                -- survives any later rejection of that file and has
                                                -- no clearing path in v1 and S1 (§5)
+)
+
+correction_hold_keys(
+  hold_id, correction_key,                     -- PK; one row per correction in the held statement:
+                                               -- its stable fields (bank ID, action, target). A later
+                                               -- export with another checksum repeating a correction
+                                               -- reuses that correction's attribution only when the
+                                               -- incoming identity proves the same source (fully
+                                               -- qualified, or equal to the resolved identity);
+                                               -- otherwise its provisional holds stay and a fresh
+                                               -- attribution is required
 )
 
 correction_hold_accounts(
@@ -2505,7 +2513,9 @@ entry with its rendered fingerprint) are **not** proof — an editor may
 strip the `autobook-id` and change the date or narration — so the switch
 also needs the user's **attended confirmation** that the original was
 removed (`autobook resolve`, recorded with the ledger snapshot it was
-made on); without it the row stays `unverified`.
+made on); without it the row stays `unverified`. The confirmation holds
+only for that snapshot: if the ledger has changed when `resolve` runs, it
+is void and the user confirms again.
 
 A trade line whose **active** clearing account (the create destination) is
 not open on the line's date is queued ("clearing account not open") and
@@ -2837,9 +2847,10 @@ the later (position assertions stay deferred until it is reconciled, at
 every cutoff: a known order does not establish the units); an unpaired settlement trade line (its investment record not
 yet arrived) blocks every trade and defers every position assertion in
 the account, since its order cannot be established; the other gaps stay
-date-independent. A trade counts as **reconciled** only while its cash
-dependency holds (§ above: unchanged, uniquely resolving); a broken one —
-the user edited its settlement entry — reopens the reconciliation and
+date-independent. A trade counts as **reconciled** only while **both**
+sides hold — its cash dependency and its units-side entry, each unchanged
+and uniquely resolving (§ above); a broken one — the user edited or removed
+its settlement entry or its units entry — reopens the reconciliation and
 restores the hold.
 
 
