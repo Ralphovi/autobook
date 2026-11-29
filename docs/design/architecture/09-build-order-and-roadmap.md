@@ -46,8 +46,8 @@ are the contracts between the ledger package and the rest (section 5.1).
 | 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest harness. The `corpus` contract is unchanged, so this can run on a corpus from the GnuCash export and need not wait for B1 | **The premise**: mined rules decide the head at measured held-out precision, and history is dense and consistent enough for kNN (k-nearest-neighbour) to abstain reliably on the **residual** the rules leave, measured on novel memos. No writes, no LLM (large language model). **Decision point; proposal 0004 is accepted or reworked on this result.** | partly built. Implemented, with tests: the `corpus` contract (parse and serialise), the normaliser with its profiles, the kNN index with both gates, and the rolling-origin backtest with the token-Bayes control and the novel-stratum sweep, run as `python -m autobook.pipeline.trial backtest`. Not yet built: the reader that produces a corpus from a ledger, rule mining (R1), and the `autobook` command itself. The tests use synthetic corpora; no report on real history is recorded yet, so the decision is open |
 | 4 | D0 + D2 | Paperless spikes for bills, then the linkage backtest | **The second premise**: linked bills resolve a meaningful share of the residual. Read-only. **Decision point** for D3 and D4; **proposal 0002 is accepted or revised on this report.** | planned |
 | 5 | 3 | OFX input, admission, staging, dedup | Statements become staged lines with stable keys; a bad statement is rejected whole | planned |
-| 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules. S1: broker settlement lines to the clearing account (proposal 0005 §18.1) | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | planned |
-| 7 | 4 | Correlation pass: transfers within and across batches, `match_existing` | No transfer booked twice, within a batch or across batches | planned |
+| 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules. S1 waits for step 4 (order 7) | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | planned |
+| 7 | 4 | Correlation pass: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (proposal 0005 §18.1) | No transfer booked twice, within a batch or across batches | planned |
 | 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo, the entry-format specification | Writes are exact, whole or nothing, confirmed by read-back, idempotent and reversible | planned |
 | 9 | D3 | Bill linking; `autobook-doc` on created entries | Links are right and change nothing else; on a match nothing is written and the link is in staging only; order-independent matching | planned |
 | 10 | S2 | Its own proposal first, bound by proposal 0005 §18; then investment statements: OFX `INVSTMTRS` input and admission, the `positions` contract, purchases and sales at cost, lots named through the ledger's booking, the positions assertion | Units are booked exactly, lots are reduced as the ledger's booking method reduces them, and a wrong investment statement is rejected whole | planned ([ADR-0006](../adr/0006-securities-and-foreign-currency-in-scope.md) is Proposed) |
@@ -103,8 +103,8 @@ Some things keep their place for reasons that are not preference:
   double-books every transfer between the user's own accounts.
 - **S2 and FX come after the writer.** Both widen what it writes (costs, lots,
   prices); the widening is checked against a writer that is already proven.
-  The cash side of trades (S1) needs no widening and comes with the rules at
-  step 6.
+  The cash side of trades (S1) needs no widening of the writer; it comes
+  with step 4, whose match search and claims its trade screens use.
 - **Step 9 stays last.** A pack is validated against the user's history with
   the same machinery that scores a candidate rule (proposal 0005 §15), and
   category mappings are derived from booked history. Built earlier, both would
@@ -175,6 +175,6 @@ Outside this order altogether:
 
 **Securities and foreign currency.** Proposals 0001 and 0005 once excluded
 both permanently. [ADR-0006](../adr/0006-securities-and-foreign-currency-in-scope.md)
-brings them into scope in phases: S1 (the cash side) with step 6, S2 (units at
+brings them into scope in phases: S1 (the cash side) with step 4, S2 (units at
 cost) and FX (priced postings) as their own steps after the writer. Until a
 phase lands, its lines are `out_of_scope`.

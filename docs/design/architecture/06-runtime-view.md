@@ -146,10 +146,12 @@ LLM enabled?              → constrained call, validated against the live
 otherwise                 → queue
 FX-leg gate on the        → out_of_scope or queue (proposal 0005 §7); runs
 proposed postings           again on the saved review
-transfer?                 → the canonical side of a pair; else queue "pending
-                            transfer" if the counterpart is pending or not
-                            bookable; else book it from this side and record
-                            it in transfers_pending (never for a row the gate
+transfer?                 → counterpart not bookable (the gate excluded it) →
+                            queue, before any side is chosen; else the
+                            canonical side of a pair; else queue "pending
+                            transfer" if the counterpart is pending; else book
+                            it from this side and record it in
+                            transfers_pending (never for a row the gate
                             excluded)
 ```
 
@@ -191,7 +193,8 @@ Once per batch, after correlation and before classification:
    the window must allow for it.
 2. Drop duplicate documents with the same `original_checksum`; paperless accepts
    duplicates by default.
-3. For every row, collect candidate bills: exact amount and sign, date in window,
+3. For every row except a trade line (proposal 0005 §18.1: trade lines,
+   conflicted ones included, take no part in bill linking), collect candidate bills: exact amount and sign, date in window,
    a confirmed correspondent association, not already linked in staging.
 4. Keep only one-to-one pairs. Everything else is unlinked.
 5. A bill without a correspondent (or whose correspondent has no confirmed association) that would otherwise pair is recorded as

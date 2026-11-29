@@ -1762,8 +1762,8 @@ survives, because issues refer to them.
 | 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest. No writes, no LLM. The corpus contract is unchanged, so this can run on a corpus from the GnuCash export and need not wait for B1. | **The premise**: mined rules decide the head at measured precision, and history is dense and consistent enough for kNN to abstain reliably on the rest. **Decision point.** |
 | 4 | D0 + D2 | The paperless spikes of proposal 0002's D0 that concern bills, then the linkage backtest. | Whether linked bills resolve a meaningful share of the residual. **Decision point for 0002.** |
 | 5 | 3 | OFX input, admission, staging, dedup. | Statements become staged lines with stable keys; a bad statement is rejected whole. |
-| 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine, candidate file for mined rules. S1: broker settlement lines to the clearing account (§18.1). | **The loop closes**: statements in, proposals shown, decisions recorded. Nothing is written yet, so shadow mode is the default state. |
-| 7 | 4 | Correlation: transfers within and across batches, `match_existing`. | No transfer booked twice. |
+| 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine, candidate file for mined rules. S1 waits for step 4 (order 7), whose `match_existing` search and claims it needs. | **The loop closes**: statements in, proposals shown, decisions recorded. Nothing is written yet, so shadow mode is the default state. |
+| 7 | 4 | Correlation: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (§18.1). | No transfer booked twice. |
 | 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo, the entry-format specification. | Writes are exact, whole or nothing, idempotent and reversible. |
 | 9 | D3 | Bill linking; `autobook-doc` on created entries. | Links are right and change nothing else. |
 | 10 | S2 | Its own proposal first (§18.2), then investment statements: `INVSTMTRS` input and admission, the `positions` contract, purchases and sales at cost, lots named through the ledger's booking, the positions assertion (§18.2). | Units are booked exactly, lots are reduced as the ledger's booking method reduces them, and a wrong statement is rejected whole. |
@@ -2018,7 +2018,8 @@ to the review-file specification (below).
   trade predicate apply only to automatic matches.
 - **Every trade-screen create is bound to what the review showed.** The
   create of a trade line, and a create the user approved over shown
-  candidates, is bound to the claim-blind candidates its review showed, with
+  candidates, is bound to the claim-blind candidates its review showed, per
+  searched account (source and, for a transfer, each destination leg), with
   how many entries share each content hash —
   an empty set included, for a trade line proposed with no candidate. If the
   set is not exactly the same at apply, the row is queued again and the rest
@@ -2103,9 +2104,10 @@ the units the broker states as positions.
   undone together),
   and recovery treats the pair the same way, like a transfer another batch
   matched (§10.5). Undoing the settlement row of a cash-only event left to the
-  cash statement returns that event to the queue. Undoing a purchase whose
-  lot a later reduction in the ledger took (by Autobook or by hand) is
-  refused, since the booking method would pick another lot for it.
+  cash statement returns that event to the queue. An undo that would
+  change the lots any surviving reduction selects (a purchase whose lot a
+  later sale took, or a sale whose removal frees a lot a later sale would
+  then take) is refused, and recovery checks the same.
 - **Positions are asserted** after the read-back, like the closing balance
   (§10.3 step 7) with units in place of cents.
 
