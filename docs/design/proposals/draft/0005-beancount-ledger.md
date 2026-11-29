@@ -634,8 +634,10 @@ accounts appears in two statements. Booking both sides double-books.
   amount does not block the line for good.
   An early `match_existing` result is **provisional** until this gate has
   run: the gate is applied both to the matched entry's postings and to the
-  postings the row's rule or classifier proposes, and if either would hold
-  the row back, the match becomes a chosen match that needs `m`.
+  postings the row's rule or classifier proposes — a proposed destination
+  that currency validation discarded included, as screening evidence — and
+  if either would hold the row back, the match becomes a chosen match that
+  needs `m`.
   The same holds for **any row the FX-leg gate holds back** that resolves
   against an existing entry, also one that moves a single currency (a EUR
   transfer into a multi-currency account the user booked by hand): it is
