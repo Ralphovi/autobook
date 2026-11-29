@@ -859,7 +859,10 @@ closing-balance candidate check alike. An entry is claimed for a source account
 when **another** staged row of that account that is still `pending`,
 `approved`, `unverified` or `applied` refers to it (an `unverified` create
 reserves its written entry, by its proposal ID, until it is resolved or
-explicitly released) — a row's own `matched_entry` never
+explicitly released — for **match selection** only: an entry claimed by
+an `unverified` row still counts as a candidate in every create's
+duplicate screen, so it blocks a create until its conflict is resolved,
+since an edit may have made it represent another line) — a row's own `matched_entry` never
 excludes its own candidate, and a `rejected` or `skipped` row releases its claim: the row that created
 it, through its proposal ID (the entry's `autobook-id`) once it is `applied`,
 or a row that matched it, through `matched_entry` from proposal on, not
@@ -1589,8 +1592,10 @@ keeping the user's version of the owned file. It records every version it
 holds as a pre-image (`kind = conflict`), leaves the owned file as it is, and
 treats nothing as validated because its proposal ID is present. It branches
 on the journal's operation. **For an apply**, each of the
-batch's rows is checked against the current ledger as the read-back would
-(its ID exactly once, the approved date, accounts, amounts and currencies;
+batch's rows is checked against the current ledger as the read-back would,
+on the **first** `resolve` as on every retry also rerunning trade
+recognition under the current rules (a changed result invalidates the
+approval, below) (its ID exactly once, the approved date, accounts, amounts and currencies;
 for a matched row, the predicate). Rows are marked `applied` only if, in
 addition, the batch assertions hold against the ledger as it stands: no load
 error that the journal's first load did not report, and every kept pre-image
