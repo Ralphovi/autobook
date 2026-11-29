@@ -353,7 +353,9 @@ count-aware on `(post_date, amount, currency, raw_memo)`: proposal 0002 §3.4's
 tuple plus the **currency**, since an account may hold several and the same
 number in another currency is a different line. Overlap is likewise
 judged **per currency**: two statements overlap only in a currency both
-cover (a statement covers the currencies its lines and balances carry), so
+cover (a statement covers its declared currency, `CURDEF`, and the
+currencies its lines and balances carry, so an empty EUR statement still
+covers EUR), so
 separate EUR and GBP statements for one month are both admitted.
 
 **Membership.** A line repeated by a later statement keeps its one proposal,
@@ -541,8 +543,9 @@ accounts appears in two statements. Booking both sides double-books.
   back to ordinary classification.
   Configured **clearing accounts** (§18.1) are not transfer destinations: the
   gate does not apply to them, and each must have an `open` directive that
-  declares exactly one currency (checked at every run: a missing directive
-  or another currency list is exit 2). One that is open but not on a line's
+  declares exactly one currency, **the currency recorded for it in staging**
+  (checked at every run: a missing directive, another currency list, or a
+  singleton that is not the recorded currency is exit 2). One that is open but not on a line's
   date queues that line (§18.1). Every posting of a row into another of the user's source
   accounts counts — the destination and every split posting, as proposed and
   as saved, by net movement per account and currency — and is checked at
@@ -2427,7 +2430,11 @@ to the review-file specification (below).
   in `apply-in`, journaled, retained on `unverified` rows, and compared
   again at apply, in the read-back, in recovery and in every `resolve`.
   Before the write, the projected writes of the other selected rows are
-  compared too, and a row whose baseline they would change is queued; a
+  also run through every **ordinary match predicate** of the batch (an
+  ordinary match needs no saved baseline, but must stay unique: a projected
+  write that would add a second candidate queues the matched row), and
+  compared with every saved baseline: a row whose baseline they would
+  change is queued; a
   difference before the write queues the row; after it, in the automatic
   read-back and in recovery, it fails the batch, while in an attended
   `resolve` it is a **row** failure (the row stays `unverified`, §10.4).
