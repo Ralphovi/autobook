@@ -124,25 +124,15 @@ The cascade for one row — rules, then k-nearest-neighbour (kNN) search, then t
 large language model (LLM) tail — after the structural checks:
 
 ```
-out_of_scope?             → disposition out_of_scope, stop (kinds known from the
-                            line alone)
-trade rule matches?       → trade line (proposal 0005 §18.1): matching
-                            paused in the account for an orphaned claim →
-                            queue, stop (the orphaned row itself is only
-                            rebound or rejected); clearing account not open
-                            on the line's date → queue, never an automatic
-                            match, stop; otherwise count the
-                            ordinary candidates ignoring claims; exactly one,
-                            unclaimed, with an equal and opposite clearing
-                            movement → match; none → create to the clearing
-                            account; any other case → queue, candidates listed. Another tier or flag
-                            disagreeing queues it, never pre-marked; stop
-transfer line:            → a candidate with trade evidence → queue; else a
-match_existing in the       unique candidate (side booked in an earlier batch,
-source account?             or an entry the user wrote): match, stop
+out_of_scope?             → disposition out_of_scope, stop
+trade rule matches?       → trade line: decided by the trade screens of
+                            proposal 0005 §18.1, not by this cascade; stop
+transfer?                 → match_existing in the source account (side booked
+                            in an earlier batch); else pairing, side choice and
+                            reservation after classification and the FX-leg
+                            gate, as proposal 0005 §7 defines them; stop
 creditor-ID rule fires?   → account or split spec, method=rule
-document-keyed rule fires? → account or split spec, method=rule (not on a
-                            trade line)
+document-keyed rule fires? → account or split spec, method=rule
 ambiguity flag?           → the row stays `?` whatever proposes below
 memo-pattern rule fires?  → account or split spec, method=rule
 kNN: distance ok AND margin ok?
@@ -150,18 +140,11 @@ kNN: distance ok AND margin ok?
 LLM enabled?              → constrained call, validated against the live
                             account list, method=llm, always `?`
 otherwise                 → queue
-FX-leg gate on the        → out_of_scope or queue (proposal 0005 §7); runs
-proposed postings           again on the saved review
-transfer?                 → counterpart not bookable (the gate excluded it) →
-                            queue, before any side is chosen; neither side
-                            represents both movements → queue both
-                            ("transfer amounts disagree"); else the
-                            canonical side of a pair; else queue "pending
-                            transfer" if the counterpart is pending; else book
-                            it from this side and record it in
-                            transfers_pending (never for a row the gate
-                            excluded)
+then                      → the FX-leg gate (proposal 0005 §7) on the postings
 ```
+
+Where this summary and proposal 0005 §7 or §18.1 differ, the proposal
+governs; those sections are not restated here.
 
 Tiers follow the precedence table in section 5.2 (proposal 0002 §5.1).
 
@@ -169,11 +152,8 @@ Then: a target account that is not open in the ledger on the line's date, a
 currency that the account's `open` directive does not allow, or confidence below
 threshold → `queue`. Before any `create`, the row's **source** account is
 searched within ±5 days for a posting of the same amount and currency in an entry that
-is not already claimed for that source account, after the trade screens of
-proposal 0005 §18.1 (a trade line is matched automatically only by the rule
-in the cascade above: one candidate counted ignoring claims, unclaimed, with
-the equal and opposite clearing movement; any other line whose candidate is
-a trade is queued): unique → `match_existing`; ambiguous → `queue`. An entry is **claimed for a source account** when
+is not already claimed for that source account: unique → `match_existing`;
+ambiguous → `queue` (with the trade screens of proposal 0005 §18.1 on top). An entry is **claimed for a source account** when
 another staged row of that account, still pending, approved or applied, created
 it or matched it; a row's own `matched_entry` never excludes its own candidate,
 and a rejected or skipped row releases its claim. An `autobook-id` (the metadata
@@ -194,9 +174,8 @@ writes that entry by hand, a later run resolves the line as `match_existing`
 
 ## 6.4 Linking bills (proposal 0002)
 
-Once per batch, after trade recognition and the initial `match_existing`
-search and before classification — not after transfer pairing, which follows
-classification and the FX-leg gate (6.3); trade lines take no part:
+Once per batch, after the initial `match_existing` search and before
+classification (trade lines take no part, proposal 0005 §18.1):
 
 1. Query paperless for bill and credit-note documents (document types from
    configuration) whose created date falls in the batch's date range widened by
@@ -204,8 +183,7 @@ classification and the FX-leg gate (6.3); trade lines take no part:
    the window must allow for it.
 2. Drop duplicate documents with the same `original_checksum`; paperless accepts
    duplicates by default.
-3. For every row except a trade line (proposal 0005 §18.1: trade lines,
-   conflicted ones included, take no part in bill linking), collect candidate bills: exact amount and sign, date in window,
+3. For every row, collect candidate bills: exact amount and sign, date in window,
    a confirmed correspondent association, not already linked in staging.
 4. Keep only one-to-one pairs. Everything else is unlinked.
 5. A bill without a correspondent (or whose correspondent has no confirmed association) that would otherwise pair is recorded as
@@ -243,24 +221,14 @@ whole or not at all.
    Drop `match_existing` rows that already have an `applied_entry` still
    present in the ledger. A matched row approved for the first time has only a
    `matched_entry` and goes on to step 3.
-3. **Check each row.** For every row, the source account is open on the
-   line's date and declares the line's currency. For a created row also: the
-   other account is open on that date and allows the currency;
-   its postings are in whole cents and sum to exactly zero; no posting but the
-   source posting is in the source account. A matched row writes nothing and
-   is not held to these (a hand-written priced transfer would fail them,
-   proposal 0005 §7). For a matched row, the search is run
+3. **Check each row.** Both accounts are open on its date; its currency is
+   declared on the source account and allowed on the other; its postings are in
+   whole cents and sum to exactly zero; no posting but the source posting is in
+   the source account. For a matched row, the search is run
    again: exactly one candidate must remain, the row's `matched_entry`, in an account
-   with no orphaned claim; for an automatic trade match, its candidates are
-   counted again ignoring claims and must still be that one entry, and that
-   entry must still have the equal and opposite movement in the configured
-   clearing account (a match
-   the user chose is checked like a rebind instead), and its clearing
-   account open on the line's date, at apply, in the read-back and in
-   recovery (proposal 0005 §18.1). A trade-screen create is checked against
-   the whole claim-blind candidate set its review showed, removals and
-   counts included; a mismatch at apply queues the row, one after the write
-   rolls the batch back. A row the user rebound (proposal 0005 §8.2) must
+   with no orphaned claim. Matched rows, rows the trade screens govern and
+   rows the FX-leg gate touches are checked as proposal 0005 §7, §10.3 step 3
+   and §18.1 say instead. A row the user rebound (proposal 0005 §8.2) must
    instead have its recorded entry pass the predicate, unclaimed by another row. A row that fails is queued, and the batch goes on without it.
    **A batch with no created rows** (only matched rows) writes nothing: steps
    4 and 5 are skipped, no journal or pre-image is made, and the ledger is
@@ -290,11 +258,9 @@ whole or not at all.
    - A **matched** row wrote nothing, so its ID is not looked for. Its recorded
      entry must still be present, and the search, run again, must still find
      exactly one candidate: that entry. A row the user rebound (proposal 0005
-     §8.2), or a match the user chose under a row the trade screens queued
-     (§18.1), instead needs its recorded entry to pass the predicate, unclaimed
-     by another row; other candidates may remain, since the user chose among
-     them. Counts for rows the trade screens govern cover only entries that
-     existed before the batch (proposal 0005 §18.1).
+     §8.2) instead needs its recorded entry to pass the predicate, unclaimed by
+     another row; other candidates may remain, since the user chose among them.
+     Rows the trade screens govern are read back as proposal 0005 §18.1 says.
 7. **Assert.**
    - The load reports no error that step 1 did not report.
    - The owned file's hash is exactly the rendered content's (an edit inside

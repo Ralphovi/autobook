@@ -46,27 +46,15 @@ are off by half a cent load without error (`10.00` against `-9.995` passes).
 A path that skipped Autobook's check would let such an entry into the ledger.
 
 Currency is read, never assumed, and never hard-coded. It comes **from the
-statement** and is checked against the accounts' `open` directives: it must be
-declared on the source account and, for a created row, allowed on the other
-account (an `open` directive that names no currency allows any); a matched row
-writes nothing and is checked by its match predicate (proposal 0005 §7). A statement whose currency the
-ledger account's `open` directive does not declare, or that the configuration
-does not list as that source's statement currency, is rejected at admission; a
-row that fails the check at apply is queued and not written. A **transfer
-leg in another currency** as proposal 0005 §7 defines it — a posting into
-another of the user's accounts in a currency its statements do not carry or,
-for an account that is not imported, its `open` directive excludes; or any
-transfer touching an account whose statements carry several currencies —
-from a rule that decides the row, is `out_of_scope` until
-build step FX lands; any other currency mismatch, and a kNN or LLM guess, is
-queued like any row that fails the check. A destination the user types over
-in the review file that would make the row such a leg aborts the parse
-(exit 5). FX then books a cross-currency
-transfer with each posting in its own account's currency and the other
-amount as a total price (proposal 0005 §18.3), never at a rate Autobook did
-not read. The whole-cent, raw zero-sum rule above describes v1 entries; S2
-and FX entries balance by weight per currency, and security units are
-`Decimal` as stated.
+statement** and is checked against both accounts' `open` directives: it must be
+declared on the source account and allowed on the other account (an `open`
+directive that names no currency allows any). A statement whose currency the
+ledger account's `open` directive does not declare is rejected at admission; a
+row that fails the check at apply is queued and not written. Matched rows,
+the statement currencies the configuration lists, and transfer legs in another
+currency (the FX-leg gate, `out_of_scope` until build step FX) follow proposal
+0005 §5, §7 and §10.3 step 3, which govern where this summary is shorter. S2
+and FX entries balance by weight per currency (§18).
 
 ## 8.2 Idempotency and failure granularity
 
