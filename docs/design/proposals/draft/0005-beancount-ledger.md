@@ -2262,8 +2262,10 @@ to the review-file specification (below).
   a neighbour's inherited entries are not passed on; a fee a day after the
   trade still sees the combined entry the trade sees) — at any
   amount, leaving out only S1 trade entries Autobook created that still
-  have their `applied_hash` and whose `autobook-id` resolves to exactly one
-  ledger entry (a verbatim copy counts as evidence; two postings, the whole cash movement already
+  have their `applied_hash` — or, at read-back and in recovery for the
+  batch being written, their journaled rendered fingerprint — and whose
+  `autobook-id` resolves to exactly one ledger entry (a verbatim copy
+  counts as evidence; two postings, the whole cash movement already
   validated against their own line, so they cannot contain another one) —
   **claim-blind**: a claim makes an entry exclusive for matching,
   but it stays evidence for every other line (a fee or rebate may be inside
@@ -2331,8 +2333,12 @@ to the review-file specification (below).
   read-back and in recovery, for an automatic match too, leaves out of the
   **exact-match candidate counts** the entries this batch created that are
   still exactly as written (for the **settlement evidence**, only the
-  narrower S1 exemption above applies: a three-posting split the batch
-  created on a settlement account is evidence like any entry): an entry
+  narrower S1 exemption above applies, and a row's own verified write is
+  never evidence for that row: a three-posting split the batch created on
+  a settlement account is evidence for every **other** row whose window
+  holds it — so at apply, before the write, every other row of the batch
+  whose settlement window would hold such a split is queued again, never
+  rolled back after it): an entry
   the batch created for another row never becomes a second candidate, but
   one edited since (same `autobook-id`, other postings) counts like any
   entry. Every other entry counts, also one the
