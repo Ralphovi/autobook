@@ -101,13 +101,15 @@ def typos(session: nox.Session) -> None:
     session.run("typos", external=True)
 
 
-@nox.session(python=None, reuse_venv=False)
+@nox.session(python=PYTHONS, reuse_venv=False)
 def licences(session: nox.Session) -> None:
     """Check the licence of every runtime dependency (ADR-0005, ADR-0007).
 
     The venv is created afresh each run and gets `.` without extras, so it holds
     exactly the runtime closure (plus pip): a reused venv could still hold a
-    dependency that has since been dropped, or miss one's new version.
+    dependency that has since been dropped, or miss one's new version. Parametrized
+    like `test`, because each interpreter can resolve different releases; the gate
+    runs the current one and CI's matrix runs each.
     """
     session.run("python", "-I", "-m", "unittest", "discover", "-s", "tools/licences", "-q")
     session.install(".")
@@ -189,5 +191,13 @@ def gate(session: nox.Session) -> None:
             f"interpreter, or add {CURRENT_PYTHON} to PYTHONS in noxfile.py and "
             "to requires-python in pyproject.toml once it is genuinely supported."
         )
-    for name in ("fmt", "lint", "types", f"test-{CURRENT_PYTHON}", "licences", "typos", "docs"):
+    for name in (
+        "fmt",
+        "lint",
+        "types",
+        f"test-{CURRENT_PYTHON}",
+        f"licences-{CURRENT_PYTHON}",
+        "typos",
+        "docs",
+    ):
         session.notify(name)

@@ -107,7 +107,7 @@ still be accepted for an indirect dependency by an exception.
 - Whether the dependency an exception names still requires the excepted one is read from
   its requirement names, without evaluating environment markers; the pinned declaration,
   not that check, is what keeps an exception honest.
-- It runs on the gate's interpreter. A dependency required only on another
+- It runs per supported interpreter: the gate on its own, CI's test matrix on each. A dependency required only on another
   platform, by an environment marker, is not seen. Where a supported interpreter resolves
   a different release (scipy 1.17.1 on Python 3.11), each declaration is reviewed and
   pinned; an exception may list several.

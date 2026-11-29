@@ -139,6 +139,11 @@ class Declaration(unittest.TestCase):
         d = cl.declaration(meta(expression="MIT", licence="Apache-2.0"))
         self.assertEqual((d.source, d.expression), ("License-Expression", "MIT"))
 
+    def test_duplicate_license_expressions_are_unreadable(self) -> None:
+        msg = meta(expression="MIT")
+        msg["License-Expression"] = "GPL-3.0-only"
+        self.assertIsNone(cl.declaration(msg).expression)
+
     def test_empty_license_expression_is_unreadable(self) -> None:
         d = cl.declaration(
             meta(expression="", classifiers=("License :: OSI Approved :: MIT License",))

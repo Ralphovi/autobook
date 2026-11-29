@@ -312,9 +312,11 @@ def _license_field(field: str) -> Declaration | None:
 
 def declaration(metadata: Metadata) -> Declaration:
     """Read the licence a distribution declares, in the order the module docstring gives."""
-    expression = metadata.get("License-Expression")
-    if expression is not None:  # present but empty is unreadable, not absent
-        return Declaration("License-Expression", expression, expression.strip())
+    expressions = metadata.get_all("License-Expression") or []
+    if expressions:  # present but empty is unreadable, not absent
+        if len(expressions) > 1:  # malformed: no single declaration to judge
+            return Declaration("License-Expression", "\n".join(expressions), None)
+        return Declaration("License-Expression", expressions[0], expressions[0].strip())
     field = (metadata.get("License") or "").strip()
     from_field = _license_field(field)
     if from_field is not None:
@@ -330,9 +332,8 @@ def declaration(metadata: Metadata) -> Declaration:
         if field:
             text = f"License: {field}\nClassifiers: {text}"
         ids = [CLASSIFIERS.get(c) for c in classifiers]
-        if all(ids):
-            return Declaration("classifiers", text, " AND ".join(str(i) for i in ids))
-        return Declaration("classifiers", text, None)
+        judged = " AND ".join(str(i) for i in ids) if all(ids) else None
+        return Declaration("classifiers", text, judged)
     if field:
         return Declaration("License", field, None)
     return Declaration("none", "", None)
