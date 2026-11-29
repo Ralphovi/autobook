@@ -642,6 +642,10 @@ accounts appears in two statements. Booking both sides double-books.
   so the entry that holds both legs is in front of the user for each. A
   user's `m` on such a line is a chosen match (§8.2), also where §18.1 would
   otherwise propose an automatic trade match: this rule takes precedence.
+  This rule controls review visibility: a line on a multi-currency source is
+  always in the review, even where a deciding rule would put it
+  `out_of_scope` (that disposition only bars a create, as the FX gate does;
+  `m`, `s` and `x` stay available).
   On such an account a **claim is per account and currency**: the EUR leg
   claims the entry's EUR movement and the GBP leg its GBP movement, so both
   legs of a conversion booked as one entry can match it, no movement is
@@ -2449,7 +2453,11 @@ the units the broker states as positions.
   recorded for the source, active or retired (§7), not the investment
   account, which holds securities: it must be one of their currencies, so a
   historical statement in the currency of a retired clearing account is
-  admitted; a statement with no cash records is checked the same way.
+  admitted; a statement with no cash records is checked the same way. The
+  stated cash balances of an investment statement are used for its
+  admission reconciliation only: the writer asserts no closing balance from
+  them (the clearing account nets trades, it does not hold that cash); the
+  cash balance is asserted from the settlement account's own statement.
 - **Unit-only events are admitted.** §5's requirement of a dated amount in
   a currency applies to records that carry cash; a valid event that moves
   units only (a `TRANSFER` of units between brokers, a split) is admitted
@@ -2468,9 +2476,10 @@ the units the broker states as positions.
   transaction type the proposal does not support is queued.
 - **The reconciliation survives undo.** Undoing a batch whose settlement row
   — a created clearing entry or a matched entry — an applied trade **of
-  another batch**, or an `unverified` one whose entry is still in the
-  ledger, is reconciled with is refused until
-  that trade is undone (a trade and its cash entry in the same batch are
+  another batch**, or any other trade whose entry is still in the ledger
+  (`unverified`, or `rejected` by `resolve --reject` with the entry left),
+  is reconciled with is refused until
+  that trade is undone or its entry removed (a trade and its cash entry in the same batch are
   undone together),
   and recovery treats the pair the same way, like a transfer another batch
   matched (§10.5). A cash-only event is left to the cash statement only
@@ -2493,8 +2502,8 @@ the units the broker states as positions.
   failure there leaves the resolved rows unverified). A later `resolve`
   retry, and `resolve --reject`, act on the group's unresolved rows
   together, never on one of them alone. Likewise, repairing a
-  settlement match an applied trade, or an `unverified` one whose entry is
-  still in the ledger, depends on (§8.2's `x` or rebind on an
+  settlement match an applied trade, or any trade whose entry is still in
+  the ledger, depends on (§8.2's `x` or rebind on an
   orphaned row) is refused until that trade is undone.
 - **Positions are asserted** after the read-back, like the closing balance
   (§10.3 step 7) with units in place of cents. A position is deferred and
