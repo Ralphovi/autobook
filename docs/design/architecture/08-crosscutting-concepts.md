@@ -36,8 +36,8 @@ would read as a float).
 Every posting carries an **explicit amount**. Autobook never leaves one for
 Beancount to fill in, because an elided amount hides exactly the error the sum
 check looks for. Every split specification must sum exactly to the line's
-amount, and the postings of every entry must be in whole cents and sum to
-exactly zero, or the row fails and is queued; there is no account that absorbs
+amount, and the postings of every v1 entry must be in whole cents and sum to
+exactly zero (S2 units and S2/FX weights: proposal 0005 §18), or the row fails and is queued; there is no account that absorbs
 a difference.
 
 The exact-sum check is **Autobook's own**. Beancount's check is tolerant: it
@@ -69,8 +69,8 @@ and the ID in the ledger settles it.
 
 A `match_existing` row writes nothing at all: the matched entry is in a file
 Autobook does not own. A hand-written entry has no permanent identifier, so
-staging records the candidate found at proposal in `matched_entry` by its **content hash** — Beancount's
-`hash_entry` with `exclude_meta=True`, over date, flag, payee, narration, tags,
+staging records the candidate found at proposal in `matched_entry` by its **content hash** — a field-delimited
+encoding (not Beancount's `hash_entry`, proposal 0005 §8.2), over date, flag, payee, narration, tags,
 links and postings, stable when the entry moves in its file. `applied_entry` is set from it only after the batch is
 validated, and a re-run drops a matched row whose `applied_entry` is still
 present in the ledger.
@@ -146,7 +146,10 @@ normaliser version, k-nearest-neighbour (kNN) index version, steering-document
 (prompt) version, model ID and model configuration (temperature pinned to 0),
 the producer strings of the statements used, the Beancount version, and the
 items proposal 0002 adds: paperless version, correspondent-association hash, the
-bill date window, and the configured bill and credit-note document types.
+bill date window, and the configured bill and credit-note document types;
+proposal 0005 §9.3 adds more and is the authoritative list (among them the
+source mappings, statement currencies, clearing accounts and
+`known_currencies`).
 Production refuses to write (exit 3) if the current tuple differs from the last
 validated one.
 

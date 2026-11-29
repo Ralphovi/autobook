@@ -48,7 +48,7 @@ are the contracts between the ledger package and the rest (section 5.1).
 | 5 | 3 | OFX input, admission, staging, dedup | Statements become staged lines with stable keys; a bad statement is rejected whole | planned |
 | 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules. S1 waits for step 4 (order 7) | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | planned |
 | 7 | 4 | Correlation pass: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (proposal 0005 §18.1) | No transfer booked twice, within a batch or across batches | planned |
-| 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo, the entry-format specification | Writes are exact, whole or nothing, confirmed by read-back, idempotent and reversible | planned |
+| 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo; the entry-format, `apply-in` and recovery specifications | Writes are exact, whole or nothing, confirmed by read-back, idempotent and reversible | planned |
 | 9 | D3 | Bill linking; `autobook-doc` on created entries | Links are right and change nothing else; on a match nothing is written and the link is in staging only; order-independent matching | planned |
 | 10 | S2 | Its own proposal first, bound by proposal 0005 §18; then investment statements: OFX `INVSTMTRS` input and admission, the `positions` contract, purchases and sales at cost, lots named through the ledger's booking, the positions assertion | Units are booked exactly, lots are reduced as the ledger's booking method reduces them, and a wrong investment statement is rejected whole | planned ([ADR-0006](../adr/0006-securities-and-foreign-currency-in-scope.md) is Proposed) |
 | 11 | FX | Its own proposal first, bound by proposal 0005 §18; then priced postings and FX pairing in correlation | A cross-currency transfer is booked once, at the two stated amounts, never at a rate Autobook did not read | planned |
@@ -177,5 +177,5 @@ Outside this order altogether:
 both permanently. [ADR-0006](../adr/0006-securities-and-foreign-currency-in-scope.md)
 brings them into scope in phases: S1 (the cash side) with step 4, S2 (units at
 cost) and FX (priced postings) as their own steps after the writer. Until a
-phase lands, its lines are `out_of_scope`; an investment statement is
-rejected whole until S2.
+phase lands, its lines are held back as proposal 0005 §1 and §7 say; an
+investment statement is rejected whole until S2.

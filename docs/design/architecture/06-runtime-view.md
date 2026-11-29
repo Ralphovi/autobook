@@ -38,10 +38,10 @@ program. A run is those commands chained by the driver.
 | Step | Who | What |
 |------|-----|------|
 | 1 | Driver | Obtains the statements and converts each to an OFX file. Hands the files to Autobook, optionally with a **producer string** per file (for example the converter plugin's name and version) |
-| 2 | Autobook | `autobook propose FILE…`: the reader loads the ledger and supplies the chart of accounts, the corpus of historical transactions, the existing Autobook IDs and the match candidates. Each statement is admitted whole or not at all (6.2). The admitted lines are normalised, deduplicated, searched for existing entries (`match_existing`), linked to bills, classified, passed through the FX-leg gate, paired as transfers and given a disposition — the match search and bill linking before classification, pairing, side choice and reservations after the gate (6.3, 6.4). The batch gate then decides whether the batch may go on, and the proposals are staged |
+| 2 | Autobook | `autobook propose FILE…`: the reader loads the ledger and supplies the chart of accounts, the corpus of historical transactions, the existing Autobook IDs and the match candidates. Each statement is admitted whole or not at all (6.2). The admitted lines are normalised, deduplicated, recognised as trade lines or not (proposal 0005 §18.1: a trade uses the trade screens and never takes part in bill linking), searched for existing entries (`match_existing`), linked to bills, classified, passed through the FX-leg gate, paired as transfers and given a disposition — the match search and bill linking before classification, pairing, side choice and reservations after the gate (6.3, 6.4). The batch gate then decides whether the batch may go on, and the proposals are staged |
 | 3 | Autobook | `autobook review-file`: writes the review file to standard output, with the rows that passed the gates pre-marked `a` and the rest `?` |
 | 4 | Driver and user | The driver decides where the review file lives and opens it in an editor. The user corrects it and saves |
-| 5 | Autobook | `autobook apply --from FILE`: parses the saved file strictly by ID, runs the FX-leg gate on the writer's step 1 snapshot (proposal 0005 §7), and only then records the decisions to staging. Every row marked `a` in the saved file is approved, exactly as shown, and every `m` on a listed candidate (an orphaned row's rebind, or a match under any row the trade screens queued, trade lines and lines whose candidate is a trade alike, proposal 0005 §8.2, §18.1) approves that match; nothing else is. The writer then books the approved rows into the owned file, reads the ledger back and runs the assertions (6.5) |
+| 5 | Autobook | `autobook apply --from FILE` (a decision on an `unverified` row is staging-only: an `a` there records a fresh approval and books nothing; `autobook resolve` then validates the existing entry, proposal 0005 §10.4, §18.1): parses the saved file strictly by ID, runs the FX-leg gate on the writer's step 1 snapshot (proposal 0005 §7), and only then records the decisions to staging. Every row marked `a` in the saved file is approved, exactly as shown, and every `m` on a listed candidate — a **chosen match** as proposal 0005 §8.2 defines it: an orphaned row's rebind, a choice under a row the trade screens queued (§18.1), or a §7 FX confirmation (a multi-currency candidate, any row the FX-leg gate holds back, or any line of a multi-currency source account) — approves that match; nothing else is. The writer then books the approved rows into the owned file, reads the ledger back and runs the assertions (6.5) |
 | 6 | Driver | Reads the exit code and the `--json` output, removes the review file, and notifies the user |
 
 Autobook's part is steps 2, 3 and 5. Everything else — where statements come
@@ -88,16 +88,27 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    reads the account ID, the currency, the statement period, the ledger
    balance, and per line the ID, date, amount, name and memo. The memo is taken
    as it arrives; normalisation happens later, in Autobook.
-3. Check the content. Every line has a date, an amount and a currency, and
-   every amount is a whole number of cents. The account ID is one the
-   configuration maps to a ledger account. The statement's currency, every
+3. Check the content. Every line has a date, an amount and a currency (from
+   S2, amount and currency only for cash records; a valid unit-only
+   investment record still needs its date, proposal 0005 §18.2), and
+   every amount is a whole number of cents. The **qualified** account
+   identity (the account ID with its institution qualifier, proposal 0005
+   §4.5; for a credit card the configured issuer) maps to exactly one
+   configured source; none or several rejects the statement. For a bank,
+   card or settlement statement, the statement's currency, every
    line's effective currency and the currency of a stated balance are ones
    that account's `open` directive declares and the configuration lists as
    that source's statement currencies (proposal 0005 §5, which the FX-leg gate
-   of §7 relies on). An investment statement is rejected until S2 lands
-   (§18).
-4. Balance check where the statement states balances: lines sum exactly to
-   closing minus opening, in cents.
+   of §7 relies on); for an investment statement, from S2, the source's
+   active and retired clearing accounts replace both checks (§18.2). An investment statement is rejected until S2 lands
+   (§18). A bank, card or settlement statement holding an OFX correction
+   or reversal record is rejected and, unlike an ordinary admission
+   failure, **holds its source** (proposal 0005 §5: its rows and creates
+   into it are held, its closing balances deferred, with no clearing path
+   in v1).
+4. Balance check where the statement states balances: the lines **in the
+   balance currency** and within the balance interval sum exactly to
+   closing minus opening, in cents (proposal 0005 §5).
 5. Assign row keys, each including `source_account`. Where the configuration
    says the line IDs are bank-supplied, the key is the bank's ID. Otherwise the
    ID was synthesised by the converter and is not trusted as an identity: the
@@ -124,13 +135,25 @@ The cascade for one row — rules, then k-nearest-neighbour (kNN) search, then t
 large language model (LLM) tail — after the structural checks:
 
 ```
-out_of_scope?             → disposition out_of_scope, stop
+out_of_scope?             → disposition out_of_scope, stop (a staged FX leg is
+                            searched and gated again on every run, §7);
+                            on a multi-currency source it stays in review
+                            for m, s or x; on any source it is shown for m
+                            when it has a candidate, or for an evidence-only
+                            decision when evidence defers an assertion; never
+                            a create (§7)
 trade rule matches?       → trade line: decided by the trade screens of
                             proposal 0005 §18.1, not by this cascade; stop
 transfer?                 → match_existing in the source account (side booked
-                            in an earlier batch); else pairing, side choice and
+                            in an earlier batch), **provisional** until the
+                            FX-leg gate has run on the candidate's and the
+                            proposed postings (§7: if it holds the row back,
+                            the match needs `m`); else pairing, side choice and
                             reservation after classification and the FX-leg
-                            gate, as proposal 0005 §7 defines them; stop
+                            gate, as proposal 0005 §7 defines them (match or
+                            not, the row goes through classification below,
+                            then the gate decides whether a match needs `m`,
+                            then pairing)
 creditor-ID rule fires?   → account or split spec, method=rule
 document-keyed rule fires? → account or split spec, method=rule
 ambiguity flag?           → the row stays `?` whatever proposes below
@@ -154,8 +177,9 @@ threshold → `queue`. Before any `create`, the row's **source** account is
 searched within ±5 days for a posting of the same amount and currency in an entry that
 is not already claimed for that source account: unique → `match_existing`;
 ambiguous → `queue` (with the trade screens of proposal 0005 §18.1 on top). An entry is **claimed for a source account** when
-another staged row of that account, still pending, approved or applied, created
-it or matched it; a row's own `matched_entry` never excludes its own candidate,
+another staged row of that account (on a multi-currency source: of that
+account and currency, proposal 0005 §8.2), still pending, approved,
+unverified or applied, created it or matched it; a row's own `matched_entry` never excludes its own candidate,
 and a rejected or skipped row releases its claim. An `autobook-id` (the metadata
 key under which a created entry holds its proposal ID) does not by itself
 exclude an entry: the second side of a transfer matches the entry the first
@@ -228,8 +252,9 @@ whole or not at all.
    again: exactly one candidate must remain, the row's `matched_entry`, in an account
    with no orphaned claim. Matched rows, rows the trade screens govern and
    rows the FX-leg gate touches are checked as proposal 0005 §7, §10.3 step 3
-   and §18.1 say instead. A row the user rebound (proposal 0005 §8.2) must
-   instead have its recorded entry pass the predicate, unclaimed by another row. A row that fails is queued, and the batch goes on without it.
+   and §18.1 say instead. A **chosen match** (proposal 0005 §8.2: an orphan
+   rebind, a trade-screen choice or a §7 FX confirmation) is held to the
+   chosen-match conditions there instead. A row that fails is queued, and the batch goes on without it.
    **A batch with no created rows** (only matched rows) writes nothing: steps
    4 and 5 are skipped, no journal or pre-image is made, and the ledger is
    loaded again and steps 6 and 7 run against that fresh load, immediately
@@ -257,9 +282,9 @@ whole or not at all.
      approved date, accounts and amounts.
    - A **matched** row wrote nothing, so its ID is not looked for. Its recorded
      entry must still be present, and the search, run again, must still find
-     exactly one candidate: that entry. A row the user rebound (proposal 0005
-     §8.2) instead needs its recorded entry to pass the predicate, unclaimed by
-     another row; other candidates may remain, since the user chose among them.
+     exactly one candidate: that entry. A **chosen match** (proposal 0005 §8.2,
+     every `m`) is held to the chosen-match conditions instead; other
+     candidates may remain, since the user chose among them.
      Rows the trade screens govern are read back as proposal 0005 §18.1 says.
 7. **Assert.**
    - The load reports no error that step 1 did not report.

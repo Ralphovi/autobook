@@ -54,10 +54,12 @@ What is true regardless of the choice:
 We will bring **securities transactions** and **postings in a currency other than the
 account's** into Autobook's scope, in three phases, each a build step of its own:
 
-1. **S1, the cash side (v1).** Trade, fee, dividend, withholding-tax and interest lines on a
-   cash or settlement statement are ordinary statement lines. A trade line is booked to a
-   **clearing account** that the configuration names per broker. These are plain
-   two-posting, one-currency entries; the entry format does not change; apply additionally checks a trade create's clearing destination and two-posting shape, and the candidates of the rows the trade screens govern, trade lines and lines whose candidate is a trade (proposal 0005 §18.1).
+1. **S1, the cash side (v1).** It is built with the correlation step (build step 4, order 7
+   in proposal 0005 §16), before anything is written. Trade, fee, dividend, withholding-tax
+   and interest lines on a cash or settlement statement are ordinary statement lines. A trade line is booked to a
+   **clearing account** that the configuration names per broker settlement source (one each,
+   never shared, proposal 0005 §7). These are plain
+   two-posting, one-currency entries; the entry format does not change; apply additionally checks a trade create's clearing destination and two-posting shape, the candidates of the rows the trade screens govern, and the settlement evidence of **every** row of a settlement account (proposal 0005 §18.1).
 2. **S2, the units side.** Investment statements (OFX `INVSTMTRS`, produced by the driver
    like every other OFX file) are a second kind of input. A purchase or sale is booked as a
    change of units at cost in the investment account against the clearing account, which
@@ -74,8 +76,9 @@ The constraints that keep "the books must be correct at the end" true:
   ledger already holds.
 - Autobook MUST NOT write `price` or `commodity` directives, and MUST NOT choose a booking
   method. Commodities, their ISINs and the booking method are the user's, declared in the
-  ledger. A security whose ISIN the ledger does not declare as a commodity is an admission
-  failure for the investment statement, re-checked when the statement is handed over again.
+  ledger. A security the statement names neither by an ISIN nor by an identifier the user
+  declares on a commodity (proposal 0005 §18.2), or by one that resolves to no commodity or
+  to more than one, is an admission failure for the investment statement, re-checked when the statement is handed over again.
   Cash statements are admitted as proposal 0005 §5 says; their currencies need no
   `commodity` directive.
 - A sale MUST name the lots it reduces explicitly, as the ledger's own booking method would
@@ -86,11 +89,22 @@ The constraints that keep "the books must be correct at the end" true:
   the stated total exactly is a fact to establish in milestone B0, before any writer code.
 - Corporate actions (splits, mergers, spin-offs, transfers of units between brokers) and
   any investment transaction S2 does not book are queued for the user. The one exception
-  is an event the cash booking fully represents (income with no effect on units): it is
-  left to the settlement statement once its settlement line is applied, and returns to the
-  queue if that line is undone.
-- Until a phase's build step lands, the lines it would book keep the disposition
-  `out_of_scope`, as now: the scope grows only with the code that books it. An investment
+  is an event the cash booking fully represents (income with no effect on units or cost
+  basis, and not
+  an explicit reversal or correction or the target of one, resolved or not, which stay in
+  review): it is
+  left to the settlement statement only while a settlement line it is reconciled with
+  exclusively is applied and its entry is still in the ledger unchanged, and returns to
+  the queue as soon as that stops holding (an undo, a rebind, a rejection, an edit or a
+  deletion; proposal 0005 §18.2).
+- Until S2's or FX's build step lands, the lines it would book are held back: they keep
+  the disposition `out_of_scope`, except as proposal 0005 §7 decides for FX legs (queued
+  as a possible FX leg when a model guessed the destination, or matched to an entry the
+  user wrote by hand). The scope grows only with the
+  code that books it. S1 is
+  different: settlement lines are ordinary lines in every step, so before S1 lands they
+  are staged and reviewed as ordinary rows, and adding the trade rules proposes them
+  again through the version tuple (proposal 0005 §18). An investment
   statement, which the parser cannot read before S2, is rejected whole at admission
   instead, so it is checked again from the start when handed over after S2 lands.
 
@@ -98,7 +112,7 @@ S1 is specified in proposal 0005 §18. S2 and FX each get a proposal of their ow
 their build step, bound by the constraints above and by the guarantees proposal 0005 §18
 lists for them (one-to-one reconciliation of each trade with its cash side, matches on the
 whole trade, no dropped correction, nothing left out of review); until such a proposal is
-accepted, its lines stay `out_of_scope`. The alternatives weighed were to keep both
+accepted, its lines are held back as the phase rule above says. The alternatives weighed were to keep both
 exclusions (rejected for the reasons in Context), to take only the cash side (rejected: the
 units would stay hand work and the clearing account would never be checked), and to book
 units from broker PDF documents parsed by Autobook (rejected: Autobook reads only OFX, and

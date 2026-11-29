@@ -152,8 +152,14 @@ one does not produce an error — it produces a wrong ledger.
 - **Only an admitted statement is skipped on its checksum.** A rejected one is
   checked again when handed over again.
 - **A statement is admitted whole or not at all.** A statement that fails any
-  admission check (parse, a line without date, amount or currency, an unknown
-  account ID, a currency the ledger account does not declare, lines that do not
+  admission check (parse, a correction or reversal record on a bank, card or
+  settlement statement — proposal 0005 §5 — a line without date, amount or currency — from S2,
+  amount and currency are required of a cash record only; a valid
+  unit-only investment record still needs its date, and is admitted and
+  queued, proposal 0005 §18.2 — an unknown
+  account ID, a currency the ledger account does not declare — from S2, for
+  an investment statement, a cash currency none of the source's clearing
+  accounts holds, proposal 0005 §18.2 — lines that do not
   add up to the stated balances, an overlap the rule cannot resolve, a repeated bank ID whose date, amount or
   currency differs from the staged line, a bank ID twice in one statement —
   both only where the IDs are bank-supplied) is
@@ -224,10 +230,12 @@ one does not produce an error — it produces a wrong ledger.
   complete calculation is proposal 0005 §10.3 step 7, and it is the one to
   implement. A line
   not yet applied that has any match candidate may already be in the ledger:
-  then (counting only candidates dated by the closing date) the closing-balance assertion is deferred and reported, never failed
+  then (counting only candidates dated by the closing date, and leaving out
+  exactly the entries a recorded "unrelated" judgement for that line covers,
+  by canonical identity and review fingerprint, proposal 0005 §18.1) the closing-balance assertion is deferred and reported, never failed
   and never satisfied by marking the line applied. Where the bank's balance
   carries a time before the end of the day and the account has any movement
-  on that date, the assertion is likewise deferred ("intraday cutoff"): a
+  in that balance's currency on that date, the assertion is likewise deferred ("intraday cutoff"): a
   date-only ledger cannot say which of that day's movements the bank counted.
 - **Money is exact.** Amounts are `Decimal` built from **integer cents** and
   printed with exactly two decimals. Never floats, in any code path, including
@@ -266,16 +274,18 @@ one does not produce an error — it produces a wrong ledger.
   account, for an entry whose net movement in that account (the sum of its
   postings there) equals the row's amount **and currency** (an account
   may hold several currencies; the number alone is not a match), and its candidates are entries not already claimed **for that
-  source account**: an entry is claimed for an account when a staged row of
-  that account created it (its proposal ID, once applied) or matched it
+  source account** (per account and currency on a multi-currency source,
+  proposal 0005 §7, §8.2): an entry is claimed for an account when a staged row of
+  that account created it (its proposal ID, once applied or while
+  `unverified`) or matched it
   (`matched_entry`); the claim lookup covers both. An `autobook-id` alone does not exclude
   an entry, or the second side of a transfer could never match the entry the
   first side created. An ambiguous or
   absent match is queued; never guess between candidates. Do not filter on
   whether the user has asserted a balance since.
 - **A pending match claims too.** An entry is claimed by another row's
-  `matched_entry` from proposal on, while that row is `pending`, `approved` or
-  `applied` (a row never excludes its own candidate; a rejected or skipped row
+  `matched_entry` from proposal on, while that row is `pending`, `approved`,
+  `unverified` or `applied` (a row never excludes its own candidate; a rejected or skipped row
   releases its claim), not only by a validated `applied_entry`,
   so two pending rows can never select the same entry.
 - **A live journal blocks `propose` and `decide`.** `propose`, and a `decide`
@@ -312,10 +322,12 @@ one does not produce an error — it produces a wrong ledger.
   and every split posting except the source posting, is another account; the
   parser rejects such an edit (exit 5), a classifier proposing it is queued,
   apply step 3 queues the row, and the read-back requires exactly one posting
-  in the source account. Otherwise `-x + x = 0` hides the bank movement from
+  in the source account (v1 cash rows; S2 lot postings sum to the approved
+  unit reduction, proposal 0005 §18.2). Otherwise `-x + x = 0` hides the bank movement from
   every balance check.
 - **A matched hand-written entry is identified by its content hash**, excluding
-  metadata and file position. Never by file and line: both move whenever anything above the
+  metadata and file position, field-delimited (not Beancount's `hash_entry`,
+  proposal 0005 §8.2). Never by file and line: both move whenever anything above the
   entry is edited.
 - **A transfer is booked once.** Every transfer row goes through a
   source-account `match_existing` search *before* classification. When both
@@ -329,7 +341,10 @@ one does not produce an error — it produces a wrong ledger.
   be booked. A line is also checked amount-independently against entries
   Autobook already booked from another account's line into this account (same
   sign, within the window, not yet matched here); one found queues the line
-  ("transfer amounts disagree") instead of booking a second transfer. `transfers_pending` is recorded at proposal,
+  ("transfer amounts disagree") instead of booking a second transfer — unless
+  the user approved a create over exactly that shown entry (bound to its
+  review fingerprint; a new or changed entry queues it again, proposal 0005
+  §7). `transfers_pending` is recorded at proposal,
   and apply queues the second of two created rows that are one transfer's two
   sides — compared by net movement per account and currency, so a split with
   a fee leg, or two legs to the same account, is caught. The owned path must be
@@ -350,7 +365,10 @@ one does not produce an error — it produces a wrong ledger.
   waits ("pending transfer") while the fee-bearing side is still undecided. Apply also searches again, in both accounts against the live ledger,
   for every created row whose destination, or any split posting, is one of
   the user's own accounts (split postings summed per account and currency), and queues it
-  if a search finds a candidate (trade-screen rows: proposal 0005 §18.1). This
+  if a search finds a candidate (trade-screen rows: proposal 0005 §18.1; a
+  create the user approved over exactly the shown candidates passes for
+  those, bound to their review fingerprints, while a new or changed one
+  queues it, §10.3 step 3). This
   screen ignores claims: an
   entry already claimed in that account still queues the row, though it never
   becomes the row's match. The second
@@ -431,7 +449,8 @@ one does not produce an error — it produces a wrong ledger.
   removed IDs are absent, the owned file is the previous content minus exactly
   the removed spans, balances moved by minus the removed postings); the journal
   records the operation so recovery never validates an undo with apply's checks.
-  Undo refuses while a row outside the batch still has a `matched_entry` equal
+  Undo refuses while a row outside the batch (`pending`, `approved`,
+  `unverified` or `applied`) still has a `matched_entry` equal
   to a proposal ID it would remove (a transfer's second side); that row is
   undone or rejected first. Undoing a matched row releases its claim
   (`matched_entry` moves to the audit-only `released_entry`).
@@ -565,7 +584,8 @@ hands over OFX files.
   it gets in the ledger, each on a line carrying the row's ID and a posting
   number, the source posting included. Destination accounts may be
   changed and are checked against the live chart of accounts; amounts and the
-  source account may not.
+  source account may not, nor the clearing destination of a recognised trade
+  line (an edit of it aborts the parse, exit 5, proposal 0005 §18.1).
 - **Parse by ID, never by position.** Reordering, deleting, or sorting the review
   file must not misalign rows. An unknown ID is an error, not a guess; so is
   an ID that appears twice.

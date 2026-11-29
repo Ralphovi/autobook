@@ -116,18 +116,18 @@ Wire shape, implemented in `autobook.contracts` for `corpus` and `coa`:
 
 | Contract | Direction | Carries | State |
 |----------|-----------|---------|-------|
-| `corpus` | ledger package → pipeline | One row per historical transaction with exactly two postings, one of them in a configured source account, both in the same currency, neither with a cost or a price: `(raw memo, amount_cents, sign, source_account, destination_account, post_date)`, every one with provenance `observed`. `corrected` rows never come from the ledger; the pipeline adds them from staging. | Implemented, version 1, unchanged |
+| `corpus` | ledger package → pipeline | One row per historical transaction with exactly two postings, one of them in a configured source account, both in the same currency, neither with a cost or a price, and none in a commodity the ledger declares as a security (proposal 0005 §4.4; the wire format is unchanged, only eligibility): `(raw memo, amount_cents, sign, source_account, destination_account, post_date)`, every one with provenance `observed`. `corrected` rows never come from the ledger; the pipeline adds them from staging. | Implemented, version 1, unchanged |
 | `coa` | ledger package → pipeline | The live account list. Per account: the path (a component list); the root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, whatever the ledger's root names are); the date of its `open` directive; the date of its `close` directive, or null; the currencies its `open` directive allows (empty means any). | Designed. The implemented version 1 has the GnuCash-shaped fields above |
-| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its **content hash**, claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search. The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1). | Designed, not implemented |
-| `apply-in` | pipeline → ledger package | Approved rows: `proposal_id`, disposition, source and destination accounts (or split specification), `amount_cents`, currency, date, narration, optional document URL, optional match hash; for a match how it was decided, and for every trade-screen create its candidate baseline, an empty set distinct from none (proposal 0005 §18.1). | Designed, not implemented |
-| `positions` (S2) | ledger package → pipeline | Per investment account and commodity: units on a date, lots with cost and date, the booking method, each commodity's ISIN. With S2, `apply-in` also carries units, commodity, cost or price and the lots reduced (proposal 0005 §4.4, §18). | Planned with S2 |
+| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its claim key (the `autobook-id` if it has one, else the content hash), its **content hash** and its review fingerprint (what approvals bind to, proposal 0005 §18.1), claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search; for every settlement account also its settlement-window evidence: every entry in the window moving that account, trade evidence or ordinary, at any amount, claim-blind, independent of the exact-match filter (proposal 0005 §18.1). The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1).  Also, per source account and per searched destination leg into one of the user's accounts (unimported ones included), the raw, claim-blind movements for §7's amount-independent transfer screen in each line's window, in that account's own sign and currency, as a list of occurrences (each with its `autobook-id`, fingerprint and the ID's ledger-wide count; proposal 0005 §4.4).| Designed, not implemented |
+| `apply-in` | pipeline → ledger package | Approved rows: `proposal_id`, disposition, source and destination accounts (or split specification), `amount_cents`, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided and its canonical identity; and every check input apply, read-back and recovery need, all journaled: approval baselines, FX gate inputs and results, the clearing-account registry, the claims and claim fingerprints the screens rely on, the holds in force and the closing-balance inputs (proposal 0005 §4.4, which points to the `apply-in` specification for the field-by-field list). | Designed, not implemented |
+| `positions` (S2) | ledger package → pipeline | Per investment account and commodity: units on a date, lots with cost and date, the booking method, each commodity's ISIN and any declared `ofx-secid:`. With S2, `apply-in` also carries units, commodity, cost or price and the lots reduced (proposal 0005 §4.4, §18). | Planned with S2 |
 | `apply-out` | ledger package → pipeline | Per row `{proposal_id, entry, status}`, where `applied` is reported only after the read-back and every assertion have passed; per batch the assertion results. | Designed, not implemented |
 
 A **content hash** identifies an entry the user wrote by hand, which has no
 permanent identifier: its file and line move whenever anything above it is
 edited. The hash covers date, flag, payee, narration, tags, links and postings,
-and excludes metadata and position (Beancount's `hash_entry` with
-`exclude_meta=True`; proposal 0005 §8.2).
+and excludes metadata and position, field-delimited (not Beancount's
+`hash_entry`; proposal 0005 §8.2).
 
 The `match_existing` search runs in the pipeline, over the `existing` contract,
 so that a row can be queued as a pending transfer and the review file can show
@@ -156,11 +156,14 @@ job (section 5.4).
   plugin's name and version. It is recorded with the statement and is part of
   the version tuple (section 8.3): a changed producer string means a converter
   was updated, which can change every memo without any Autobook code changing.
-- The **configuration** binds a file to the ledger. Per source it names the OFX
-  account ID, the ledger account (the *source account*), whether the line IDs
+- The **configuration** binds a file to the ledger. Per source it names the
+  qualified OFX account identity (the account ID with its institution
+  qualifier, for a credit card the configured issuer matched against the
+  sign-on `ORG`/`FID`, and from S2 the investment `INVACCTFROM` identity;
+  proposal 0005 §4.5 and §18.2 are authoritative), the ledger account (the *source account*), whether the line IDs
   are bank-supplied or synthesised, the statement currency or currencies, the
   normalisation profile, `paypal_mode` where relevant, and for a broker the
-  clearing account (proposal 0005 §4.5, §18.1). Autobook cannot learn any of these from
+  clearing account, a replaced one kept as retired (proposal 0005 §4.5, §7, §18.1); and `known_currencies`, commodities the user declares to be currencies beyond the statement currencies (§18.1); from S2 the investment account, the gains account and where fees go, and from FX the account pairs that may transfer between currencies (phase-gated, proposal 0005 §4.5). Autobook cannot learn any of these from
   the file. Today the implemented normaliser reads its account-to-profile
   mapping from its own `accounts.toml` (below).
 
@@ -179,12 +182,16 @@ whole or not at all** (proposal 0005 §5). It is rejected, with the reason
 recorded and no line staged, if:
 
 - the file does not parse as OFX;
-- a line lacks a date, an amount or a currency, or an amount is not a whole
+- a line lacks a date, an amount or a currency (from S2, amount and
+  currency only for cash records; a valid unit-only investment record still
+  needs its date, proposal 0005 §18.2), or an amount is not a whole
   number of cents;
 - the account ID is not in the configuration;
 - the statement's currency, a line's, or a stated balance's is not one the
   ledger account's `open` directive declares, or not one the configuration lists for that
-  source (the FX-leg gate relies on that list, proposal 0005 §7);
+  source (the FX-leg gate relies on that list, proposal 0005 §7); for an
+  investment statement, from S2, the source's clearing accounts replace both
+  checks (proposal 0005 §5, §18.2);
 - it is an investment statement, which v1 cannot parse (proposal 0005 §18);
 - the lines do not add up to the statement's balances, where it states them
   (the **balance check**);
@@ -560,7 +567,12 @@ Assigns each row exactly one of `create | create_split | match_existing |
 out_of_scope | queue`. Out-of-scope rows (lines a phase of proposal 0005 §18
 would book before its build step lands, and investment-statement events that S2
 leaves to an applied cash line; S1 settlement lines are ordinary lines) are recorded and visible but excluded from the queue and
-from coverage and drift metrics.
+from coverage and drift metrics — except a row on a multi-currency source
+account, which stays in the review (`m`, `s`, `x`; no create) while still
+excluded from the metrics (proposal 0005 §7), and a row the FX-leg gate
+holds back on any source, which is shown with `m` when it has a candidate
+and for an evidence-only decision on its exact candidates and settlement
+evidence (no create; proposal 0005 §7, §18.1).
 
 **`queue`** means the row is shown for review as `?`, neither booked nor lost,
 and counted as outstanding in the balance check. A queued row carries its
@@ -618,8 +630,9 @@ Generates a `git rebase -i`-style text file listing the batch's in-scope rows.
 it lives and opens the editor. The file holds counterparty names, so it should
 be private to the user and short-lived. Each row has a status: `a` accept, `?`
 needs a decision, `s` skip, `x` reject (recorded as a negative example), and
-`m` on a listed candidate line under an orphaned row or a row the trade
-screens queued (proposal 0005 §8.2, §18.1). Rows
+`m` on a listed candidate line for a chosen match: an orphaned row, a row the
+trade screens queued, a §7 FX confirmation, or any line of a multi-currency
+source account (proposal 0005 §7, §8.2). Rows
 that passed the gates are pre-marked `a`; everything else is `?`. **Saving the
 file is the user's approval of every row marked `a` in the saved file**, with
 the account, amount, currency and date shown. Every row shows its currency.
@@ -713,18 +726,29 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
           disposition, queue_reason,
           proposed_account, confidence, method, rule_id,  -- method: rule | knn | llm
           approved_account,               -- create only: the destination as saved; what apply books
-          proposed_splits,                -- create_split only: every posting, account and cents
+          proposed_splits,                -- every proposed posting, account and cents: for a split, and for a row
+                                          -- the FX-leg gate excluded (it still counts as a counterpart, proposal 0005 §7)
           approved_splits,                -- create_split only: the postings as saved; what apply books
           matched_entry,                  -- match_existing: the candidate found at proposal
           released_entry,                 -- the matched_entry an undo released; audit only
-          match_source,                   -- search | rebound (the user chose it for an orphaned row)
-          status,                         -- pending|approved|skipped|rejected|applied
-                                          -- skipped releases the row's claim; it returns as `?` next time
+          match_source,                   -- search | rebound (orphaned row) | chosen (trade-screen choice, proposal 0005 §18.1)
+          status,                         -- pending|approved|skipped|rejected|applied|unverified
+                                          -- skipped releases the row's claim; it returns as `?` next time;
+                                          -- unverified keeps its claim and approval evidence until resolved (proposal 0005 §10.4)
           applied_entry,                  -- set only after validation: created: the proposal ID;
                                           -- matched: = matched_entry
+          applied_hash,                   -- the validated entry's review fingerprint (proposal 0005 §18.1)
           batch, human_correction,
           doc_id, doc_match, doc_candidates,  -- proposal 0002: linked bill, linked|weak|ambiguous|none, count
           classifier_version, normaliser_version, ts)
+
+correction_holds(hold_id PK, ofx_identity, checksum, ts)  -- a rejected cash correction's source hold; no clearing path in v1/S1; full shape: proposal 0005, open question
+
+clearing_accounts(account PK, source_account, currency, state)  -- every clearing account ever configured; active | retired (proposal 0005 §7)
+
+reviews(review_id PK, version_tuple, row_revisions, ts,
+        gate_results,                     -- per row and leg: account, currency, FX-leg gate result shown (proposal 0005 §7)
+        baselines)                        -- per row, every approval baseline shown (§18.1); kept on unverified rows for resolve
 
 transfers_pending(counterpart_account, amount, currency, window_start, window_end,
                   proposal_id)            -- first side of a cross-batch transfer
@@ -777,8 +801,8 @@ milestone B0, as a spike that emits `coa` and `corpus` from a synthetic ledger
 | Component | Responsibility |
 |-----------|----------------|
 | **Reader** | Loads the whole ledger through Beancount's loader and produces `corpus`, `coa` and `existing`: accounts with their `open` and `close` dates and currencies, existing Autobook IDs, match candidates with content hashes, the root-name options, the SHA-256 of every loaded file, and the load's errors. Every assertion goes through it. |
-| **Writer** | `autobook init` creates the owned file with its header and prints the `include` line for the user to add. **Apply**, for a batch of approved rows: (1) *read* — re-hash every kept pre-image (a changed one is a displaced save), then load the ledger; the owned file must be among the loaded files, with root-name options matching the main file's, otherwise exit code 4; (2) *filter* — drop rows whose proposal ID is already in the ledger, and matched rows that already have an `applied_entry` still present (a matched row approved for the first time has only a `matched_entry` and goes on); (3) *check each row* — both accounts open on its date, its currency declared on the source account and allowed on the other, postings in whole cents summing to exactly zero, and no posting but the source posting in the source account (matched rows, trade-screen rows and FX-gated rows: proposal 0005 §7, §10.3 step 3, §18.1); for a matched row the search again, which must find exactly one candidate, the recorded entry, in an account with no orphaned claim (a rebound row: the recorded entry passes the predicate, unclaimed; a user-chosen match: proposal 0005 §18.1); a row that fails is queued; a batch with only matched rows skips (4) and (5), makes no journal or pre-image, and is validated against a fresh load taken immediately before staging is updated: the search must still find each recorded entry, and no ledger file and no kept pre-image may have changed since step 1; (4) *render* the entries; the new content is the current owned file plus the entries; (5) *compare, then replace* — re-hash every ledger file and every kept pre-image; if any differs from step 1, stop with exit code 4 and write nothing; otherwise write the batch journal and make it durable, write a temporary file in the same directory (created `0600`, then given the owned file's mode, checked with `fstat` along with the owner; an owned file with an ACL or extended attributes is refused) and `fsync` it, **compare again** — every ledger file, the resolved include set and every kept pre-image, immediately before the exchange; any change is exit code 4 — then **exchange** it with the owned file in one atomic step (`renameat2` with `RENAME_EXCHANGE`) and `fsync` the directory. Never a plain rename: after the exchange the swapped-out content is hashed, and if it is not the content the batch was rendered from, a save got in, so the writer exchanges back, writes nothing and exits with code 4. The exchange back is checked the same way; if the file was saved again in between, every version is kept as a file beside the journal and the conflict is reported. A displaced version is never deleted. Where the exchange is unavailable, the writer refuses (exit 4). Then read-back and assertions, below. `match_existing`: nothing is created and nothing is written. |
-| **Read-back** | Loads the ledger again after the replace. Every created row's proposal ID must appear exactly once, with the approved date, accounts and amounts, and exactly one posting in its source account. A matched row wrote nothing, so its ID is not looked for: its recorded entry must still be present, and the search, run again, must still find exactly one candidate: the recorded entry (a row the user rebound instead needs its recorded entry to pass the predicate, unclaimed, but need not be the only candidate; trade-screen rows: proposal 0005 §18.1). A row is reported `applied` (in `apply-out`, and in staging) only after the read-back and every assertion have passed. |
+| **Writer** | `autobook init` creates the owned file with its header and prints the `include` line for the user to add. **Apply**, for a batch of approved rows: (1) *read* — re-hash every kept pre-image (a changed one is a displaced save), then load the ledger; the owned file must be among the loaded files, with root-name options matching the main file's, otherwise exit code 4; (2) *filter* — drop rows whose proposal ID is already in the ledger, and matched rows that already have an `applied_entry` still present (a matched row approved for the first time has only a `matched_entry` and goes on); (3) *check each row* — both accounts open on its date, its currency declared on the source account and allowed on the other, postings in whole cents summing to exactly zero, and no posting but the source posting in the source account (matched rows, trade-screen rows and FX-gated rows: proposal 0005 §7, §10.3 step 3, §18.1); for a matched row the search again, which must find exactly one candidate, the recorded entry, in an account with no orphaned claim (a **chosen match**, proposal 0005 §8.2 — orphan rebind, trade-screen choice or §7 FX confirmation — is held to the chosen-match conditions instead); a row that fails is queued; a batch with only matched rows skips (4) and (5), makes no journal or pre-image, and is validated against a fresh load taken immediately before staging is updated: the search must still find each recorded entry, and no ledger file and no kept pre-image may have changed since step 1; (4) *render* the entries; the new content is the current owned file plus the entries; (5) *compare, then replace* — re-hash every ledger file and every kept pre-image; if any differs from step 1, stop with exit code 4 and write nothing; otherwise write the batch journal and make it durable, write a temporary file in the same directory (created `0600`, then given the owned file's mode, checked with `fstat` along with the owner; an owned file with an ACL or extended attributes is refused) and `fsync` it, **compare again** — every ledger file, the resolved include set and every kept pre-image, immediately before the exchange; any change is exit code 4 — then **exchange** it with the owned file in one atomic step (`renameat2` with `RENAME_EXCHANGE`) and `fsync` the directory. Never a plain rename: after the exchange the swapped-out content is hashed, and if it is not the content the batch was rendered from, a save got in, so the writer exchanges back, writes nothing and exits with code 4. The exchange back is checked the same way; if the file was saved again in between, every version is kept as a file beside the journal and the conflict is reported. A displaced version is never deleted. Where the exchange is unavailable, the writer refuses (exit 4). Then read-back and assertions, below. `match_existing`: nothing is created and nothing is written. |
+| **Read-back** | Loads the ledger again after the replace. Every created row's proposal ID must appear exactly once, with the approved date, accounts and amounts, and — for a v1 cash row — exactly one posting in its source account (an S2 sale's lot postings: proposal 0005 §18.2). A matched row wrote nothing, so its ID is not looked for: its recorded entry must still be present, and the search, run again, must still find exactly one candidate: the recorded entry (a chosen match, proposal 0005 §8.2, is held to the chosen-match conditions instead and need not be the only candidate). A row is reported `applied` (in `apply-out`, and in staging) only after the read-back and every assertion have passed. |
 | **Assertions** | After the read-back: (a) the load reports no error that the first load did not report; (b) the owned file's hash is exactly the rendered content's (an edit inside the appended entries is a conflict, kept, exit code 4), and no other ledger file changed; (c) the balance of every account the batch wrote postings to moved by exactly the sum of those postings, and no other account's balance moved (a matched row writes none and moves nothing); (d) where the statement states a closing balance, the account's balance in the staged `balance_currency` at the end of the staged `closing_balance_date` equals that closing balance minus the account's staged lines up to that date not yet applied, from every admitted statement, with the cutoff, candidate and deferral rules of proposal 0005 §10.3 step 7. **On any failure of the read-back or an assertion**, the writer restores the previous content of the owned file (only if the file still holds exactly what the replace wrote), exits with code 6 and marks nothing applied. |
 | **Undo** | Removes an entry only if its `autobook-id` is the proposal ID of a staged row with disposition `create` or `create_split` in that batch **and** the entry is in the owned file, asserting both before each removal. It removes exactly that entry's lines, through the same compare-then-replace and read-back as apply. An entry the user edited is still removed, with its differences listed before confirmation. Undo of a matched row changes staging only. |
 
@@ -908,7 +932,7 @@ editor or another program (proposal 0005 §4.2).
 | `autobook review-file` | Write the review file to standard output | read (account list) |
 | `autobook decide --from FILE` | Parse a saved review file and record its decisions to staging; `--check` parses only | read (account list) |
 | `autobook apply --from FILE` | `decide`, then book the approved rows: write, read back, assert | **write** |
-| `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` | **write** |
+| `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` — except a batch holding an S1 trade create, whose confirmation `--yes` cannot bypass (proposal 0005 §18.1): non-interactively it refuses without writing | **write** |
 | `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |
 | `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed. | read |
 | `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |

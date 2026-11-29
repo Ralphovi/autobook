@@ -171,10 +171,10 @@ the driver, the user or paperless already does a job, Autobook leaves it there.
 - **In scope in phases:** securities transactions and postings in a currency
   other than the account's (ADR-0006, proposal 0005 §18). The cash side of
   trades is v1 (S1); the units at cost (S2) and priced postings (FX) are later
-  build steps (section 9). Until a phase lands, the lines it would book get the
-  disposition `out_of_scope` and are kept out of the coverage and drift
-  metrics; an investment statement, which v1 cannot parse, is rejected whole
-  instead.
+  build steps (section 9). Until a phase lands, the lines it would book are
+  held back as proposal 0005 §1 and §7 say (mostly `out_of_scope`, kept out of
+  the coverage and drift metrics); an investment statement, which v1 cannot
+  parse, is rejected whole instead.
 - **Deferred beyond v1:** booking without a person saving the review file
   **[DEFERRED]** — approval is a save of the review file, however the driver
   presents it.
