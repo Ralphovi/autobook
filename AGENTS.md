@@ -449,7 +449,8 @@ one does not produce an error — it produces a wrong ledger.
   removed IDs are absent, the owned file is the previous content minus exactly
   the removed spans, balances moved by minus the removed postings); the journal
   records the operation so recovery never validates an undo with apply's checks.
-  Undo refuses while a row outside the batch still has a `matched_entry` equal
+  Undo refuses while a row outside the batch (`pending`, `approved`,
+  `unverified` or `applied`) still has a `matched_entry` equal
   to a proposal ID it would remove (a transfer's second side); that row is
   undone or rejected first. Undoing a matched row releases its claim
   (`matched_entry` moves to the audit-only `released_entry`).
