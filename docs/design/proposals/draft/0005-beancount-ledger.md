@@ -1213,8 +1213,7 @@ the exchange, and the candidate baseline of every trade-screen create and
 the settlement evidence of every settlement-account row, matched rows
 included (§18.1: the shown sets, an empty set distinct from none), the content hash
 of every trade-screen match the user confirmed, and the trade-screen inputs
-in force (the clearing accounts, retired ones included, and the known
-statement currencies), so recovery checks against what apply checked, not
+in force (the clearing accounts, retired ones included, and the full set of known currencies used at apply: statement currencies, admitted history and `known_currencies`), so recovery checks against what apply checked, not
 against a configuration changed since. It is removed only after staging is
 updated.
 
@@ -2150,8 +2149,9 @@ to the review-file specification (below).
 - **The settlement screen.** For **every** row of a settlement account,
   trade line or not, its **settlement evidence** is the set of entries in
   that account within the match window that are trade evidence — together
-  with every entry that is settlement evidence for another staged line of
-  that account dated within this row's match window (a fee a day after the
+  with every entry found **directly** in the match window of another staged
+  line of that account dated within this row's match window (one hop only:
+  a neighbour's inherited entries are not passed on; a fee a day after the
   trade still sees the combined entry the trade sees) — at any
   amount, **claim-blind**: a claim makes an entry exclusive for matching,
   but it stays evidence for every other line (a fee or rebate may be inside
