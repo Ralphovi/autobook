@@ -414,7 +414,10 @@ issuer (sign-on `ORG`/`FID`) — or with **no readable account ID at all**
 (which holds every configured bank, card and settlement source) holds **every** configured source
 compatible with its remaining fields until its identity is established —
 the user's **attended attribution** names the one account it belongs to
-and releases only the other, provisional bindings; the attributed
+and releases only the other, provisional bindings — recorded in staging as
+the correction's resolved identity, and honoured when the rejected file is
+handed over again (still rejected) and when a compatible mapping is added,
+so neither puts a released source back on hold; the attributed
 account's hold itself is the correction's and stays, with no clearing
 path): every line of that
 source, staged before or after (a target may arrive after its correction),
@@ -2767,10 +2770,17 @@ it**: a trade's own cash rows, in the same batch or an earlier one, are
 its cash side, not a gap for it, and they stop being a gap for any other
 trade once that trade is reconciled with them): it holds **every trade in the account, purchase
 or sale, and every position assertion**, whatever its dates, until the
-user clears it — except that an unreconciled settlement trade line holds
-only trades **later in ledger order** than the trade it settles, so of two
-validated, unambiguously paired trades the earlier reconciles first and
-releases the later; the other gaps stay date-independent.
+user clears it — except that an unreconciled settlement trade line that
+is **unambiguously paired** with a staged investment trade, whose ledger
+order is therefore known, holds only trades later in ledger order than
+that trade, so of two such pairs the earlier reconciles first and releases
+the later; an unpaired settlement trade line (its investment record not
+yet arrived) blocks every trade and defers every position assertion in
+the account, since its order cannot be established; the other gaps stay
+date-independent. A trade counts as **reconciled** only while its cash
+dependency holds (§ above: unchanged, uniquely resolving); a broken one —
+the user edited its settlement entry — reopens the reconciliation and
+restores the hold.
 
 
 - **The security binding is rechecked at apply.** Apply resolves each
