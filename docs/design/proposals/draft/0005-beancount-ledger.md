@@ -1357,7 +1357,9 @@ check, changes nothing, staging included.
      remain). For a row the trade screens of §18.1
      govern, the counts of §18.1 apply: the ledger as it stands, leaving
      out only the entries this batch created that still have their review
-     fingerprint as rendered (a changed one counts).
+     fingerprint as rendered (a changed one counts), and only **in the
+     account where they are claimed** — the same account-scoped exclusion
+     in projection, read-back and recovery.
      In this search, and in recovery's, **every entry the batch just
      created counts as claimed for its own source account**, by its proposal
      ID, although its row is not yet `applied`: a new debit of the same
@@ -1797,7 +1799,9 @@ validated by its own checks, never apply's:
   (§10.3 step 7), in a live undo and in a recovered one alike.
 
 If they pass, the rows return to `pending`; otherwise the previous content is
-restored (exit 6) and the rows stay `applied`. Recovery of an undo never marks
+restored (exit 6) and each row keeps its **pre-undo** status and claim
+(`applied`, or `unverified` for a write never validated), in a live undo
+and in recovery alike. Recovery of an undo never marks
 a row applied.
 
 **A dependent match blocks undo.** The second side of a transfer may match the
@@ -3117,7 +3121,11 @@ restores the hold.
   and while that account has a lot-history gap (a rejected statement or an
   unresolved reversal, above), until it is reconciled.
 
-**What its proposal must settle:** which stated cash balance an
+**What its proposal must settle:** what evidence establishes that a cash
+row and an investment record are the same trade (a unique amount and date
+is not enough: a €100 debit may belong to another security whose record
+arrives later) — until it is settled, a trade whose pairing the evidence
+cannot establish stays queued; which stated cash balance an
 investment statement's movements reconcile to when it states several in
 one currency (subaccounts, margin); how a verified hand booking of a queued
 event (a split the user books and then rejects in review) clears the
