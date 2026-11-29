@@ -737,7 +737,7 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
           doc_id, doc_match, doc_candidates,  -- proposal 0002: linked bill, linked|weak|ambiguous|none, count
           classifier_version, normaliser_version, ts)
 
-correction_holds(ofx_identity, ledger_account — one durable row per affected account, NULL until mapped; checksum, ts)  -- a rejected cash correction's source hold; no clearing path in v1/S1 (proposal 0005 §5)
+correction_holds(hold_id PK, ofx_identity, checksum, ts) + correction_hold_accounts(hold_id, ledger_account PK, provisional)  -- a rejected cash correction's source hold; no clearing path in v1/S1 (proposal 0005 §5)
 
 clearing_accounts(account PK, source_account, currency, state)  -- every clearing account ever configured; active | retired (proposal 0005 §7)
 

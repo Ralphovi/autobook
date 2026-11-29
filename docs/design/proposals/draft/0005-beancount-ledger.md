@@ -362,8 +362,11 @@ currency it states a balance in, so an empty EUR statement still covers
 EUR; a currency only **observed** on a line is not covered: such lines are
 still checked as possible repeats (count-aware, as above), and, in
 **either arrival order** — after the bank-ID rule has matched what it can
-(a repeated bank-supplied ID with the same date, amount and currency is the
-same line, a memo change only recorded) and only for the lines it leaves — a statement that **covers** that currency over
+(with bank-supplied IDs the covering statement must contain the observed
+line's FITID — the same ID with the same date, amount and currency is the
+same line, a memo change only recorded; tuple matching is used only for
+synthesised IDs, so two lines with different FITIDs are never collapsed)
+and only for the lines it leaves — a statement that **covers** that currency over
 the same dates must account for each of them — a later covering statement
 for the observed lines already staged, and a later observing statement's
 lines against the covering statement already staged (count-aware: an observed GBP line with no counterpart in
@@ -407,7 +410,11 @@ qualified OFX identity even when no ledger account is mapped to it yet,
 and checked when a mapping is added; a correction whose identity lacks an
 optional or unestablished qualifier — `BRANCHID`, or a card statement's
 issuer (sign-on `ORG`/`FID`) — holds **every** configured source
-compatible with its remaining fields until its identity is established): every line of that
+compatible with its remaining fields until its identity is established —
+the user's **attended attribution** names the one account it belongs to
+and releases only the other, provisional bindings; the attributed
+account's hold itself is the correction's and stays, with no clearing
+path): every line of that
 source, staged before or after (a target may arrive after its correction),
 gets a new revision and is held out of booking, **and so is every create
 from another source with a posting into the held account** (a transfer
@@ -1909,17 +1916,22 @@ proposals(
 )
 
 correction_holds(
-  ofx_identity,                                -- PK part; the qualified OFX identity (§4.5), kept
-                                               -- even when no ledger account is mapped yet, or
-                                               -- unresolved (no BRANCHID, no card issuer)
-  ledger_account,                              -- PK part; one row per affected ledger account
-                                               -- (an unresolved identity binds every compatible
-                                               -- one, durably: removing a mapping later never
-                                               -- drops a binding); NULL until any is mapped, and
-                                               -- new compatible mappings are bound when added
+  hold_id,                                     -- PK
+  ofx_identity,                                -- the qualified OFX identity (§4.5), kept even when
+                                               -- no ledger account is mapped yet, or unresolved
+                                               -- (no BRANCHID, no card issuer)
   checksum, ts                                 -- the rejected file that raised it; the hold
                                                -- survives any later rejection of that file and has
                                                -- no clearing path in v1 and S1 (§5)
+)
+
+correction_hold_accounts(
+  hold_id, ledger_account,                     -- PK, both non-null: one durable row per affected
+                                               -- ledger account; an unresolved identity binds every
+                                               -- compatible mapping, new ones bound when added,
+                                               -- none dropped when a mapping is removed
+  provisional                                  -- true for a binding made only because the identity
+                                               -- is unresolved; released by attended attribution (§5)
 )
 
 clearing_accounts(
