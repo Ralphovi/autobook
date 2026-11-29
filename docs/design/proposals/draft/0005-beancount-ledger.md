@@ -1367,9 +1367,10 @@ check, changes nothing, staging included.
      **Counterpart postings.** A transfer Autobook created from another
      account's line (A's June 30 debit) puts a posting in this account dated
      on A's date, while this account's bank may credit it later (B's July 1).
-     A posting in this account dated on or before the closing date, created
-     from another account's line and not yet matched by any staged line of
-     this account, is added to the expected balance **only when admitted
+     A posting in this account **in `balance_currency`** dated on or before
+     the closing date, created from another account's line and not yet
+     matched by any staged line of this account in that currency (postings
+     in other currencies never enter this balance), is added to the expected balance **only when admitted
      statements of this account in the posting's currency cover every date
      the bank could have booked it on** (a EUR-only statement proves nothing
      about a GBP posting; and a statement **covers** a currency for this
@@ -1611,9 +1612,10 @@ current row statuses and claims on every retry, so a sibling the user
 rejected with its entry left counts again — reviewed fingerprint,
 trade-screen inputs) is kept
 in staging with the row until it is applied or rejected, so that check is
-the original one (settlement windows, and the FX gate from the current
-configuration and staging, are derived again, as at apply, and compared
-with the saved evidence and per-leg results),
+the original one (settlement windows, the FX gate from the current
+configuration and staging, and §7's amount-independent screen from the
+current staging origins and claims, are derived again, as at apply, and
+compared with the saved evidence, per-leg results and baselines),
 or `--reject ID` records it `rejected` and leaves the entry as the user's
 (giving every row it rejects, the whole S2 group included, a new revision,
 like the review file's `x`, so a saved reapproval can never become a write
