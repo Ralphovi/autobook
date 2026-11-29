@@ -234,7 +234,7 @@ starts an editor or another program.
 | `autobook review-file` | Write the review file to standard output | read (account list) |
 | `autobook decide --from FILE` | Parse a saved review file and record its decisions to staging; `--check` parses only | read (account list) |
 | `autobook apply --from FILE` | `decide`, then book the approved rows: write, read back, assert | **write** |
-| `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` | **write** |
+| `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` — except a batch holding an S1 trade create, whose confirmation `--yes` cannot bypass (§18.1): non-interactively it refuses without writing | **write** |
 | `autobook resolve BATCH --keep-current` | Clear an interrupted batch's journal while keeping the user's version of the owned file; check each row against the ledger as it stands (§10.4); `--dry-run` lists only | writes staging and the journal directory, never the ledger |
 | `autobook attribute HOLD ACCOUNT` | Record the attended attribution of a correction hold (§5): `autobook status` lists each hold with its ID and bindings; this names the one ledger account — or, for a source outside this ledger, the fully qualified OFX identity — the correction belongs to (refused unless it agrees with every qualifier the correction carries) and releases the other, provisional bindings; the attributed account stays held | writes staging (under the writer lock) |
 | `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |
@@ -1741,7 +1741,10 @@ or `--reject ID` records it `rejected` and leaves the entry as the user's
 like the review file's `x`, so a saved reapproval can never become a write
 approval),
 never creating a second one. **For an undo**, the check is
-undo's, and only for **created** rows — §18.2's S2 group check runs
+undo's, and only for **created** rows — an entry counts as gone only when
+its removal is **verified** (neither its ID nor its rendered fingerprint
+is present, and, where an edited copy cannot be ruled out, the user
+confirms attended; otherwise the journal stays open) — §18.2's S2 group check runs
 first, before any row of a reconciliation group changes: a group whose
 entries the undo removes are partly gone and partly present stays in
 conflict as a whole, none of its rows finalized, and `resolve` then reports
