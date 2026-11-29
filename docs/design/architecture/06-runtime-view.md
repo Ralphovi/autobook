@@ -94,7 +94,8 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    line's effective currency and the currency of a stated balance are ones
    that account's `open` directive declares and the configuration lists as
    that source's statement currencies (proposal 0005 §5, which the FX-leg gate
-   of §7 relies on). An investment statement is rejected (§18).
+   of §7 relies on). An investment statement is rejected until S2 lands
+   (§18).
 4. Balance check where the statement states balances: lines sum exactly to
    closing minus opening, in cents.
 5. Assign row keys, each including `source_account`. Where the configuration
@@ -165,9 +166,10 @@ currency that the account's `open` directive does not allow, or confidence below
 threshold → `queue`. Before any `create`, the row's **source** account is
 searched within ±5 days for a posting of the same amount and currency in an entry that
 is not already claimed for that source account, after the trade screens of
-proposal 0005 §18.1 (a trade line needs trade evidence; any other line whose
-candidate is a trade is queued): unique → `match_existing`; ambiguous →
-`queue`. An entry is **claimed for a source account** when
+proposal 0005 §18.1 (a trade line is matched automatically only by the rule
+in the cascade above: one candidate counted ignoring claims, unclaimed, with
+the equal and opposite clearing movement; any other line whose candidate is
+a trade is queued): unique → `match_existing`; ambiguous → `queue`. An entry is **claimed for a source account** when
 another staged row of that account, still pending, approved or applied, created
 it or matched it; a row's own `matched_entry` never excludes its own candidate,
 and a rejected or skipped row releases its claim. An `autobook-id` (the metadata

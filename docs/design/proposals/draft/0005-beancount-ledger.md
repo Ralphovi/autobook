@@ -484,7 +484,9 @@ accounts appears in two statements. Booking both sides double-books.
   of at most one configured source (a second mapping is a configuration
   error, exit 2), because dedup keys bank IDs by source account (§5); for the
   same reason a ledger account whose staging holds statements of one
-  qualified OFX identity is never remapped to another (exit 2). A clearing
+  qualified OFX identity is never remapped to another, nor that identity
+  to another ledger account (exit 2), so an account's currency history
+  stays with it. A clearing
   account is never also a source (exit 2). A clearing account that is
   replaced is kept in the configuration as **retired**: never a destination
   again, but still trade evidence (§18.1), so older trades booked to it stay
@@ -504,7 +506,8 @@ accounts appears in two statements. Booking both sides double-books.
     alone do not say which one this transfer settled in, two conversions can
     look like two same-currency pairs, and the review file cannot express a
     conversion, so approving it with `a` cannot make it right. It resolves
-    only by matching an entry the user wrote (below), or through FX;
+    only by matching an entry the user wrote (below), or as the FX proposal
+    decides (it must settle these too, §18.3), never by ordinary pairing;
   - a posting into an asset or liability account that is **not** a
     configured source and has no admitted statements in staging (where the row also touches a multi-currency account,
     the rule above decides: `out_of_scope`) — one of the user's accounts whose statements are not
@@ -2154,7 +2157,8 @@ row. FX books it once, from the canonical side, with both observed amounts:
   `ORIGCURRENCY` is not turned into a priced posting.
 
 **What its proposal must settle:** the pairing predicate and how the approval
-is bound to both lines; the currency checks per posting (a posting's own
+is bound to both lines; whether same-currency transfers touching a
+multi-currency account (out of scope in v1, §7) can be paired, and how; the currency checks per posting (a posting's own
 currency on its account; a price's currency on the cash posting that balances
 it); fees inside a conversion; the review-file rows; and its graduation tests.
 
