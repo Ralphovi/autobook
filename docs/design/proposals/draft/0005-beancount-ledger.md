@@ -825,7 +825,10 @@ accounts appears in two statements. Booking both sides double-books.
   line, with a posting in this line's account **in the line's currency** of
   the same sign, within the window, not yet matched by a **validated**
   match of any line of this account in that currency (claims per account
-  and currency, §8.2; a provisional claim does not hide it). Such an entry is a
+  and currency, §8.2; a provisional claim does not hide it, and neither
+  does a validated one when the entry's canonical identity resolves to more
+  than one ledger entry: a copy with its `autobook-id` intact stays
+  visible). Such an entry is a
   possible first side, and the line is queued ("transfer amounts disagree")
   for the user to resolve, never booked as a new transfer. A create the
   user approved over exactly that shown entry (§18.1's
@@ -1688,7 +1691,8 @@ rejected with its entry left counts again, and a sibling still
 before any exclusion, so the row being resolved stays `unverified` while it
 lasts — unless both are resolved **jointly**: the atomic commit set is the
 smallest set of `unverified` rows that hold each other (siblings whose
-writes are each other's hard hold, together with §18.2's S2 reconciliation
+writes **or matched entries** are each other's hard hold — both legs of a
+hand-written FX transfer claiming one entry included, together with §18.2's S2 reconciliation
 groups they belong to); `resolve` checks that set together, which lifts only the `unverified` hard hold
 between them — every screen keeps its own exclusions exactly as at
 read-back (§18.1: a sibling's write is left out only where it is claimed,
@@ -2868,9 +2872,11 @@ restores the hold.
   once, either on the cash side or in the trade, never both. A clearing
   account that nets to zero in aggregate is not evidence; an unpaired or
   disagreeing trade is reported individually. Before an S2 **create**, any
-  existing entry **within the match window** that either moves the trade's
-  clearing account by an amount offsetting the validated cash side, or
-  posts in the security to the investment account, is conflicting units-side evidence even when it fails the
+  existing entry **within the match window** that moves the trade's
+  clearing account in the same direction **by any amount** not already
+  explained by a reconciled trade (an amount mismatch included — a €99
+  hand booking of a €100 purchase), or posts in the security to the
+  investment account, is conflicting units-side evidence even when it fails the
   whole-trade predicate (9 units where the statement says 10): it is shown,
   and the create is queued until the user decides, never booked beside it.
 - **Lots are the ledger's.** A sale names every lot it reduces, as the
