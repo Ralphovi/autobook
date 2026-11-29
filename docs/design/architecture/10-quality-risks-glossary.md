@@ -96,7 +96,7 @@ The exit codes are those of the command line (section 5.5).
 | Batch | The rows processed in one run; the unit of refusal, of roll-back and of undo. Booked whole or not at all. |
 | Category | A locale-neutral semantic label (`groceries`) that packs target instead of accounts. |
 | CoA | Chart of accounts: the ledger's accounts, as declared by its `open` and `close` directives. Also the name of the reader's contract (`coa`) that lists them. |
-| Content hash | The identity of a matched entry, which has no permanent identifier: Beancount's `hash_entry` with `exclude_meta=True`, over date, flag, payee, narration, tags, links and postings, excluding metadata and position. Stable across processes and when the entry moves; changes when the user edits the entry. |
+| Content hash | The identity of a matched entry, which has no permanent identifier: a field-delimited hash (not Beancount's `hash_entry`, which joins fields without boundaries; proposal 0005 §8.2) over date, flag, payee, narration, tags, links and postings, excluding metadata and position. Stable across processes and when the entry moves; changes when the user edits the entry. |
 | Corpus | Two-posting transactions used for kNN: `observed` rows from the reader's `corpus` contract, `corrected` rows from staging. |
 | Correlation | Pairing the two sides of a transfer between the user's own accounts, within a batch or across batches (`transfers_pending`). |
 | Correspondent association | A confirmed pairing of a paperless correspondent with a normalised merchant token, derived from history and kept in the user rules file. Required before a bill can link to a row. |

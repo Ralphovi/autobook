@@ -322,6 +322,9 @@ reason recorded and no line staged, if:
   collide legitimately (two identical payments) and go to the count-aware
   overlap rule instead.
 
+**One statement per file.** A file holding more than one statement (a
+`STMTRS` and an `INVSTMTRS` together, or two accounts) is rejected whole,
+so a checksum's admission always covers exactly one statement.
 Every decision is recorded in `statements` with the file's checksum. Handing
 over a file that was already **admitted** changes nothing. A file that was
 **rejected** is checked again from the start, so a statement rejected for a

@@ -69,8 +69,8 @@ and the ID in the ledger settles it.
 
 A `match_existing` row writes nothing at all: the matched entry is in a file
 Autobook does not own. A hand-written entry has no permanent identifier, so
-staging records the candidate found at proposal in `matched_entry` by its **content hash** — Beancount's
-`hash_entry` with `exclude_meta=True`, over date, flag, payee, narration, tags,
+staging records the candidate found at proposal in `matched_entry` by its **content hash** — a field-delimited
+encoding (not Beancount's `hash_entry`, proposal 0005 §8.2), over date, flag, payee, narration, tags,
 links and postings, stable when the entry moves in its file. `applied_entry` is set from it only after the batch is
 validated, and a re-run drops a matched row whose `applied_entry` is still
 present in the ledger.
