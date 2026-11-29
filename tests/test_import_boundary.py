@@ -69,6 +69,8 @@ LEDGER = LEDGER_PACKAGE / "x.py"
         "from importlib import import_module as im\nim('beancount')",
         "import builtins\nbuiltins.__import__('beancount')",
         "from builtins import __import__ as imp\nimp('beancount')",
+        "import importlib\nimportlib.import_module('.loader', 'beancount')",
+        "import importlib\nimportlib.import_module('.loader', package='beancount')",
     ],
 )
 def test_beancount_outside_the_ledger_package_is_caught(source: str) -> None:
@@ -90,6 +92,7 @@ def test_non_literal_dynamic_import_is_caught() -> None:
 def test_relative_and_unrelated_imports_pass() -> None:
     source = (
         "from . import beancount\nfrom .beancount import x\nimport json\nimport autobook\n"
-        "import importlib\nimportlib.import_module('.beancount', 'autobook.pipeline')"
+        "import importlib\nimportlib.import_module('.beancount', 'autobook.pipeline')\n"
+        "importlib.import_module('.x', package='autobook')"
     )
     assert violations(PIPELINE, source) == []

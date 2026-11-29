@@ -275,9 +275,43 @@ class DynamicImports(unittest.TestCase):
             )
             self.assertEqual(cl.imported_distributions(src, {"regex": ["regex"]}), {"regex"})
 
-    def test_relative_dynamic_import_is_first_party(self) -> None:
-        tree = ast.parse("import importlib\nimportlib.import_module('.x', 'pkg')")
-        self.assertEqual(cl.imported_modules(tree), [(1, "importlib")])
+    def targets(self, source: str) -> list[str | None]:
+        return [
+            m
+            for _, m in cl.imported_modules(ast.parse(source))
+            if m not in ("importlib", "builtins")
+        ]
+
+    def test_relative_dynamic_import_resolves_against_its_package(self) -> None:
+        self.assertEqual(
+            self.targets("import importlib\nimportlib.import_module('.x', 'pkg.a')"), ["pkg"]
+        )
+        self.assertEqual(
+            self.targets(
+                "import importlib\nimportlib.import_module('.loader', package='beancount')"
+            ),
+            ["beancount"],
+        )
+        self.assertEqual(
+            self.targets("import importlib\nimportlib.import_module(name='regex')"), ["regex"]
+        )
+
+    def test_unresolvable_dynamic_imports_give_none(self) -> None:
+        for source in (
+            "import importlib\nimportlib.import_module('.x')",
+            "import importlib\nimportlib.import_module('.x', pkg)",
+            "import importlib\nimportlib.import_module(*args)",
+            "import importlib\nimportlib.import_module(**kw)",
+            "__import__('x', globals(), None, (), 1)",
+            "__import__('x', level=n)",
+        ):
+            self.assertEqual(self.targets(source), [None], source)
+
+    def test_absolute_dunder_import_is_read(self) -> None:
+        self.assertEqual(self.targets("__import__('regex', level=0)"), ["regex"])
+        self.assertEqual(
+            self.targets("from builtins import __import__ as i\ni('regex')"), ["regex"]
+        )
 
 
 class Table(unittest.TestCase):

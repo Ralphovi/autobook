@@ -451,14 +451,14 @@ def direct_dependencies(pyproject: Path) -> frozenset[str]:
     return frozenset(names)
 
 
-def _dynamic_importers(tree: ast.AST) -> tuple[set[str], set[str]]:
+def _dynamic_importers(tree: ast.AST) -> tuple[set[str], dict[str, str]]:
     """Names bound to a module that offers an import function, and to such a function.
 
     Follows `import importlib as il`, `from importlib import import_module as im` and the
     `builtins` spellings, so an alias does not hide a dynamic import.
     """
     modules = {"importlib", "builtins"}
-    functions = {"__import__"}
+    functions = {"__import__": "__import__"}  # bound name -> the function it is
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
@@ -467,8 +467,56 @@ def _dynamic_importers(tree: ast.AST) -> tuple[set[str], set[str]]:
         elif isinstance(node, ast.ImportFrom) and node.module in ("importlib", "builtins"):
             for a in node.names:
                 if a.name in ("import_module", "__import__"):
-                    functions.add(a.asname or a.name)
+                    functions[a.asname or a.name] = a.name
     return modules, functions
+
+
+def _literal(node: ast.expr | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _argument(call: ast.Call, position: int, keyword: str) -> tuple[bool, ast.expr | None]:
+    """(given, value) of an argument passed by position or by keyword."""
+    if len(call.args) > position:
+        return True, call.args[position]
+    for kw in call.keywords:
+        if kw.arg == keyword:
+            return True, kw.value
+    return False, None
+
+
+def _dynamic_target(call: ast.Call, function: str) -> str | None:
+    """The top-level module a dynamic import call loads, or None if it cannot be said.
+
+    `import_module(name, package)` resolves a relative name against `package`;
+    `__import__(name, globals, locals, fromlist, level)` is relative when `level` is not 0.
+    """
+    if any(isinstance(a, ast.Starred) for a in call.args) or any(
+        kw.arg is None for kw in call.keywords
+    ):
+        return None  # *args or **kwargs: the arguments cannot be read
+    _, name_node = _argument(call, 0, "name")
+    name = _literal(name_node)
+    if name is None:
+        return None
+    if function == "__import__":
+        given, level = _argument(call, 4, "level")
+        if given and not (isinstance(level, ast.Constant) and level.value == 0):
+            return None  # relative to the caller's package, which the call does not name
+        return name.split(".")[0] or None
+    if not name.startswith("."):
+        return name.split(".")[0] or None
+    _, package_node = _argument(call, 1, "package")
+    return _relative_top(_literal(package_node))
+
+
+def _relative_top(package: str | None) -> str | None:
+    """The top-level module a relative `import_module` name resolves to under `package`."""
+    if not package or package.startswith("."):
+        return None
+    return package.split(".")[0]
 
 
 def imported_modules(tree: ast.AST) -> list[tuple[int, str | None]]:
@@ -489,21 +537,18 @@ def imported_modules(tree: ast.AST) -> list[tuple[int, str | None]]:
                 found.append((node.lineno, node.module.split(".")[0]))
         elif isinstance(node, ast.Call):
             func = node.func
-            dynamic = (
+            if (
                 isinstance(func, ast.Attribute)
                 and isinstance(func.value, ast.Name)
                 and func.value.id in modules
                 and func.attr in ("import_module", "__import__")
-            ) or (isinstance(func, ast.Name) and func.id in functions)
-            if not dynamic:
-                continue
-            arg = node.args[0] if node.args else None
-            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                if arg.value.startswith("."):
-                    continue  # relative to the importing package: first-party
-                found.append((node.lineno, arg.value.split(".")[0] or None))
+            ):
+                function = func.attr
+            elif isinstance(func, ast.Name) and func.id in functions:
+                function = functions[func.id]
             else:
-                found.append((node.lineno, None))
+                continue
+            found.append((node.lineno, _dynamic_target(node, function)))
     return found
 
 
