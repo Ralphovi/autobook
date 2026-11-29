@@ -320,7 +320,8 @@ one does not produce an error — it produces a wrong ledger.
   in the source account. Otherwise `-x + x = 0` hides the bank movement from
   every balance check.
 - **A matched hand-written entry is identified by its content hash**, excluding
-  metadata and file position. Never by file and line: both move whenever anything above the
+  metadata and file position, field-delimited (not Beancount's `hash_entry`,
+  proposal 0005 §8.2). Never by file and line: both move whenever anything above the
   entry is edited.
 - **A transfer is booked once.** Every transfer row goes through a
   source-account `match_existing` search *before* classification. When both
@@ -358,7 +359,10 @@ one does not produce an error — it produces a wrong ledger.
   waits ("pending transfer") while the fee-bearing side is still undecided. Apply also searches again, in both accounts against the live ledger,
   for every created row whose destination, or any split posting, is one of
   the user's own accounts (split postings summed per account and currency), and queues it
-  if a search finds a candidate (trade-screen rows: proposal 0005 §18.1). This
+  if a search finds a candidate (trade-screen rows: proposal 0005 §18.1; a
+  create the user approved over exactly the shown candidates passes for
+  those, bound to their review fingerprints, while a new or changed one
+  queues it, §10.3 step 3). This
   screen ignores claims: an
   entry already claimed in that account still queues the row, though it never
   becomes the row's match. The second

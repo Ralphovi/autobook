@@ -760,9 +760,11 @@ is the second side of a transfer.
 A hand-written entry has no permanent identifier; its file and line move
 whenever anything above it is edited. A matched entry is therefore identified
 by a **content hash** over date, flag, payee, narration, tags, links and
-postings, excluding metadata and position (Beancount's `hash_entry` with
-`exclude_meta=True`; verified stable across processes and when the entry
-moves). An entry Autobook created is identified by its `autobook-id` instead.
+postings, excluding metadata and position — a **field-delimited** encoding
+(the same fields as the review fingerprint, §18.1), not Beancount's
+`hash_entry`, which joins fields without boundaries, so two entries a user
+can tell apart in review never share an identity; stable across processes
+and when the entry moves (to verify in B0). An entry Autobook created is identified by its `autobook-id` instead.
 
 **Claims are per source account** — and, on a source account whose
 statements carry more than one currency, per account **and currency** of the
@@ -1464,7 +1466,8 @@ out of its counts only while its `autobook-id` resolves to exactly one entry
 with that fingerprint (a verbatim copy counts as evidence) — reviewed fingerprint,
 trade-screen inputs) is kept
 in staging with the row until it is applied or rejected, so that check is
-the original one,
+the original one (settlement windows are derived again from current
+staging, as at apply, and compared with the saved evidence),
 or `--reject ID` records it `rejected` and leaves the entry as the user's,
 never creating a second one. **For an undo**, the check is
 undo's, and only for **created** rows: one whose entry is absent is returned
