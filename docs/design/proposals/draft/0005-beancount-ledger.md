@@ -1149,7 +1149,10 @@ of the match, so `apply --from FILE` validates a rebind from the same file. A ro
 earlier `decide` left `approved` but that this file omits or no longer marks
 `a` is not booked, and returns to `pending` — the same for a match an
 earlier `decide` recorded from an `m` that this file no longer carries: the
-recorded match is cleared and the row is decided by this file alone. For an
+recorded match is cleared and the row is decided by this file alone. This
+implicit withdrawal applies only to provisional approvals (`approved`
+rows); an `unverified` row omitted from the file keeps its match, its
+claim and its state until `resolve` validates or rejects it. For an
 orphaned row the earlier `m` had rebound, clearing restores the orphaned
 claim (the old `matched_entry` from `human_correction`), so matching in the
 account stays paused until a rebind passes apply or the row is rejected.
@@ -1956,8 +1959,11 @@ correction_holds(
   resolved_identity,                           -- NULL until attended attribution (§4.2 attribute);
                                                -- then the fully qualified identity, kept beside
                                                -- the original, never overwriting it
-  checksum, ts                                 -- the rejected file that raised it, also a lookup
-                                               -- key on re-admission; the hold
+  checksum, statement_ordinal,                 -- the rejected file and the statement's position in
+                                               -- it: with ofx_identity, the stable key that finds
+                                               -- each hold (and its attribution) on re-admission,
+                                               -- one per corrective statement of a multi-statement file
+  ts                                           -- the hold
                                                -- survives any later rejection of that file and has
                                                -- no clearing path in v1 and S1 (§5)
 )
