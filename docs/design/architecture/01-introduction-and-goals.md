@@ -173,7 +173,8 @@ the driver, the user or paperless already does a job, Autobook leaves it there.
   trades is v1 (S1); the units at cost (S2) and priced postings (FX) are later
   build steps (section 9). Until a phase lands, the lines it would book get the
   disposition `out_of_scope` and are kept out of the coverage and drift
-  metrics.
+  metrics; an investment statement, which v1 cannot parse, is rejected whole
+  instead.
 - **Deferred beyond v1:** booking without a person saving the review file
   **[DEFERRED]** — approval is a save of the review file, however the driver
   presents it.

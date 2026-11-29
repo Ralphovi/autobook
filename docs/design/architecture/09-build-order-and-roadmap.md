@@ -177,4 +177,5 @@ Outside this order altogether:
 both permanently. [ADR-0006](../adr/0006-securities-and-foreign-currency-in-scope.md)
 brings them into scope in phases: S1 (the cash side) with step 4, S2 (units at
 cost) and FX (priced postings) as their own steps after the writer. Until a
-phase lands, its lines are `out_of_scope`.
+phase lands, its lines are `out_of_scope`; an investment statement is
+rejected whole until S2.

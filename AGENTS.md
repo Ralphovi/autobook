@@ -235,7 +235,10 @@ one does not produce an error — it produces a wrong ledger.
   without complaint. Money in a rules file is `cents: 1250`, never
   `value: 12.50`. Units of a security are `Decimal` exactly as stated; an
   acquisition cost or a price is the stated total, a sale's basis comes from
-  the ledger's lots (proposal 0005 §18, from build steps S2 and FX).
+  the ledger's lots (proposal 0005 §18, from build steps S2 and FX). Whether
+  an amount derived from lots may have more than two decimals (a sub-cent
+  gain) is for the S2 proposal; until it is accepted, the cents rule holds for
+  every amount.
 - **No price or cost Autobook did not read.** Never fetch a quote or an
   exchange rate, never apply a rate taken from one amount to another, never
   round to make a sum work; queue the line instead. Lots are reduced as the
@@ -323,7 +326,9 @@ one does not produce an error — it produces a wrong ledger.
 - **A transfer is booked once.** Every transfer row goes through a
   source-account `match_existing` search *before* classification. When both
   sides are staged before either is booked, the correlator pairs them, both
-  sides are classified, and only the side whose proposed entry represents both
+  sides are classified, the FX-leg gate decides first which sides are
+  eligible at all (proposal 0005 §7: an ineligible side is never chosen and
+  queues the other), and only the side whose proposed entry represents both
   movements goes on (configuration order breaks a tie); the other is queued as
   "pending transfer". A row with more than one eligible counterpart queues its
   whole group. The `transfers_pending` reservation is moved to the side the

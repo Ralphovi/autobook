@@ -480,7 +480,9 @@ accounts appears in two statements. Booking both sides double-books.
   lines' currencies, a statement without lines or balances included — so a configuration that later narrows the list cannot hide a currency an
   admitted statement has shown for the account. An account staging holds
   admitted statements for counts as a source account here even after its
-  mapping is removed from the configuration. A ledger account is the target
+  mapping is removed from the configuration; a staged line of such an
+  account is never the canonical side of a transfer, it only queues its
+  counterpart ("counterpart not bookable"). A ledger account is the target
   of at most one configured source (a second mapping is a configuration
   error, exit 2), because dedup keys bank IDs by source account (§5); for the
   same reason a ledger account whose staging holds statements of one
@@ -521,7 +523,9 @@ accounts appears in two statements. Booking both sides double-books.
     allows the currency, so §12 and apply step 3 accept it), and from then on
     the row is eligible like any other (it may be the canonical side). A
     change in the gate's result for a row re-proposes it with a new revision,
-    so only a review that showed this reason can approve it.
+    so only a review that showed this reason can approve it; at `decide`
+    and `apply` a gate result that differs from the one the review showed
+    leaves the row out, reported, until a new review shows it.
   These checks decide **eligibility**: a row they put out of scope or queue is
   never chosen as the canonical side and holds no reservation, at proposal or
   at apply. It still counts as a possible counterpart for a **same-currency**
@@ -1970,8 +1974,8 @@ reported by `autobook status`, never rebooked.
 A trade line whose clearing account is not open on the line's date is queued
 ("clearing account not open") and shows `(none)`, like any row without a
 usable destination (§8.1): it may be saved unchanged, and `a` on it aborts
-the parse. Matching it to a candidate stays possible, since a match writes
-no clearing posting.
+the parse. It is never matched automatically either; the user may still
+choose a candidate as its match, since a match writes no clearing posting.
 
 A settlement line no trade rule matches is an ordinary line, decided by the
 user like any other. The other settlement lines (dividends, tax, fees,
