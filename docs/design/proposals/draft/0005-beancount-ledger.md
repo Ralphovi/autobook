@@ -1054,8 +1054,10 @@ check, changes nothing, staging included.
    entries are checked instead by §18's per-posting currency and
    exact-weight rules, since a priced or cost posting balances by weight,
    not by raw amount); a matched row
-   writes nothing and is checked by its search below (§7). **No posting of a created row is to the source
-   account except the source posting**: a destination equal to the source
+   writes nothing and is checked by its search below (§7). **No posting of a v1 cash row is to the source
+   account except the source posting** (an S2 sale's several costed lot
+   postings in the investment account are checked instead by §18.2: they
+   must sum to the approved unit reduction): a destination equal to the source
    account, or a split posting other than `.0` in it, would net the account
    to zero and hide the bank movement. For a matched row, the **search is run again**
    against the ledger as loaded in step 1: exactly one candidate must remain,
@@ -2434,7 +2436,9 @@ to the review-file specification (below).
   read-back use); otherwise it is queued. So a conflict
   between two rows, in either order, writes the first and queues the
   second, and the written set never changes a selected row's evidence): an entry
-  the batch created for another row never becomes a second candidate, but
+  the batch created for another row never becomes a second candidate **in
+  the account where it is claimed** (in any other searched account it
+  counts, and is caught before the write as above), but
   one edited since (same `autobook-id`, other postings) counts like any
   entry. Every other entry counts, also one the
   user added after the batch (`autobook resolve` checks the ledger as it
