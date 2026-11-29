@@ -610,9 +610,9 @@ accounts appears in two statements. Booking both sides double-books.
   bound to the review fingerprint of the entry, whose two movements the
   review shows, and rechecked at apply, in the read-back and in recovery).
   An early `match_existing` result is **provisional** until this gate has
-  run: the gate is applied to the matched entry's postings as if they were
-  the row's own, and if it would hold the row back, the match becomes a
-  chosen match that needs `m`.
+  run: the gate is applied both to the matched entry's postings and to the
+  postings the row's rule or classifier proposes, and if either would hold
+  the row back, the match becomes a chosen match that needs `m`.
   The same holds for **any row the FX-leg gate holds back** that resolves
   against an existing entry, also one that moves a single currency (a EUR
   transfer into a multi-currency account the user booked by hand): it is
@@ -1247,7 +1247,7 @@ included (§18.1: the shown sets, an empty set distinct from none), the review f
 of every chosen match and confirmed trade match, the review fingerprint of
 every entry the batch creates as written (so recovery and `resolve` can
 tell which created entry an editor changed), and the trade-screen inputs
-in force (the clearing accounts, retired ones included, and the full set of known currencies used at apply: statement currencies, admitted history and `known_currencies`), so recovery checks against what apply checked, not
+in force (the clearing accounts, retired ones included; the full set of known currencies used at apply: statement currencies, admitted history and `known_currencies`; and the per-account inputs of the FX-leg gate: each ledger account's source mapping and the currency union §7 used for it), so recovery checks against what apply checked, not
 against a configuration changed since. It is removed only after staging is
 updated.
 
@@ -2324,7 +2324,10 @@ the units the broker states as positions.
 - **Units are booked only against a validated cash side.** Each cash-side
   row a trade depends on must have a validated entry: applied in an earlier
   batch and still unchanged (`applied_hash`), or validated in the same
-  batch. A cash row that is pending, skipped or fails validation queues the
+  batch — and, for an S2 create, it must provide the clearing movement the
+  trade's entry offsets (a cash side matched to a trade booked directly from
+  the settlement account has none: the trade is then resolved by a
+  whole-trade match, or queued). A cash row that is pending, skipped or fails validation queues the
   trade.
 - **Each trade is reconciled one to one** with its cash side: the S1 line or
   lines it settles, and every fee, tax and charge in it is booked exactly

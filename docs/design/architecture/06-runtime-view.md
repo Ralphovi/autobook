@@ -229,8 +229,9 @@ whole or not at all.
    again: exactly one candidate must remain, the row's `matched_entry`, in an account
    with no orphaned claim. Matched rows, rows the trade screens govern and
    rows the FX-leg gate touches are checked as proposal 0005 §7, §10.3 step 3
-   and §18.1 say instead. A row the user rebound (proposal 0005 §8.2) must
-   instead have its recorded entry pass the predicate, unclaimed by another row. A row that fails is queued, and the batch goes on without it.
+   and §18.1 say instead. A **chosen match** (proposal 0005 §8.2: an orphan
+   rebind, a trade-screen choice or a §7 FX confirmation) is held to the
+   chosen-match conditions there instead. A row that fails is queued, and the batch goes on without it.
    **A batch with no created rows** (only matched rows) writes nothing: steps
    4 and 5 are skipped, no journal or pre-image is made, and the ledger is
    loaded again and steps 6 and 7 run against that fresh load, immediately
@@ -258,9 +259,9 @@ whole or not at all.
      approved date, accounts and amounts.
    - A **matched** row wrote nothing, so its ID is not looked for. Its recorded
      entry must still be present, and the search, run again, must still find
-     exactly one candidate: that entry. A row the user rebound (proposal 0005
-     §8.2) instead needs its recorded entry to pass the predicate, unclaimed by
-     another row; other candidates may remain, since the user chose among them.
+     exactly one candidate: that entry. A **chosen match** (proposal 0005 §8.2,
+     every `m`) is held to the chosen-match conditions instead; other
+     candidates may remain, since the user chose among them.
      Rows the trade screens govern are read back as proposal 0005 §18.1 says.
 7. **Assert.**
    - The load reports no error that step 1 did not report.
