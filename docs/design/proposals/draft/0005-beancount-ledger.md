@@ -2732,7 +2732,9 @@ canonical claim key (§8.2) must resolve to exactly one ledger entry — a
 verbatim copy fails it, and the dependent row is queued. And one
 definition covers every **lot-history gap** below (a rejected statement,
 an unresolved reversal or correction, a queued trade from a producer that
-does not mark reversals): it holds **every trade in the account, purchase
+does not mark reversals, and an earlier **settlement trade line** — staged
+or applied by S1 — not yet reconciled with an investment record, whose
+units effect is therefore unknown): it holds **every trade in the account, purchase
 or sale, and every position assertion**, whatever its dates, until the
 user clears it.
 
