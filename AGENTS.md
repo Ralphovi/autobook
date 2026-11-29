@@ -275,15 +275,16 @@ one does not produce an error — it produces a wrong ledger.
   may hold several currencies; the number alone is not a match), and its candidates are entries not already claimed **for that
   source account** (per account and currency on a multi-currency source,
   proposal 0005 §7, §8.2): an entry is claimed for an account when a staged row of
-  that account created it (its proposal ID, once applied) or matched it
+  that account created it (its proposal ID, once applied or while
+  `unverified`) or matched it
   (`matched_entry`); the claim lookup covers both. An `autobook-id` alone does not exclude
   an entry, or the second side of a transfer could never match the entry the
   first side created. An ambiguous or
   absent match is queued; never guess between candidates. Do not filter on
   whether the user has asserted a balance since.
 - **A pending match claims too.** An entry is claimed by another row's
-  `matched_entry` from proposal on, while that row is `pending`, `approved` or
-  `applied` (a row never excludes its own candidate; a rejected or skipped row
+  `matched_entry` from proposal on, while that row is `pending`, `approved`,
+  `unverified` or `applied` (a row never excludes its own candidate; a rejected or skipped row
   releases its claim), not only by a validated `applied_entry`,
   so two pending rows can never select the same entry.
 - **A live journal blocks `propose` and `decide`.** `propose`, and a `decide`
