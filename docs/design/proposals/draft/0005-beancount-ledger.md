@@ -361,7 +361,9 @@ judged **per currency**: two statements overlap only in a currency both
 currency it states a balance in, so an empty EUR statement still covers
 EUR; a currency only **observed** on a line is not covered: such lines are
 still checked as possible repeats (count-aware, as above), and, in
-**either arrival order**, a statement that **covers** that currency over
+**either arrival order** — after the bank-ID rule has matched what it can
+(a repeated bank-supplied ID with the same date, amount and currency is the
+same line, a memo change only recorded) and only for the lines it leaves — a statement that **covers** that currency over
 the same dates must account for each of them — a later covering statement
 for the observed lines already staged, and a later observing statement's
 lines against the covering statement already staged (count-aware: an observed GBP line with no counterpart in
@@ -1908,8 +1910,13 @@ proposals(
 
 correction_holds(
   ofx_identity,                                -- PK part; the qualified OFX identity (§4.5), kept
-                                               -- even when no ledger account is mapped yet
-  ledger_account,                              -- NULL until mapped; set when a mapping is added
+                                               -- even when no ledger account is mapped yet, or
+                                               -- unresolved (no BRANCHID, no card issuer)
+  ledger_account,                              -- PK part; one row per affected ledger account
+                                               -- (an unresolved identity binds every compatible
+                                               -- one, durably: removing a mapping later never
+                                               -- drops a binding); NULL until any is mapped, and
+                                               -- new compatible mappings are bound when added
   checksum, ts                                 -- the rejected file that raised it; the hold
                                                -- survives any later rejection of that file and has
                                                -- no clearing path in v1 and S1 (§5)
