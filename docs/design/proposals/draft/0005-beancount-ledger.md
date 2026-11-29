@@ -1950,10 +1950,14 @@ proposals(
 
 correction_holds(
   hold_id,                                     -- PK
-  ofx_identity,                                -- the qualified OFX identity (§4.5), kept even when
-                                               -- no ledger account is mapped yet, or unresolved
-                                               -- (no BRANCHID, no card issuer)
-  checksum, ts                                 -- the rejected file that raised it; the hold
+  ofx_identity,                                -- the identity as the correction carries it (§4.5),
+                                               -- possibly unmapped or unresolved (no BRANCHID, no
+                                               -- card issuer): the lookup key on re-admission
+  resolved_identity,                           -- NULL until attended attribution (§4.2 attribute);
+                                               -- then the fully qualified identity, kept beside
+                                               -- the original, never overwriting it
+  checksum, ts                                 -- the rejected file that raised it, also a lookup
+                                               -- key on re-admission; the hold
                                                -- survives any later rejection of that file and has
                                                -- no clearing path in v1 and S1 (§5)
 )
@@ -2752,7 +2756,11 @@ evidence that appears later defers again; `s` and `x` keep their meanings
 (skip, reject) and do not end it. A row already rejected (`x`) is offered
 again in review for this evidence alone — an evidence-only decision that
 records the entries judged unrelated and leaves the rejection as it is —
-so one rejected row cannot defer later assertions for good. The entry stays
+so one rejected row cannot defer later assertions for good. The same
+evidence-only decision, bound to the shown candidates' fingerprints, is
+offered for **exact candidates** of a row that cannot be created — an FX
+leg the gate holds back, or a rejected row — so an unrelated same-amount
+entry never keeps deferring a closing balance. The entry stays
 evidence for duplicate screening either way.
 
 **What the review-file specification must settle** for these rows. Its
