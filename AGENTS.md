@@ -580,7 +580,8 @@ hands over OFX files.
   it gets in the ledger, each on a line carrying the row's ID and a posting
   number, the source posting included. Destination accounts may be
   changed and are checked against the live chart of accounts; amounts and the
-  source account may not.
+  source account may not, nor the clearing destination of a recognised trade
+  line (an edit of it aborts the parse, exit 5, proposal 0005 §18.1).
 - **Parse by ID, never by position.** Reordering, deleting, or sorting the review
   file must not misalign rows. An unknown ID is an error, not a guess; so is
   an ID that appears twice.

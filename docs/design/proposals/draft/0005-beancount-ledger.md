@@ -1273,8 +1273,9 @@ check, changes nothing, staging included.
      A posting in this account dated on or before the closing date, created
      from another account's line and not yet matched by any staged line of
      this account, is added to the expected balance **only when admitted
-     statements of this account cover every date the bank could have booked
-     it on** — from the posting's date minus the match window through the
+     statements of this account in the posting's currency cover every date
+     the bank could have booked it on** (a EUR-only statement proves nothing
+     about a GBP posting) — from the posting's date minus the match window through the
      closing date — and none has a line for it: then the bank provably
      had not booked it by then. Where that span is not covered (this
      account's first statement starts June 1 and the posting is June 2, so
@@ -2233,7 +2234,11 @@ new revision; a row
 the user rejected (`x`) keeps its decision, and the change is only reported;
 an applied row is reported by `autobook status`, never rebooked; an
 `unverified` row keeps its entry, but its old approval is invalidated: it
-needs a fresh review before `resolve` may mark it applied.
+needs a fresh review before `resolve` may mark it applied. That review
+shows the row with its entry; an `a` there is a **staging-only
+reapproval**: it replaces the row's approval evidence with the evidence
+the new review showed, writes no entry, and `resolve` then validates the
+existing entry against it, read-back checks included.
 
 A trade line whose **active** clearing account (the create destination) is
 not open on the line's date is queued ("clearing account not open") and
