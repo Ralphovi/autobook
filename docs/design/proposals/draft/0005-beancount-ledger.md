@@ -357,10 +357,13 @@ cover (a statement covers its declared currency, `CURDEF`, and the
 currencies its lines and balances carry, so an empty EUR statement still
 covers EUR), so
 separate EUR and GBP statements for one month are both admitted. Unit-only investment events (S2), which carry no
-cash currency, are compared separately, count-aware on (date, type,
-security, units), across every overlapping statement of the account
-whatever its cash currencies; an unresolved overlap among them rejects the
-statement whole.
+cash currency, are compared separately, count-aware on **every fact that
+affects booking** (§18.2's correction rule governs: type, date, security,
+units, ratio or before-and-after units of a split, cost-basis effect, and
+any reversal or correction link with its action and target), across every
+overlapping statement of the account whatever its cash currencies; a
+repeat differing in any of them is not reused, and an unresolved overlap
+rejects the statement whole.
 
 **Membership.** A line repeated by a later statement keeps its one proposal,
 but belongs to both statements. `statement_lines` records every admitted
