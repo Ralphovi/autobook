@@ -1109,7 +1109,9 @@ check, changes nothing, staging included.
      subtracted — unless, on a settlement account, it faces settlement
      evidence in `balance_currency` dated on or before the closing date
      (§18.1: a combined trade-and-fee entry no exact candidate represents),
-     which defers the assertion like a candidate; a line with one makes the statement's
+     which defers the assertion like a candidate — an S1 trade entry
+     Autobook created and that is still exactly as written does not count
+     here, since its cash movement is its own line's; a line with one makes the statement's
      representation ambiguous, and the closing-balance assertion is
      **deferred** for that statement — reported in `apply-out` and by
      `autobook status`, never failed and never satisfied by marking the line
@@ -2181,8 +2183,10 @@ to the review-file specification (below).
   of the batch goes on; a mismatch in the read-back or in recovery, after the
   write, fails the batch, which is rolled back whole (exit 6, §10.3 step 8). Every count of this section in the
   read-back and in recovery, for an automatic match too, leaves out the
-  entries this batch created: an entry the batch created for another row
-  never becomes a second candidate. Every other entry counts, also one the
+  entries this batch created that are still exactly as written: an entry
+  the batch created for another row never becomes a second candidate, but
+  one edited since (same `autobook-id`, other postings) counts like any
+  entry. Every other entry counts, also one the
   user added after the batch (`autobook resolve` checks the ledger as it
   stands).
 - **One decision per row.** A row takes one decision; an applied row's decision changes only
@@ -2199,7 +2203,8 @@ predicate with its claim and cutoff filters, as for every line, and in
 addition is **deferred** for a settlement account while one of its lines not
 yet applied, in that statement's `balance_currency`, faces settlement
 evidence with a movement in that currency, dated on or before the closing
-date (a combined trade-and-fee entry that no exact candidate represents):
+date (a combined trade-and-fee entry that no exact candidate represents;
+not an S1 trade entry Autobook created that is still as written):
 reported, never failed and never satisfied by marking a line applied.
 
 **What the review-file specification must settle** for these rows. Its
