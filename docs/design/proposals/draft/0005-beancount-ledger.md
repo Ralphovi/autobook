@@ -2192,7 +2192,9 @@ to the review-file specification (below).
   shows the row's candidates. The same holds for an automatic trade match
   the user has not confirmed: declining it, the user may create the trade
   over that shown candidate instead, bound to it like any create over
-  candidates, so a coincidental match never leaves the real trade stuck. The user can match the row to one candidate
+  candidates, so a coincidental match never leaves the real trade stuck;
+  switching to the create clears the proposed `matched_entry` and releases
+  its claim in the same staging transaction. The user can match the row to one candidate
   (also a trade written without a clearing posting), create it over the
   candidates shown (to the clearing account for a trade line, to its own
   destination otherwise), skip or reject it. A match the user **chose** is
@@ -2316,8 +2318,10 @@ the units the broker states as positions.
   it arrives in.
 - **Nothing disappears from review.** Only an event the cash booking fully
   represents (income with no effect on units) is left to the cash
-  statement, and only once its settlement line is **applied**; until then it
-  is queued. A purchase or sale is never left to the cash side. Every
+  statement, and only once a settlement line is **applied** that it is
+  reconciled with **exclusively** (one cash line for one event; two
+  same-amount events and one credit leave both queued); until then it is
+  queued. A purchase or sale is never left to the cash side. Every
   transaction type the proposal does not support is queued.
 - **The reconciliation survives undo.** Undoing a batch whose settlement row
   — a created clearing entry or a matched entry — an applied trade **of
