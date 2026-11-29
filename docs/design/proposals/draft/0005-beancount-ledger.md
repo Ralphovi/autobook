@@ -1048,8 +1048,8 @@ check, changes nothing, staging included.
      or a match the user chose under a row the trade screens queued, §18.1:
      the recorded entry still passes the predicate, unclaimed by another row;
      other candidates may remain). For a row the trade screens of §18.1
-     govern, the counts of §18.1 apply, over entries that existed before the
-     batch.
+     govern, the counts of §18.1 apply: the ledger as it stands, leaving
+     out only the entries this batch created.
      In this search, and in recovery's, **every entry the batch just
      created counts as claimed for its own source account**, by its proposal
      ID, although its row is not yet `applied`: a new debit of the same
@@ -1104,7 +1104,10 @@ check, changes nothing, staging included.
      this balance — counting only candidates
      dated on or before `closing_balance_date`, since a later posting cannot
      be in the balance on that date: a line with no such candidate is
-     subtracted; a line with one makes the statement's
+     subtracted — unless, on a settlement account, it faces settlement
+     evidence in `balance_currency` dated on or before the closing date
+     (§18.1: a combined trade-and-fee entry no exact candidate represents),
+     which defers the assertion like a candidate; a line with one makes the statement's
      representation ambiguous, and the closing-balance assertion is
      **deferred** for that statement — reported in `apply-out` and by
      `autobook status`, never failed and never satisfied by marking the line
@@ -1341,7 +1344,8 @@ review can book it. Step 2 of apply never drops an `unverified` row on its
 ID's presence; `autobook resolve` run again checks it against the ledger as it
 stands and marks it `applied` once it passes (after the user fixed the entry);
 for a row the trade screens of §18.1 govern, the approval evidence the journal
-held (candidate baseline, reviewed content hash, trade-screen inputs) is kept
+held (candidate baseline, settlement evidence and its claim cutoff,
+reviewed content hash, trade-screen inputs) is kept
 in staging with the row until it is applied or rejected, so that check is
 the original one,
 or `--reject ID` records it `rejected` and leaves the entry as the user's,
