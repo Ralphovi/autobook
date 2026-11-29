@@ -266,7 +266,8 @@ one does not produce an error — it produces a wrong ledger.
   account, for an entry whose net movement in that account (the sum of its
   postings there) equals the row's amount **and currency** (an account
   may hold several currencies; the number alone is not a match), and its candidates are entries not already claimed **for that
-  source account**: an entry is claimed for an account when a staged row of
+  source account** (per account and currency on a multi-currency source,
+  proposal 0005 §7, §8.2): an entry is claimed for an account when a staged row of
   that account created it (its proposal ID, once applied) or matched it
   (`matched_entry`); the claim lookup covers both. An `autobook-id` alone does not exclude
   an entry, or the second side of a transfer could never match the entry the

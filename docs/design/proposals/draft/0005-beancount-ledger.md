@@ -263,7 +263,7 @@ Account paths are lists of components.
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates in a date window for every searched account (a source account and, for a transfer, each destination leg), each with its content hash (§8.2, the claim identity) and its review fingerprint (§18.1, what approvals bind to), **claim-blind**: the pipeline applies claims for ordinary matching, and the trade screens of §18.1 see claimed entries too. For every settlement account, also its **settlement-window evidence**: every entry in the window that is trade evidence, at any amount, independent of the exact-match filter (§18.1's settlement screen). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag, exactly as §18.1 defines it ("What other lines may not take"), so the pipeline needs no commodity directives. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided, its canonical identity and, for a chosen match or a confirmed trade match, separately the review fingerprint the review showed; for every settlement-account row, match or create, the settlement evidence its review showed (an empty set distinct from none), and for every trade-screen create its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided, its canonical identity and, for a chosen match or a confirmed trade match, separately the review fingerprint the review showed; for every settlement-account row, match or create, the settlement evidence its review showed (an empty set distinct from none), and for every trade-screen create and every create on a multi-currency source account its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN and any declared `ofx-secid:` of every declared commodity. |
 
 #### 4.5 Configuration
@@ -731,7 +731,10 @@ postings, excluding metadata and position (Beancount's `hash_entry` with
 `exclude_meta=True`; verified stable across processes and when the entry
 moves). An entry Autobook created is identified by its `autobook-id` instead.
 
-**Claims are per source account.** An entry is claimed for a source account
+**Claims are per source account** — and, on a source account whose
+statements carry more than one currency, per account **and currency** of the
+movement (§7), in candidate selection, chosen-match validation and the
+closing-balance candidate check alike. An entry is claimed for a source account
 when **another** staged row of that account that is still `pending`,
 `approved` or `applied` refers to it — a row's own `matched_entry` never
 excludes its own candidate, and a `rejected` or `skipped` row releases its claim: the row that created
@@ -1265,6 +1268,7 @@ of the temporary file (which holds the swapped-out content after the exchange),
 the errors the first load reported, the first load's balance of every
 account, and the owned file's mode, owner and group as last checked before
 the exchange, and the candidate baseline of every trade-screen create and
+of every create on a multi-currency source account (§7), and
 the settlement evidence of every settlement-account row, matched rows
 included (§18.1: the shown sets, an empty set distinct from none), the review fingerprint
 of every chosen match and confirmed trade match, the review fingerprint of
@@ -1981,7 +1985,7 @@ full. The classification, privacy and review-file rules there are unchanged.
   rebind, a trade-screen choice, a §7 FX confirmation) — which must meet the
   chosen-match conditions there. An orphaned claim
   pauses matching for its whole source account until the user rebinds the row
-  to an entry the predicate still matches, or rejects it. Claims are per source account, so the second side of a transfer
+  to an entry the predicate still matches, or rejects it. Claims are per source account (per account and currency on a multi-currency source, §7, §8.2), so the second side of a transfer
   can match the entry the first side created.
 - **One Autobook writer at a time.** `propose`, `apply`, `undo` and `decide` hold the writer lock
   from before they parse the review file or read the ledger until staging is
@@ -2395,6 +2399,10 @@ the units the broker states as positions.
   names by neither, or by an identifier that resolves to several, is an
   admission failure for the whole statement, re-checked when it is handed
   over again.
+- **An explicit reversal is a correction, not a trade.** A transaction the
+  OFX marks as reversing another (`REVERSALFITID`) is held out of ordinary
+  booking and queued with the transaction it reverses shown, never booked as
+  a fresh purchase or sale.
 - **A correction is never dropped.** Dedup and the overlap rule compare
   every fact that affects booking (type, security, units, price, each
   charge), not only date, amount and currency.
