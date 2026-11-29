@@ -391,16 +391,17 @@ is **rejected whole**, its reason recorded, and checked again when handed
 over again: v1 and S1 do not support corrections (how a resolved `DELETE`
 or `REPLACE` changes the lines a balance is checked against is undesigned,
 so it is refused, not guessed). The user books the correction by hand; a
-later specification may admit them. The rejection still holds the
-**source**: until the user clears it — an explicit, attended decision
-recorded in staging ("correction pending"), never cleared by a later
-admission — every line of that source, staged before or after (a target
-may arrive after its correction), gets a new revision and is held out of
-booking, and the source's closing-balance assertions are deferred and
-reported. Clearing it requires a decision on each line the rejected
-correction targets: the user rejects it (`x`), skips it for good, or
-confirms it stands — so a `DELETE` of a staged, unbooked debit never makes
-that debit bookable again just because the hold is cleared. For S2, a rejected statement of a
+later specification may admit them. The rejection also **holds the
+source** ("correction pending", recorded in staging): every line of that
+source, staged before or after (a target may arrive after its correction),
+gets a new revision and is held out of booking, and the source's
+closing-balance assertions are deferred and reported. In v1 and S1 the
+hold has **no clearing path** — a later admission does not lift it, and
+neither does any review decision — because what a resolved `DELETE` or
+`REPLACE` does to the lines and balances is exactly what is undesigned; a
+source whose bank issues corrections is booked by hand until the
+specification that admits corrections (an open question, below) defines
+how the hold is cleared. For S2, a rejected statement of a
 settlement source whose clearing account an investment account uses is a
 lot-history gap for that account (§18.2). Investment statements follow
 §18.2's reversal and correction rule instead.
@@ -580,8 +581,8 @@ accounts appears in two statements. Booking both sides double-books.
   evidence is never lost. Dropping an active clearing account without a
   replacement, also by removing its settlement source, is a retirement and
   passes the same checks. Retiring one is refused (exit 2) while anything still depends
-  on it: a non-zero balance, a row still `pending` or `approved` that names
-  it, and from S2 on a trade on it that is not yet reconciled (§18.2).
+  on it: a non-zero balance, a row still `pending`, `approved` or
+  `unverified` that names it, and from S2 on a trade on it that is not yet reconciled (§18.2).
   Applied rows that name it are history and do not block. A row that names
   a retired account and becomes pending again (an undo) is proposed afresh;
   the retired account is never its destination, so it is queued for the user.
@@ -3137,6 +3138,13 @@ What misreports silently if this is subtly wrong:
   the bank's figure. Writing it as a `balance` directive once every line is
   applied would make the check permanent, and would put a standing error into
   the ledger whenever the user and the bank disagree. Not in v1.
+- **Cash-statement corrections.** OFX `CORRECTFITID`/`CORRECTACTION` and
+  `REVERSALFITID` on bank, card and settlement statements are rejected and
+  hold their source with no clearing path (§5). A later specification must
+  define how a `DELETE` or `REPLACE` changes the staged lines and the
+  balance calculation, how a target that arrives after its correction is
+  handled, and how the hold is cleared; until then such a source is booked
+  by hand.
 - **Corrections made in the ledger.** Whether an Autobook entry whose account
   the user changed counts as a `corrected` corpus row.
 - **Payee.** Whether the payee field carries the normalised merchant token,
