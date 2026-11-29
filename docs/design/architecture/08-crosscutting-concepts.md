@@ -36,8 +36,8 @@ would read as a float).
 Every posting carries an **explicit amount**. Autobook never leaves one for
 Beancount to fill in, because an elided amount hides exactly the error the sum
 check looks for. Every split specification must sum exactly to the line's
-amount, and the postings of every entry must be in whole cents and sum to
-exactly zero, or the row fails and is queued; there is no account that absorbs
+amount, and the postings of every v1 entry must be in whole cents and sum to
+exactly zero (S2 units and S2/FX weights: proposal 0005 §18), or the row fails and is queued; there is no account that absorbs
 a difference.
 
 The exact-sum check is **Autobook's own**. Beancount's check is tolerant: it

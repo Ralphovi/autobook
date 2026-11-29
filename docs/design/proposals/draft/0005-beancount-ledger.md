@@ -277,7 +277,8 @@ synthesised, the statement currency or currencies, the normalisation profile,
 and `paypal_mode` where relevant; for a
 broker, the clearing account, and from S2 the investment account, the gains
 account and where fees go; from FX, the account pairs that may transfer
-between currencies (§18).
+between currencies (§18); and `known_currencies`, the commodities the user
+declares to be currencies beyond the statement currencies (§18.1).
 Autobook cannot learn any of these from the file. Credentials are never in the
 configuration; they go in the Secret Service.
 
@@ -2138,15 +2139,20 @@ to the review-file specification (below).
   it has a priced posting that is not between two **known currencies**. The
   security declaration always wins over currency inference. A known currency
   is one the configuration lists as a statement currency (§4.5), one staging
-  holds admitted statements in (§7), or the single currency the `open`
-  directive of an unimported cash account declares (an account not held at
-  cost and not holding a declared security), so a hand-written transfer to
-  such an account is recognised as a conversion (§18.3). A line that is not a trade line and finds such a candidate is queued
+  holds admitted statements in (§7), or one the user lists in the
+  configuration as a known currency (`known_currencies`, §4.5) — never one
+  inferred from an `open` directive, which a security can satisfy too. A
+  hand-written transfer to an account in a currency known in none of these
+  ways is queued as "candidate is a trade" and resolved by the user's
+  choice (`m`). A line that is not a trade line and finds such a candidate is queued
   ("candidate is a trade"), so a fee of the same amount cannot take a
   trade's entry.
 - **The settlement screen.** For **every** row of a settlement account,
   trade line or not, its **settlement evidence** is the set of entries in
-  that account within the match window that are trade evidence, at any
+  that account within the match window that are trade evidence — together
+  with every entry that is settlement evidence for another staged line of
+  that account dated within this row's match window (a fee a day after the
+  trade still sees the combined entry the trade sees) — at any
   amount, **claim-blind**: a claim makes an entry exclusive for matching,
   but it stays evidence for every other line (a fee or rebate may be inside
   a trade entry another line matched), and no decision, in the same review,
