@@ -493,7 +493,9 @@ accounts appears in two statements. Booking both sides double-books.
   account is never also a source (exit 2). A clearing account that is
   replaced is kept in the configuration as **retired**: never a destination
   again, but still trade evidence (§18.1), so older trades booked to it stay
-  recognisable.
+  recognisable. Retiring one is refused (exit 2) while it has a non-zero
+  balance or staged rows that still name it, so no trade is left with its
+  cash side in an account its units can no longer reach.
   Configured **clearing accounts** (§18.1) are not transfer destinations: the
   gate does not apply to them, and each must have an `open` directive that
   declares exactly one currency (checked at every run: a missing directive
@@ -1993,8 +1995,9 @@ queued without taking a match. A line a trade rule matches is a
 Recognition is part of the row's proposal. A later statement that repeats a
 bank ID with a changed memo (§5) re-runs it: if the result changes — whether
 the line is a trade line, a conflict, or whether it may be pre-marked — a row
-not yet applied is proposed again with a new revision, and an applied row is
-reported by `autobook status`, never rebooked.
+still `pending` or `approved` is proposed again with a new revision; a row
+the user rejected (`x`) keeps its decision, and the change is only reported;
+an applied row is reported by `autobook status`, never rebooked.
 
 A trade line whose clearing account is not open on the line's date is queued
 ("clearing account not open") and shows `(none)`, like any row without a
@@ -2160,7 +2163,10 @@ the units the broker states as positions.
 - **Positions are asserted** after the read-back, like the closing balance
   (§10.3 step 7) with units in place of cents.
 
-**What its proposal must settle:** the signed equation for each supported
+**What its proposal must settle:** when lot selections of applied sales are
+checked again after later ledger edits (an older purchase added after a FIFO
+sale changes what the booking method would select, while the sale's named
+lot still loads) and what a difference leads to; the signed equation for each supported
 trade shape (OFX signs units and totals per type, and bonds and options
 quote differently); trade date versus settlement date, for lot order,
 positions and matching; where fees go; the source-posting rule for a sale

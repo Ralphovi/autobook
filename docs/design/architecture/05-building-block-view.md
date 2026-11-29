@@ -713,7 +713,8 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
           disposition, queue_reason,
           proposed_account, confidence, method, rule_id,  -- method: rule | knn | llm
           approved_account,               -- create only: the destination as saved; what apply books
-          proposed_splits,                -- create_split only: every posting, account and cents
+          proposed_splits,                -- every proposed posting, account and cents: for a split, and for a row
+                                          -- the FX-leg gate excluded (it still counts as a counterpart, proposal 0005 §7)
           approved_splits,                -- create_split only: the postings as saved; what apply books
           matched_entry,                  -- match_existing: the candidate found at proposal
           released_entry,                 -- the matched_entry an undo released; audit only

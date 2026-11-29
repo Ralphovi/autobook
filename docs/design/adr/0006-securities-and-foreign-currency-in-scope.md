@@ -54,8 +54,9 @@ What is true regardless of the choice:
 We will bring **securities transactions** and **postings in a currency other than the
 account's** into Autobook's scope, in three phases, each a build step of its own:
 
-1. **S1, the cash side (v1).** Trade, fee, dividend, withholding-tax and interest lines on a
-   cash or settlement statement are ordinary statement lines. A trade line is booked to a
+1. **S1, the cash side (v1).** It is built with the correlation step (build step 4, order 7
+   in proposal 0005 §16), before anything is written. Trade, fee, dividend, withholding-tax
+   and interest lines on a cash or settlement statement are ordinary statement lines. A trade line is booked to a
    **clearing account** that the configuration names per broker. These are plain
    two-posting, one-currency entries; the entry format does not change; apply additionally checks a trade create's clearing destination and two-posting shape, and the candidates of the rows the trade screens govern, trade lines and lines whose candidate is a trade (proposal 0005 §18.1).
 2. **S2, the units side.** Investment statements (OFX `INVSTMTRS`, produced by the driver
@@ -89,8 +90,11 @@ The constraints that keep "the books must be correct at the end" true:
   is an event the cash booking fully represents (income with no effect on units): it is
   left to the settlement statement once its settlement line is applied, and returns to the
   queue if that line is undone.
-- Until a phase's build step lands, the lines it would book keep the disposition
-  `out_of_scope`, as now: the scope grows only with the code that books it. An investment
+- Until S2's or FX's build step lands, the lines it would book keep the disposition
+  `out_of_scope`, as now: the scope grows only with the code that books it. S1 is
+  different: settlement lines are ordinary lines in every step, so before S1 lands they
+  are staged and reviewed as ordinary rows, and adding the trade rules proposes them
+  again through the version tuple (proposal 0005 §18). An investment
   statement, which the parser cannot read before S2, is rejected whole at admission
   instead, so it is checked again from the start when handed over after S2 lands.
 
