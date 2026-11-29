@@ -923,7 +923,10 @@ entry with the write's recorded rendered fingerprint is held even if its
 every match and create that could be its counterpart waits for an attended
 resolution — in **every** account its journaled postings touch (the source,
 each destination and split leg), within the journaled match windows, at
-any amount (an edit may have changed it).
+any amount (an edit may have changed it). An `unverified` write that is
+still locatable but **edited** holds both footprints — its journaled
+postings and windows and its current ones — so an edit moving it out of
+the other side's window does not release that side.
 
 **Claims are per source account** — and, on a source account whose
 statements carry more than one currency, per account **and currency** of the
@@ -2642,6 +2645,13 @@ to the review-file specification (below).
   choice (`m`). A line that is not a trade line and finds such a candidate is queued
   ("candidate is a trade"), so a fee of the same amount cannot take a
   trade's entry.
+- **Undoing an S1 trade create respects a hand-booked units leg.** Before
+  S2, the user books the units by hand against the clearing account. Undo
+  of an S1 trade create is refused while the clearing account holds, within
+  the match window, a movement offsetting the create's that no reconciled
+  trade explains (a possible hand-booked units leg) — until the user
+  confirms, attended, that it is unrelated or removes it; so a trade is
+  never left half undone.
 - **The settlement screen.** For **every** row of a settlement account,
   trade line or not, its **settlement evidence** is the set of entries in
   that account within the match window that are trade evidence — together
@@ -3129,10 +3139,11 @@ restores the hold.
   is not yet booked or verified is dated on or before it, **or has a
   candidate entry dated on or before it** (a July 1 purchase booked by hand
   on June 30, until its match is validated; once validated, the expected
-  position is adjusted for the crossing in both directions — units booked
-  in the ledger on or before the cutoff for an event the broker dates
-  after it are subtracted, and the reverse added, as the cash balance does
-  for counterpart postings) — whatever its review status (`s` or `x` does not end it) —
+  position is adjusted for the crossing in both directions — the expected
+  ledger position is the broker's units **plus** the signed movements that
+  appear only on the ledger side of the cutoff (a July 1 purchase booked on
+  June 30 adds its units), **minus** those that appear only on the broker
+  side, as the cash balance does for counterpart postings) — whatever its review status (`s` or `x` does not end it) —
   and while that account has a lot-history gap (a rejected statement or an
   unresolved reversal, above), until it is reconciled.
 
