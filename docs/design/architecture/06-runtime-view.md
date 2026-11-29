@@ -38,7 +38,7 @@ program. A run is those commands chained by the driver.
 | Step | Who | What |
 |------|-----|------|
 | 1 | Driver | Obtains the statements and converts each to an OFX file. Hands the files to Autobook, optionally with a **producer string** per file (for example the converter plugin's name and version) |
-| 2 | Autobook | `autobook propose FILE…`: the reader loads the ledger and supplies the chart of accounts, the corpus of historical transactions, the existing Autobook IDs and the match candidates. Each statement is admitted whole or not at all (6.2). The admitted lines are normalised, deduplicated, correlated (transfers, `match_existing`), linked to bills, classified and given a disposition — correlation and bill linking before classification (6.3, 6.4). The batch gate then decides whether the batch may go on, and the proposals are staged |
+| 2 | Autobook | `autobook propose FILE…`: the reader loads the ledger and supplies the chart of accounts, the corpus of historical transactions, the existing Autobook IDs and the match candidates. Each statement is admitted whole or not at all (6.2). The admitted lines are normalised, deduplicated, searched for existing entries (`match_existing`), linked to bills, classified, passed through the FX-leg gate, paired as transfers and given a disposition — the match search and bill linking before classification, pairing, side choice and reservations after the gate (6.3, 6.4). The batch gate then decides whether the batch may go on, and the proposals are staged |
 | 3 | Autobook | `autobook review-file`: writes the review file to standard output, with the rows that passed the gates pre-marked `a` and the rest `?` |
 | 4 | Driver and user | The driver decides where the review file lives and opens it in an editor. The user corrects it and saves |
 | 5 | Autobook | `autobook apply --from FILE`: parses the saved file strictly by ID and records the decisions to staging. Every row marked `a` in the saved file is approved, exactly as shown, and every `m` on a listed candidate (an orphaned row's rebind, or a match under any row the trade screens queued, trade lines and lines whose candidate is a trade alike, proposal 0005 §8.2, §18.1) approves that match; nothing else is. The writer then books the approved rows into the owned file, reads the ledger back and runs the assertions (6.5) |
@@ -250,8 +250,12 @@ whole or not at all.
    counted again ignoring claims and must still be that one entry, and that
    entry must still have the equal and opposite movement in the configured
    clearing account (a match
-   the user chose is checked like a rebind instead), at apply, in the
-   read-back and in recovery (proposal 0005 §18.1). A row the user rebound (proposal 0005 §8.2) must
+   the user chose is checked like a rebind instead), and its clearing
+   account open on the line's date, at apply, in the read-back and in
+   recovery (proposal 0005 §18.1). A trade-screen create is checked against
+   the whole claim-blind candidate set its review showed, removals and
+   counts included; a mismatch at apply queues the row, one after the write
+   rolls the batch back. A row the user rebound (proposal 0005 §8.2) must
    instead have its recorded entry pass the predicate, unclaimed by another row. A row that fails is queued, and the batch goes on without it.
    **A batch with no created rows** (only matched rows) writes nothing: steps
    4 and 5 are skipped, no journal or pre-image is made, and the ledger is

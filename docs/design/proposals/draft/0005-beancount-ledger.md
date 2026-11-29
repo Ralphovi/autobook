@@ -541,7 +541,8 @@ accounts appears in two statements. Booking both sides double-books.
   since it may not represent both movements.
   The gate runs once the row's postings are known, after classification and
   again on the saved review, under the configuration in force when the file
-  is parsed. An account the user typed over that the gate would put out of
+  is parsed, and once more at apply on the step 1 snapshot (§10.3), the
+  ledger the batch is written against. An account the user typed over that the gate would put out of
   scope aborts the parse (exit 5), like an account whose currency is not
   allowed — also when `apply` parses a file that an earlier `decide`
   accepted. A change of the source configuration changes the version tuple,
@@ -2000,7 +2001,9 @@ to the review-file specification (below).
   counted **ignoring claims**, are exactly one; that entry is not claimed by
   another row; and besides the net movement in the settlement account it has
   an equal and opposite net movement in the same currency in that settlement
-  account's clearing account (the **trade predicate**). An entry with the
+  account's clearing account (the **trade predicate**), and that clearing
+  account is open on the line's date — all rechecked at apply, in the
+  read-back and in recovery. An entry with the
   right cash amount and no such movement — a trade written in full from the
   settlement account included — is not evidence of this trade.
 - **With no candidate**, claimed or not, an unconflicted trade line is the
@@ -2057,7 +2060,7 @@ filters.
 review-file part — the syntax and the decision semantics below — is written
 with the review file and its parser (step 6), since `decide` records these
 decisions; its writer part — what `apply-in` and the batch journal carry —
-with the writer (step 8, §10.2): how candidate lines are shown and
+with the writer (step 5, order 8, §10.2): how candidate lines are shown and
 identified, and which fields the parser checks as read-only; how
 indistinguishable candidates (equal content hashes) and candidates found
 only in a transfer's destination account are shown and decided; how the

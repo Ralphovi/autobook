@@ -52,9 +52,11 @@ directive that names no currency allows any). A statement whose currency the
 ledger account's `open` directive does not declare, or that the configuration
 does not list as that source's statement currency, is rejected at admission; a
 row that fails the check at apply is queued and not written. A **transfer
-leg in another currency** — a posting into another of the user's accounts in
-a currency that account's statements do not carry, as proposal 0005 §7
-defines it, from a rule that decides the row — is `out_of_scope` until
+leg in another currency** as proposal 0005 §7 defines it — a posting into
+another of the user's accounts in a currency its statements do not carry or,
+for an account that is not imported, its `open` directive excludes; or any
+transfer touching an account whose statements carry several currencies —
+from a rule that decides the row, is `out_of_scope` until
 build step FX lands; any other currency mismatch, and a kNN or LLM guess, is
 queued like any row that fails the check. A destination the user types over
 in the review file that would make the row such a leg aborts the parse
