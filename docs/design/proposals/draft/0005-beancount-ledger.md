@@ -608,7 +608,7 @@ accounts appears in two statements. Booking both sides double-books.
   look valid), so the review shows **every** movement of the entry (each
   account, amount and currency, not only two) and the user
   confirms it with `m` (a chosen match, held to §18.1's chosen-match rules:
-  bound to the review fingerprint of the entry, whose two movements the
+  bound to the review fingerprint of the entry, whose movements the
   review shows, and rechecked at apply, in the read-back and in recovery).
   An early `match_existing` result is **provisional** until this gate has
   run: the gate is applied both to the matched entry's postings and to the
@@ -1157,7 +1157,10 @@ check, changes nothing, staging included.
      be booked on June 30), because a candidate dated on or before the
      closing date is in the ledger's balance either way. A line not yet applied
      can still be in the ledger already, for example a skipped line whose
-     hand-written entry exists. So before subtracting, the writer runs each
+     hand-written entry exists. (An entry a recorded "unrelated" judgement
+     for the line covers, §18.1, is no candidate for that line in this check
+     or in the settlement deferral below, for exactly the fingerprints the
+     user saw.) So before subtracting, the writer runs each
      such line's match predicate — ignoring only a claim by the line itself,
      but **excluding entries already accounted for** by another line of this
      account (claimed by it, or created and just verified in this read-back),
@@ -2401,7 +2404,10 @@ the units the broker states as positions.
   for by the batch's own ledger-order replay (§18), but only rows that pass
   validation and stay in that replay: if an earlier row of the batch is
   queued at apply, every later sale of that commodity in the account is
-  queued with it; the sale is queued ("earlier trade pending"). The gain is an explicit posting.
+  queued with it; the sale is queued ("earlier trade pending"). A rejected
+  investment statement of the same account dated before the sale is a gap
+  in lot history: later sales in that account are queued until it is
+  admitted or the user reconciles the gap. The gain is an explicit posting.
   A booking that a later or backdated change would make select differently
   is detected, not trusted.
 - **A match is on the whole trade.** A hand-written entry resolves a line
@@ -2428,6 +2434,10 @@ the units the broker states as positions.
 - **A correction is never dropped.** Dedup and the overlap rule compare
   every fact that affects booking (type, security, units, price, each
   charge), not only date, amount and currency.
+- **The cash currency of an investment statement** (`CURDEF`, and every
+  cash record's currency) is checked against the account's clearing
+  account, not the investment account, which holds securities; a
+  statement with no cash records is checked against it too.
 - **Unit-only events are admitted.** §5's requirement of a dated amount in
   a currency applies to records that carry cash; a valid event that moves
   units only (a `TRANSFER` of units between brokers, a split) is admitted
