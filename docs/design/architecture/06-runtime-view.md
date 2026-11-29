@@ -90,8 +90,11 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    as it arrives; normalisation happens later, in Autobook.
 3. Check the content. Every line has a date, an amount and a currency, and
    every amount is a whole number of cents. The account ID is one the
-   configuration maps to a ledger account. The statement's currency is one that
-   account's `open` directive declares.
+   configuration maps to a ledger account. The statement's currency, every
+   line's effective currency and the currency of a stated balance are ones
+   that account's `open` directive declares and the configuration lists as
+   that source's statement currencies (proposal 0005 §5, which the FX-leg gate
+   of §7 relies on). An investment statement is rejected (§18).
 4. Balance check where the statement states balances: lines sum exactly to
    closing minus opening, in cents.
 5. Assign row keys, each including `source_account`. Where the configuration

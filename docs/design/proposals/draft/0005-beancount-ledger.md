@@ -890,9 +890,10 @@ check, changes nothing, staging included.
    is searched again in its source account, against the ledger as loaded in
    step 1, with the full match predicate: an entry the user booked by hand
    after the proposal is a candidate, and the row is queued ("needs a match
-   decision") rather than duplicating it. A create the user approved over
-   the candidates its review showed (§18.1) is checked against exactly those
-   candidates instead, and any difference queues it. **A created row
+   decision") rather than duplicating it. The create of a trade line, and a
+   create the user approved over the candidates its review showed (§18.1),
+   is checked against exactly the claim-blind set its review showed (an
+   empty set included) instead, and any difference queues it. **A created row
    whose destination is another of the user's own accounts** (a transfer,
    also one the user made so by editing the account) is searched again too,
    in its source account and in its destination account, against the ledger
@@ -1984,11 +1985,17 @@ to the review-file specification (below).
   shows the row's candidates. The user can match the row to one candidate
   (also a trade written without a clearing posting), create it over the
   candidates shown (to the clearing account for a trade line, to its own
-  destination otherwise), skip or reject it. A create over candidates is
-  bound to exactly the candidates the review showed: if they are not
-  exactly the same at apply, in the read-back or in recovery — counting only
-  entries that existed before the batch — the row is queued again, never
-  booked. A row takes one decision; an applied row's decision changes only
+  destination otherwise), skip or reject it.
+- **Every trade-screen create is bound to what the review showed.** The
+  create of a trade line, and a create the user approved over shown
+  candidates, is bound to the claim-blind candidate set its review showed —
+  an empty set included, for a trade line proposed with no candidate. If the
+  set is not exactly the same at apply, in the read-back or in recovery, the
+  row is queued again, never booked. Every count of this section in the
+  read-back and in recovery, for an automatic match too, covers only entries
+  that existed before the batch: an entry the batch created for another row
+  never becomes a second candidate.
+- **One decision per row.** A row takes one decision; an applied row's decision changes only
   through `autobook undo` (except §8.2's orphan repair); and while matching
   is paused in a source account for an orphaned claim (§8.2), no other row
   of that account can be matched there.
