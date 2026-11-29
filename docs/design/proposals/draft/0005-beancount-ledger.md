@@ -1476,8 +1476,9 @@ out of its counts only while its `autobook-id` resolves to exactly one entry
 with that fingerprint (a verbatim copy counts as evidence) — reviewed fingerprint,
 trade-screen inputs) is kept
 in staging with the row until it is applied or rejected, so that check is
-the original one (settlement windows are derived again from current
-staging, as at apply, and compared with the saved evidence),
+the original one (settlement windows, and the FX gate from the current
+configuration and staging, are derived again, as at apply, and compared
+with the saved evidence and per-leg results),
 or `--reject ID` records it `rejected` and leaves the entry as the user's,
 never creating a second one. **For an undo**, the check is
 undo's, and only for **created** rows: one whose entry is absent is returned
@@ -2236,7 +2237,10 @@ to the review-file specification (below).
   an equal and opposite net movement in the same currency in one of the
   clearing accounts recorded for that settlement source, active or retired
   (§7) (the **trade predicate**), and that clearing account is open on the
-  line's date — all rechecked at apply, in the
+  line's date; and its canonical identity resolves to exactly one ledger
+  entry (a copy at another amount, outside the exact search, still fails
+  it; this holds for every match, confirmed with `a` or `m`) — all
+  rechecked at apply, in the
   read-back and in recovery. Such a match is proposed but **never
   pre-marked**: the cash amount does not say which trade it is (a BUY of one
   security can match a hand-written BUY of another for the same amount), so
@@ -2592,7 +2596,10 @@ user clears it.
   historical statement in the currency of a retired clearing account is
   admitted; a statement with no cash records is checked the same way. The
   stated cash balances of an investment statement are used for its
-  admission reconciliation only: the writer asserts no closing balance from
+  admission reconciliation only, and only where it states exactly one cash
+  balance per currency (with several — `AVAILCASH` and `MARGINBALANCE` —
+  the reconciliation is reported as unavailable, not failed, until the S2
+  proposal settles which movements belong to which): the writer asserts no closing balance from
   them (the clearing account nets trades, it does not hold that cash); the
   cash balance is asserted from the settlement account's own statement.
 - **Unit-only events are admitted.** §5's requirement of a dated amount in
@@ -2663,7 +2670,9 @@ user clears it.
   and while that account has a lot-history gap (a rejected statement or an
   unresolved reversal, above), until it is reconciled.
 
-**What its proposal must settle:** how a verified hand booking of a queued
+**What its proposal must settle:** which stated cash balance an
+investment statement's movements reconcile to when it states several in
+one currency (subaccounts, margin); how a verified hand booking of a queued
 event (a split the user books and then rejects in review) clears the
 "earlier trade pending" block for later sales, without a bare rejection
 bypassing the ledger-order check; when lot selections of applied sales are
