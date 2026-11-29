@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from beancount import loader
+from beancount.parser import parser
 from beancount.utils import encryption
 
 from autobook import contracts
@@ -181,6 +182,50 @@ def test_only_the_main_file_may_extend_the_plugin_import_path(tmp_path: Path) ->
     assert reader.read(main, ()).errors == ()
 
 
+def test_the_load_parses_the_bytes_that_were_checked_and_hashed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An editor saves the owned file after the reader has read it but before
+    # Beancount would have read it again.
+    owned = write(tmp_path, "owned.beancount", ROOT_OPTIONS + ENTRY)
+    main = write(
+        tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "owned.beancount"\n'
+    )
+    checked = owned.read_bytes()
+    snapshot = reader._snapshot
+
+    def then_save(path: str) -> dict[str, bytes]:
+        taken = snapshot(path)
+        owned.write_text(
+            'option "insert_pythonpath" "TRUE"\n' + ENTRY.replace("10.00", "99.00")
+        )
+        return taken
+
+    monkeypatch.setattr(reader, "_snapshot", then_save)
+    reading = reader.read(main, SOURCES)
+    [row] = reading.corpus().rows
+    assert row.amount_cents == 1000
+    [hashed] = [f for f in reading.files if f.path == owned]
+    assert hashed.sha256 == hashlib.sha256(checked).hexdigest()
+    assert parser.parse_file is reader._PARSE_FILE
+
+
+def test_a_file_that_appears_during_the_load_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "*.extra"\n')
+    snapshot = reader._snapshot
+
+    def then_add(path: str) -> dict[str, bytes]:
+        taken = snapshot(path)
+        write(tmp_path, "late.extra", ROOT_OPTIONS + ENTRY)
+        return taken
+
+    monkeypatch.setattr(reader, "_snapshot", then_add)
+    with pytest.raises(reader.RefusedLedgerError, match="not among the files checked"):
+        reader.read(main, SOURCES)
+
+
 def test_an_encrypted_main_file_is_refused(tmp_path: Path) -> None:
     main = write(tmp_path, "main.gpg", "binary, never read")
     with pytest.raises(reader.EncryptedLedgerError):
@@ -336,11 +381,42 @@ def test_an_owned_file_the_ledger_does_not_include_is_refused(tmp_path: Path) ->
 def test_the_main_file_is_not_an_owned_file(tmp_path: Path) -> None:
     main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS)
     alias = tmp_path / "alias.beancount"
-    alias.symlink_to(main)
+    alias.hardlink_to(main)
     reading = reader.read(main, SOURCES)
     for owned in (main, alias):
         [problem] = reader.owned_file_problems(reading, owned)
         assert "is the main file" in problem
+
+
+def test_an_owned_file_named_through_a_symlink_is_refused(tmp_path: Path) -> None:
+    main, owned = ledger(tmp_path, ROOT_OPTIONS)
+    link = tmp_path / "link.beancount"
+    link.symlink_to(owned)
+    reading = reader.read(main, SOURCES)
+    assert reader.owned_file_problems(reading, owned) == ()
+    [problem] = reader.owned_file_problems(reading, link)
+    assert "symbolic link" in problem
+
+
+def test_an_account_under_a_root_the_main_file_does_not_name_is_an_error(
+    tmp_path: Path,
+) -> None:
+    # The include keeps Beancount's default root names, so it loads cleanly.
+    write(tmp_path, "owned.beancount", "2020-01-01 open Assets:Bank\n")
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + 'include "owned.beancount"\n')
+    reading = reader.read(main, ())
+    assert any("Assets:Bank is under no root" in error for error in reading.errors)
+    with pytest.raises(reader.LedgerLoadError):
+        reading.coa()
+
+
+def test_two_roots_with_one_name_are_an_error(tmp_path: Path) -> None:
+    options = ROOT_OPTIONS.replace('"Ausgaben"', '"Aktiva"')
+    main = write(tmp_path, "main.beancount", options + "2020-01-01 open Aktiva:Bank\n")
+    reading = reader.read(main, ())
+    assert any("name_expenses" in error for error in reading.errors), reading.errors
+    with pytest.raises(reader.LedgerLoadError):
+        reading.coa()
 
 
 def test_default_roots_on_both_sides_need_no_options(tmp_path: Path) -> None:

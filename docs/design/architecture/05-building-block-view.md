@@ -805,9 +805,10 @@ The ledger package has two parts: the **reader**, which only reads, and the
 milestone B0, as a spike that emits `coa` and `corpus` from a synthetic ledger
 (chapter 9): `autobook.book.reader`, with the content hash in
 `autobook.book.identity`. It loads through Beancount's uncached loader, because
-`load_file` reads and writes a pickle cache beside the main file. It refuses a
-ledger that includes an encrypted file (which would run `gpg`), a file that is
-not a regular file, or `insert_pythonpath` outside the main file. Nothing
+`load_file` reads and writes a pickle cache beside the main file. It reads each
+file once and has Beancount parse those bytes, and it refuses a ledger that
+includes an encrypted file (which would run `gpg`), a file that is not a regular
+file, or `insert_pythonpath` outside the main file. Nothing
 outside the ledger package parses ledger text.
 
 | Component | Responsibility |

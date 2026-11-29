@@ -9,6 +9,7 @@ hash differently. Synthetic ledgers only.
 
 from __future__ import annotations
 
+import decimal
 import hashlib
 import os
 import subprocess
@@ -89,6 +90,21 @@ def test_the_same_in_separate_processes_with_different_hash_seeds(tmp_path: Path
         )
         seen.add(result.stdout.strip())
     assert seen == {identity.content_hash(only(tmp_path, ENTRY))}
+
+
+def test_the_same_whatever_the_decimal_context(tmp_path: Path) -> None:
+    # str(Decimal) writes "1E-7" or "1e-7" depending on the context's capitals.
+    entry = only(
+        tmp_path,
+        '2026-03-02 * "KLEIN"\n'
+        "  Expenses:Food   0.0000001 EUR\n"
+        "  Expenses:Rent  -0.0000001 EUR\n",
+    )
+    hashes = set()
+    for capitals in (0, 1):
+        with decimal.localcontext(capitals=capitals):
+            hashes.add(identity.content_hash(entry))
+    assert len(hashes) == 1
 
 
 def test_the_encoding_is_pinned(tmp_path: Path) -> None:

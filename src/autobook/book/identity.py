@@ -22,10 +22,10 @@ What is encoded, in this order (``ENCODING`` names the layout):
   (or null), units (number as written, currency), cost (number, currency, date,
   label, or null) and price (number, currency, or null).
 
-Numbers are encoded as ``str(Decimal)``, which keeps the exponent: ``42.90`` and
-``42.9`` are different text, so rewriting an amount changes the hash. That fails
-closed: an entry that looks edited is treated as edited (proposal 0005 section 8.2,
-an orphaned claim), never as unchanged.
+Numbers are encoded as ``str(Decimal)`` under a fixed context, which keeps the
+exponent: ``42.90`` and ``42.9`` are different text, so rewriting an amount
+changes the hash. That fails closed: an entry that looks edited is treated as
+edited (proposal 0005 section 8.2, an orphaned claim), never as unchanged.
 
 The hash is of the entry *as loaded*: where the user left an amount for Beancount
 to fill in, or a cost without a date, the hash covers the values the load filled
@@ -35,6 +35,7 @@ in.
 from __future__ import annotations
 
 import datetime
+import decimal
 import hashlib
 import json
 from decimal import Decimal
@@ -51,6 +52,10 @@ __all__ = ["ENCODING", "content_hash", "encode"]
 ENCODING: Final = "autobook-entry/1"
 
 _Json = None | str | list["_Json"]
+
+# str(Decimal) follows the active context's ``capitals`` ("1E-7" or "1e-7"); this
+# fixed context makes the text the same whatever the caller's context is.
+_TEXT: Final = decimal.Context(capitals=1)
 
 
 def content_hash(entry: data.Transaction) -> str:
@@ -113,7 +118,7 @@ def _cost(cost: object) -> _Json:
 def _number(value: object, where: str) -> str:
     if type(value) is not Decimal or not value.is_finite():
         raise TypeError(f"{where}: expected a finite Decimal, got {value!r}")
-    return str(value)
+    return _TEXT.to_sci_string(value)
 
 
 def _date(value: object) -> str:
