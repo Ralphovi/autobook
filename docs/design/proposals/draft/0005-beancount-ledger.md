@@ -234,7 +234,7 @@ starts an editor or another program.
 | `autobook apply --from FILE` | `decide`, then book the approved rows: write, read back, assert | **write** |
 | `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` | **write** |
 | `autobook resolve BATCH --keep-current` | Clear an interrupted batch's journal while keeping the user's version of the owned file; check each row against the ledger as it stands (§10.4); `--dry-run` lists only | writes staging and the journal directory, never the ledger |
-| `autobook attribute HOLD ACCOUNT` | Record the attended attribution of a correction hold (§5): `autobook status` lists each hold with its ID and bindings; this names the one ledger account the correction belongs to (refused unless it agrees with every qualifier the correction carries) and releases the other, provisional bindings; the attributed account stays held | writes staging (under the writer lock) |
+| `autobook attribute HOLD ACCOUNT` | Record the attended attribution of a correction hold (§5): `autobook status` lists each hold with its ID and bindings; this names the one ledger account — or, for a source outside this ledger, the fully qualified OFX identity — the correction belongs to (refused unless it agrees with every qualifier the correction carries) and releases the other, provisional bindings; the attributed account stays held | writes staging (under the writer lock) |
 | `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |
 | `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed. | read |
 | `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |
@@ -431,7 +431,10 @@ compatible with its remaining fields — configured now **or known from
 admitted statements' durable identities** (a source since removed from the
 configuration, whose ledger account §7 still treats as a source) — until
 its identity is established —
-the user's **attended attribution** names the one account it belongs to —
+the user's **attended attribution** names the one account it belongs to
+(or, for a source not in this ledger, its fully qualified OFX identity: the
+correction is then kept against that identity and takes effect if it is
+mapped later) —
 which must agree with every qualifier the correction does carry (an account
 at another bank is refused, every hold left as it was) — and releases only
 the other, provisional bindings — recorded in staging as
@@ -914,8 +917,10 @@ candidates — however exactly the baseline matches — overrides it, until its
 conflict is resolved. The hold follows the write, not just its ID: an
 entry with the write's recorded rendered fingerprint is held even if its
 `autobook-id` was removed, and while the write cannot be located at all,
-every match and create in its source account and amount waits for an
-attended resolution.
+every match and create that could be its counterpart waits for an attended
+resolution — in **every** account its journaled postings touch (the source,
+each destination and split leg), within the journaled match windows, at
+any amount (an edit may have changed it).
 
 **Claims are per source account** — and, on a source account whose
 statements carry more than one currency, per account **and currency** of the
@@ -2902,6 +2907,11 @@ restores the hold.
   investment account, is conflicting units-side evidence even when it fails the
   whole-trade predicate (9 units where the statement says 10): it is shown,
   and the create is queued until the user decides, never booked beside it.
+  A create the user approves over that shown evidence is bound to it as an
+  approval baseline (§18.1's rule: identities and fingerprints, with
+  counts), and apply, read-back and recovery all rerun the screen: new or
+  changed evidence — a 9-unit entry added after a 10-unit purchase was
+  approved — returns the trade to review.
 - **Lots are the ledger's.** A sale names every lot it reduces, as the
   ledger's own booking method selects them in ledger order, through the
   reader; an ambiguous reduction is queued. A purchase or sale that is
