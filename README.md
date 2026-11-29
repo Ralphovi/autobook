@@ -82,11 +82,15 @@ Autobook assigns destination accounts for bank statement lines and books the
 approved ones. The chart of accounts, balance assertions, prices and every
 transaction that does not come from a statement line stay with the user.
 
-Permanently out of scope: securities transactions, and postings in a currency
-other than the account's. Both need postings with a cost or a price, which
-break the plain two-posting, one-currency shape the pipeline is built on.
-Foreign-currency spending that the bank already debited in the account's
-currency **is** in scope.
+Securities and foreign-currency postings are in scope in phases
+([ADR-0006](docs/design/adr/0006-securities-and-foreign-currency-in-scope.md),
+proposal 0005 §18): the cash side of trades, booked to a clearing account, in
+v1; the units at cost from OFX investment statements, and transfers between
+accounts in different currencies, in later build steps. Autobook never fetches
+a quote or an exchange rate and never chooses a booking method: prices, costs
+and conversions come only from amounts the statements state, and a sale's
+basis from the lots already in the ledger. Foreign-currency spending that the bank
+already debited in the account's currency is an ordinary line.
 
 ## Related projects
 

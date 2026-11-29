@@ -16,7 +16,7 @@ tags:
 | Quality goal | Strategy | Where |
 |--------------|----------|-------|
 | Ledger integrity | Nothing reaches the ledger that was not marked `a` in a review file the user saved. | sections 5.2, 6.1 |
-| | One package, the ledger package, imports `beancount`; everything else reaches the ledger through four typed contracts and cannot write to it by construction. The linter enforces the import rule. | section 5, proposal 0005 §3 |
+| | One package, the ledger package, imports `beancount`; everything else reaches the ledger through four typed contracts (a fifth, `positions`, with S2) and cannot write to it by construction. The linter enforces the import rule. | section 5, proposal 0005 §3 |
 | | Autobook writes transactions only, and only into the owned file. It never changes an entry it did not create; nothing is written to an existing entry that a statement line matched. | proposal 0005 §10.1 |
 | | Money as integer cents end to end; `Decimal` built from integers, never from a float, and printed with exactly two decimals. | section 8.1 |
 | | Every posting carries an explicit amount, and Autobook checks itself that postings sum to exactly zero, because Beancount's own check is tolerant. | section 8.1 |
@@ -25,7 +25,7 @@ tags:
 | | Read back after writing; a row counts as applied only after the read-back and every assertion have passed. On any failure the previous file is restored, so no batch is ever partly booked. | section 6.5 |
 | | Post-apply assertions through the reader: no new load error, no byte outside the appended entries changed, each account moved by exactly the postings written to it, the statement closing balance agrees. | section 6.5 |
 | | The chart of accounts and the balance assertions stay the user's; Autobook never writes `open` or `balance`. A row whose account is not open on its date, or does not allow its currency, is queued. | proposal 0005 §1, §8.1 |
-| | A transfer is booked once: correlation runs before classification, and the second side resolves to the entry the first side created. | section 5.2 |
+| | A transfer is booked once: the search for an existing entry runs before classification; pairing, side choice and reservations follow classification and the FX-leg gate (proposal 0005 §7); the second side resolves to the entry the first side created. | section 5.2 |
 | | A statement is admitted whole or not at all: parsed, checked for consistency, and balance-checked where it states balances. | section 6.2, proposal 0005 §5 |
 | Privacy | Redaction at the model-adapter boundary; documents never reach the adapter. A local backend by default; a remote one gets only allowlisted tokens and account indices. | section 8.5 |
 | | Staging holds IDs, amounts and dates for documents, never content. | proposal 0002 §7 |

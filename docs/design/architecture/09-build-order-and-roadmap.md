@@ -41,18 +41,20 @@ are the contracts between the ledger package and the rest (section 5.1).
 
 | Order | # | Milestone | Proves / retires | Status |
 |-------|---|-----------|------------------|--------|
-| 1 | B0 | [ADR-0005](../adr/0005-relicense-gpl-2-or-later.md) accepted and the licence files changed. Spikes, recorded as tests: a reader that emits `coa` and `corpus` from a synthetic ledger; content-hash stability; the root-name options check; what Fava and common editors do when the owned file is replaced under them | The licence, and the facts the write path rests on | planned. ADR-0005 is Proposed; no code imports `beancount` yet. The `coa` contract in `contracts.py` still has the earlier GnuCash shape and changes here |
+| 1 | B0 | [ADR-0005](../adr/0005-relicense-gpl-2-or-later.md) accepted and the licence files changed. Spikes, recorded as tests: a reader that emits `coa` and `corpus` from a synthetic ledger; content-hash stability; the root-name options check; what Fava and common editors do when the owned file is replaced under them; cost and price postings (exact weights, stable hashes, lots named through the ledger's booking) | The licence, and the facts the write path rests on | planned. ADR-0005 is Proposed; no code imports `beancount` yet. The `coa` contract in `contracts.py` still has the earlier GnuCash shape and changes here |
 | 2 | B1 | Conversion of the GnuCash book (proposal 0005 §14): a full export, a writer that turns it into ledger files, a reviewed decision file, mechanical verification (every transaction and posting compared by GUID, plus counts and balances) | The converted ledger equals the book. **Decision point: proposal 0005 is accepted or reworked.** | planned — human-run, attended |
 | 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest harness. The `corpus` contract is unchanged, so this can run on a corpus from the GnuCash export and need not wait for B1 | **The premise**: mined rules decide the head at measured held-out precision, and history is dense and consistent enough for kNN (k-nearest-neighbour) to abstain reliably on the **residual** the rules leave, measured on novel memos. No writes, no LLM (large language model). **Decision point; proposal 0004 is accepted or reworked on this result.** | partly built. Implemented, with tests: the `corpus` contract (parse and serialise), the normaliser with its profiles, the kNN index with both gates, and the rolling-origin backtest with the token-Bayes control and the novel-stratum sweep, run as `python -m autobook.pipeline.trial backtest`. Not yet built: the reader that produces a corpus from a ledger, rule mining (R1), and the `autobook` command itself. The tests use synthetic corpora; no report on real history is recorded yet, so the decision is open |
 | 4 | D0 + D2 | Paperless spikes for bills, then the linkage backtest | **The second premise**: linked bills resolve a meaningful share of the residual. Read-only. **Decision point** for D3 and D4; **proposal 0002 is accepted or revised on this report.** | planned |
 | 5 | 3 | OFX input, admission, staging, dedup | Statements become staged lines with stable keys; a bad statement is rejected whole | planned |
-| 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | planned |
-| 7 | 4 | Correlation pass: transfers within and across batches, `match_existing` | No transfer booked twice, within a batch or across batches | planned |
+| 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules. S1 waits for step 4 (order 7) | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | planned |
+| 7 | 4 | Correlation pass: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (proposal 0005 §18.1) | No transfer booked twice, within a batch or across batches | planned |
 | 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo, the entry-format specification | Writes are exact, whole or nothing, confirmed by read-back, idempotent and reversible | planned |
 | 9 | D3 | Bill linking; `autobook-doc` on created entries | Links are right and change nothing else; on a match nothing is written and the link is in staging only; order-independent matching | planned |
-| 10 | 7 + D4 | Shadow evidence | Per-method, per-band precision (document-keyed rules and `method=llm` included) that justifies every threshold. Continuous from step 6 on; closes when there is enough evidence | planned |
-| 11 | 8 | LLM tail, LLM rule drafting, thresholds on evidence | Thresholds lowered on evidence: more rows pre-marked `a` at measured precision | planned |
-| 12 | 9 | Category indirection, packs, packaging | Usable by other people who keep a Beancount ledger | planned |
+| 10 | S2 | Its own proposal first, bound by proposal 0005 §18; then investment statements: OFX `INVSTMTRS` input and admission, the `positions` contract, purchases and sales at cost, lots named through the ledger's booking, the positions assertion | Units are booked exactly, lots are reduced as the ledger's booking method reduces them, and a wrong investment statement is rejected whole | planned ([ADR-0006](../adr/0006-securities-and-foreign-currency-in-scope.md) is Proposed) |
+| 11 | FX | Its own proposal first, bound by proposal 0005 §18; then priced postings and FX pairing in correlation | A cross-currency transfer is booked once, at the two stated amounts, never at a rate Autobook did not read | planned |
+| 12 | 7 + D4 | Shadow evidence | Per-method, per-band precision (document-keyed rules and `method=llm` included) that justifies every threshold. Continuous from step 6 on; closes when there is enough evidence | planned |
+| 13 | 8 | LLM tail, LLM rule drafting, thresholds on evidence | Thresholds lowered on evidence: more rows pre-marked `a` at measured precision | planned |
+| 14 | 9 | Category indirection, packs, packaging | Usable by other people who keep a Beancount ledger | planned |
 
 B1, step 2 and D2 are the **decision points**: if the conversion does not
 reproduce the book, or either premise fails, the design changes before more is
@@ -99,6 +101,10 @@ Some things keep their place for reasons that are not preference:
   early" goal nothing. D2 follows for the same reason.
 - **Step 4 comes before step 5.** A writer without the correlation pass
   double-books every transfer between the user's own accounts.
+- **S2 and FX come after the writer.** Both widen what it writes (costs, lots,
+  prices); the widening is checked against a writer that is already proven.
+  The cash side of trades (S1) needs no widening of the writer; it comes
+  with step 4, whose match search and claims its trade screens use.
 - **Step 9 stays last.** A pack is validated against the user's history with
   the same machinery that scores a candidate rule (proposal 0005 §15), and
   category mappings are derived from booked history. Built earlier, both would
@@ -155,7 +161,7 @@ Not built early, but the design leaves room for them:
   the ledger whenever the user and the bank disagree. Not in v1 (proposal 0005,
   *Open questions*); it would also widen "transactions only".
 - **A richer review surface** — none, a Fava extension, or a terminal UI.
-  Decided at step 9 (order 12), on what the review file has turned out to lack
+  Decided at step 9 (order 14), on what the review file has turned out to lack
   (proposal 0005, *Open questions*).
 
 Outside this order altogether:
@@ -167,12 +173,9 @@ Outside this order altogether:
   contract, or `propose` should also take the original statement's checksum, is
   an open question of proposal 0005.
 
-**No seat for foreign-currency accounts.** Postings in a currency other than
-the account's are a permanent exclusion, settled before and restated in
-proposal 0005 §1 (ADR-0001 cites it as an example of a decision to record, not
-re-argue). They would need postings with a cost or a price, which break the
-plain two-posting, one-currency shape everything is built on. Beancount
-expresses them more easily than GnuCash did; that is not new evidence about
-classification and does not reopen the exclusion. Revisiting needs a new ADR
-that supersedes that decision; it is listed as a candidate in the
-[ADR index](../adr/README.md).
+**Securities and foreign currency.** Proposals 0001 and 0005 once excluded
+both permanently. [ADR-0006](../adr/0006-securities-and-foreign-currency-in-scope.md)
+brings them into scope in phases: S1 (the cash side) with step 4, S2 (units at
+cost) and FX (priced postings) as their own steps after the writer. Until a
+phase lands, its lines are `out_of_scope`; an investment statement is
+rejected whole until S2.

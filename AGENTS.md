@@ -202,8 +202,9 @@ one does not produce an error — it produces a wrong ledger.
   read-back finds its proposal ID exactly once with the approved date, accounts,
   and each posting's amount and currency. A matched row wrote nothing, so its ID is not looked for: its
   search, run again, must find exactly one candidate and it must be the recorded
-  entry — except for a row the user rebound, whose recorded entry must pass the
-  full predicate, unclaimed, but need not be the only candidate. The search runs at proposal, again at apply, and again in the
+  entry — except for a row the user rebound or whose match the user chose
+  (proposal 0005 §8.2, §18.1), whose recorded entry must pass the full
+  predicate, unclaimed, but need not be the only candidate. The search runs at proposal, again at apply, and again in the
   read-back.
 - **The assertions.** The load reports no error it did not report before the
   write. No other file changed, and the owned file's hash is exactly the
@@ -232,12 +233,20 @@ one does not produce an error — it produces a wrong ledger.
   printed with exactly two decimals. Never floats, in any code path, including
   tests and fixtures; the hazard is `Decimal(float)`, which accepts a float
   without complaint. Money in a rules file is `cents: 1250`, never
-  `value: 12.50`.
+  `value: 12.50`. Units, costs and prices from S2 and FX on: proposal 0005
+  §18; until those land, the cents rule holds for every amount.
+- **No price or cost Autobook did not read.** Never fetch a quote or an
+  exchange rate, never apply a rate taken from one amount to another, never
+  round to make a sum work; queue the line instead. Lots are reduced as the
+  ledger's own booking method selects them, named explicitly, and an
+  ambiguous reduction is queued; Autobook never chooses a booking method
+  (ADR-0006).
 - **The currency is read, never assumed.** Take it from the statement, check
-  that the source account's `open` directive declares it and that the other
-  account's allows it. No hard-coded `EUR`.
+  that the source account's `open` directive declares it and, for a created
+  row, that the other account's allows it. No hard-coded `EUR`. Matched rows
+  and S2/FX postings: proposal 0005 §7, §10.3 step 3, §18.
 - **Every posting has an explicit amount, and postings sum to exactly zero.**
-  Never leave an amount for Beancount to fill in. Check the sum yourself:
+  (From S2 and FX, the weights per currency, proposal 0005 §18.) Never leave an amount for Beancount to fill in. Check the sum yourself:
   Beancount infers a tolerance of half the last printed digit, so two-decimal
   postings that are off by half a cent load without error. A computed split
   specification that does not sum to the line's amount fails the row loudly.
@@ -311,10 +320,11 @@ one does not produce an error — it produces a wrong ledger.
 - **A transfer is booked once.** Every transfer row goes through a
   source-account `match_existing` search *before* classification. When both
   sides are staged before either is booked, the correlator pairs them, both
-  sides are classified, and only the side whose proposed entry represents both
+  sides are classified, the FX-leg gate decides eligibility first (proposal
+  0005 §7), and only the side whose proposed entry represents both
   movements goes on (configuration order breaks a tie); the other is queued as
-  "pending transfer". A row with more than one eligible counterpart queues its
-  whole group. The `transfers_pending` reservation is moved to the side the
+  "pending transfer". A row with more than one counterpart (an FX-gated one
+  included, §7) queues its whole group. The `transfers_pending` reservation is moved to the side the
   pairing keeps, under the writer lock, so it never blocks the side chosen to
   be booked. A line is also checked amount-independently against entries
   Autobook already booked from another account's line into this account (same
@@ -340,7 +350,8 @@ one does not produce an error — it produces a wrong ledger.
   waits ("pending transfer") while the fee-bearing side is still undecided. Apply also searches again, in both accounts against the live ledger,
   for every created row whose destination, or any split posting, is one of
   the user's own accounts (split postings summed per account and currency), and queues it
-  if a search finds a candidate. This screen ignores claims: an
+  if a search finds a candidate (trade-screen rows: proposal 0005 §18.1). This
+  screen ignores claims: an
   entry already claimed in that account still queues the row, though it never
   becomes the row's match. The second
   side of a transfer whose first side was booked in an earlier batch resolves
@@ -410,7 +421,7 @@ one does not produce an error — it produces a wrong ledger.
   the file's decisions, so such a row is excluded also when a saved review
   file marks it `a` again. Every created row is searched again in its source
   account at apply, so an entry booked by hand after the proposal queues the
-  row instead of being duplicated.
+  row instead of being duplicated (trade-screen rows: proposal 0005 §18.1).
 - **Undo is narrow.** Undo removes an entry only if its `autobook-id` is the
   proposal ID of a staged row with disposition `create` or `create_split` in
   that batch **and** the entry is in the owned file — assert both before
@@ -448,6 +459,9 @@ one does not produce an error — it produces a wrong ledger.
   4. memo-pattern rule;
   5. kNN (k-nearest-neighbours, both gates);
   6. LLM (large language model, the tail).
+
+  Trade recognition and the FX-leg gate are structural checks outside the
+  table (proposal 0005 §6, §7, §18.1).
 
   A rule's `priority` orders rules **within** a tier only, never across tiers.
   The rule builder reports conflicts between any two tiers on historical rows.

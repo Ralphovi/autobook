@@ -118,8 +118,9 @@ Wire shape, implemented in `autobook.contracts` for `corpus` and `coa`:
 |----------|-----------|---------|-------|
 | `corpus` | ledger package → pipeline | One row per historical transaction with exactly two postings, one of them in a configured source account, both in the same currency, neither with a cost or a price: `(raw memo, amount_cents, sign, source_account, destination_account, post_date)`, every one with provenance `observed`. `corrected` rows never come from the ledger; the pipeline adds them from staging. | Implemented, version 1, unchanged |
 | `coa` | ledger package → pipeline | The live account list. Per account: the path (a component list); the root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, whatever the ledger's root names are); the date of its `open` directive; the date of its `close` directive, or null; the currencies its `open` directive allows (empty means any). | Designed. The implemented version 1 has the GnuCash-shaped fields above |
-| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). Per source account, the match candidates in a date window, each with its **content hash**, for the `match_existing` search. The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. | Designed, not implemented |
-| `apply-in` | pipeline → ledger package | Approved rows: `proposal_id`, disposition, source and destination accounts (or split specification), `amount_cents`, currency, date, narration, optional document URL, optional match hash. | Designed, not implemented |
+| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its **content hash**, claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search. The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1). | Designed, not implemented |
+| `apply-in` | pipeline → ledger package | Approved rows: `proposal_id`, disposition, source and destination accounts (or split specification), `amount_cents`, currency, date, narration, optional document URL, optional match hash; for a match how it was decided, and for every trade-screen create its candidate baseline, an empty set distinct from none (proposal 0005 §18.1). | Designed, not implemented |
+| `positions` (S2) | ledger package → pipeline | Per investment account and commodity: units on a date, lots with cost and date, the booking method, each commodity's ISIN. With S2, `apply-in` also carries units, commodity, cost or price and the lots reduced (proposal 0005 §4.4, §18). | Planned with S2 |
 | `apply-out` | ledger package → pipeline | Per row `{proposal_id, entry, status}`, where `applied` is reported only after the read-back and every assertion have passed; per batch the assertion results. | Designed, not implemented |
 
 A **content hash** identifies an entry the user wrote by hand, which has no
@@ -157,8 +158,9 @@ job (section 5.4).
   was updated, which can change every memo without any Autobook code changing.
 - The **configuration** binds a file to the ledger. Per source it names the OFX
   account ID, the ledger account (the *source account*), whether the line IDs
-  are bank-supplied or synthesised, the normalisation profile, and `paypal_mode`
-  where relevant (proposal 0005 §4.5). Autobook cannot learn any of these from
+  are bank-supplied or synthesised, the statement currency or currencies, the
+  normalisation profile, `paypal_mode` where relevant, and for a broker the
+  clearing account (proposal 0005 §4.5, §18.1). Autobook cannot learn any of these from
   the file. Today the implemented normaliser reads its account-to-profile
   mapping from its own `accounts.toml` (below).
 
@@ -180,8 +182,10 @@ recorded and no line staged, if:
 - a line lacks a date, an amount or a currency, or an amount is not a whole
   number of cents;
 - the account ID is not in the configuration;
-- the statement's currency is not one the ledger account's `open` directive
-  declares;
+- the statement's currency, a line's, or a stated balance's is not one the
+  ledger account's `open` directive declares, or not one the configuration lists for that
+  source (the FX-leg gate relies on that list, proposal 0005 §7);
+- it is an investment statement, which v1 cannot parse (proposal 0005 §18);
 - the lines do not add up to the statement's balances, where it states them
   (the **balance check**);
 - its period overlaps an admitted statement in a way the overlap rule cannot
@@ -553,9 +557,10 @@ row is queued.
 ### Disposition
 
 Assigns each row exactly one of `create | create_split | match_existing |
-out_of_scope | queue`. Out-of-scope rows (securities transactions, postings in a
-currency other than the account's) are recorded and visible but excluded from
-the queue and from coverage and drift metrics.
+out_of_scope | queue`. Out-of-scope rows (lines a phase of proposal 0005 §18
+would book before its build step lands, and investment-statement events that S2
+leaves to an applied cash line; S1 settlement lines are ordinary lines) are recorded and visible but excluded from the queue and
+from coverage and drift metrics.
 
 **`queue`** means the row is shown for review as `?`, neither booked nor lost,
 and counted as outstanding in the balance check. A queued row carries its
@@ -612,7 +617,9 @@ Generates a `git rebase -i`-style text file listing the batch's in-scope rows.
 `autobook review-file` writes it to standard output; the driver decides where
 it lives and opens the editor. The file holds counterparty names, so it should
 be private to the user and short-lived. Each row has a status: `a` accept, `?`
-needs a decision, `s` skip, `x` reject (recorded as a negative example). Rows
+needs a decision, `s` skip, `x` reject (recorded as a negative example), and
+`m` on a listed candidate line under an orphaned row or a row the trade
+screens queued (proposal 0005 §8.2, §18.1). Rows
 that passed the gates are pre-marked `a`; everything else is `?`. **Saving the
 file is the user's approval of every row marked `a` in the saved file**, with
 the account, amount, currency and date shown. Every row shows its currency.
@@ -693,6 +700,8 @@ statements(checksum PK,                   -- of the OFX file
            period_start, period_end,
            opening_balance, closing_balance,  -- integer cents, NULL if absent
            balance_currency, closing_balance_date,  -- the balances' currency; the closing balance's as-of date (LEDGERBAL DTASOF)
+           statement_currency,            -- the declared currency (CURDEF), for the FX-leg gate (proposal 0005 §7)
+           ofx_identity,                  -- the qualified OFX identity admitted; a remap is refused (proposal 0005 §7)
            status, reason,                -- admitted | rejected; why rejected
            admitted_ts)                   -- time of the admission decision
 
@@ -731,6 +740,7 @@ preimages(path PK,                        -- .autobook-preimage-<batch>-<ULID>: 
           batch, operation,               -- apply | undo
           kind,                           -- before | rejected (a failed batch exchanged back)
           sha256, kept_ts)                -- hash of the content at the path, so later saves to it are detected
+
 ```
 
 `line_key` is the bank-supplied line ID, or for sources whose IDs are
@@ -767,8 +777,8 @@ milestone B0, as a spike that emits `coa` and `corpus` from a synthetic ledger
 | Component | Responsibility |
 |-----------|----------------|
 | **Reader** | Loads the whole ledger through Beancount's loader and produces `corpus`, `coa` and `existing`: accounts with their `open` and `close` dates and currencies, existing Autobook IDs, match candidates with content hashes, the root-name options, the SHA-256 of every loaded file, and the load's errors. Every assertion goes through it. |
-| **Writer** | `autobook init` creates the owned file with its header and prints the `include` line for the user to add. **Apply**, for a batch of approved rows: (1) *read* — re-hash every kept pre-image (a changed one is a displaced save), then load the ledger; the owned file must be among the loaded files, with root-name options matching the main file's, otherwise exit code 4; (2) *filter* — drop rows whose proposal ID is already in the ledger, and matched rows that already have an `applied_entry` still present (a matched row approved for the first time has only a `matched_entry` and goes on); (3) *check each row* — both accounts open on its date, its currency declared on the source account and allowed on the other, postings in whole cents summing to exactly zero, and no posting but the source posting in the source account; for a matched row the search again, which must find exactly one candidate, the recorded entry, in an account with no orphaned claim (a rebound row: the recorded entry passes the predicate, unclaimed); a row that fails is queued; a batch with only matched rows skips (4) and (5), makes no journal or pre-image, and is validated against a fresh load taken immediately before staging is updated: the search must still find each recorded entry, and no ledger file and no kept pre-image may have changed since step 1; (4) *render* the entries; the new content is the current owned file plus the entries; (5) *compare, then replace* — re-hash every ledger file and every kept pre-image; if any differs from step 1, stop with exit code 4 and write nothing; otherwise write the batch journal and make it durable, write a temporary file in the same directory (created `0600`, then given the owned file's mode, checked with `fstat` along with the owner; an owned file with an ACL or extended attributes is refused) and `fsync` it, **compare again** — every ledger file, the resolved include set and every kept pre-image, immediately before the exchange; any change is exit code 4 — then **exchange** it with the owned file in one atomic step (`renameat2` with `RENAME_EXCHANGE`) and `fsync` the directory. Never a plain rename: after the exchange the swapped-out content is hashed, and if it is not the content the batch was rendered from, a save got in, so the writer exchanges back, writes nothing and exits with code 4. The exchange back is checked the same way; if the file was saved again in between, every version is kept as a file beside the journal and the conflict is reported. A displaced version is never deleted. Where the exchange is unavailable, the writer refuses (exit 4). Then read-back and assertions, below. `match_existing`: nothing is created and nothing is written. |
-| **Read-back** | Loads the ledger again after the replace. Every created row's proposal ID must appear exactly once, with the approved date, accounts and amounts, and exactly one posting in its source account. A matched row wrote nothing, so its ID is not looked for: its recorded entry must still be present, and the search, run again, must still find exactly one candidate: the recorded entry (a row the user rebound instead needs its recorded entry to pass the predicate, unclaimed, but need not be the only candidate). A row is reported `applied` (in `apply-out`, and in staging) only after the read-back and every assertion have passed. |
+| **Writer** | `autobook init` creates the owned file with its header and prints the `include` line for the user to add. **Apply**, for a batch of approved rows: (1) *read* — re-hash every kept pre-image (a changed one is a displaced save), then load the ledger; the owned file must be among the loaded files, with root-name options matching the main file's, otherwise exit code 4; (2) *filter* — drop rows whose proposal ID is already in the ledger, and matched rows that already have an `applied_entry` still present (a matched row approved for the first time has only a `matched_entry` and goes on); (3) *check each row* — both accounts open on its date, its currency declared on the source account and allowed on the other, postings in whole cents summing to exactly zero, and no posting but the source posting in the source account (matched rows, trade-screen rows and FX-gated rows: proposal 0005 §7, §10.3 step 3, §18.1); for a matched row the search again, which must find exactly one candidate, the recorded entry, in an account with no orphaned claim (a rebound row: the recorded entry passes the predicate, unclaimed; a user-chosen match: proposal 0005 §18.1); a row that fails is queued; a batch with only matched rows skips (4) and (5), makes no journal or pre-image, and is validated against a fresh load taken immediately before staging is updated: the search must still find each recorded entry, and no ledger file and no kept pre-image may have changed since step 1; (4) *render* the entries; the new content is the current owned file plus the entries; (5) *compare, then replace* — re-hash every ledger file and every kept pre-image; if any differs from step 1, stop with exit code 4 and write nothing; otherwise write the batch journal and make it durable, write a temporary file in the same directory (created `0600`, then given the owned file's mode, checked with `fstat` along with the owner; an owned file with an ACL or extended attributes is refused) and `fsync` it, **compare again** — every ledger file, the resolved include set and every kept pre-image, immediately before the exchange; any change is exit code 4 — then **exchange** it with the owned file in one atomic step (`renameat2` with `RENAME_EXCHANGE`) and `fsync` the directory. Never a plain rename: after the exchange the swapped-out content is hashed, and if it is not the content the batch was rendered from, a save got in, so the writer exchanges back, writes nothing and exits with code 4. The exchange back is checked the same way; if the file was saved again in between, every version is kept as a file beside the journal and the conflict is reported. A displaced version is never deleted. Where the exchange is unavailable, the writer refuses (exit 4). Then read-back and assertions, below. `match_existing`: nothing is created and nothing is written. |
+| **Read-back** | Loads the ledger again after the replace. Every created row's proposal ID must appear exactly once, with the approved date, accounts and amounts, and exactly one posting in its source account. A matched row wrote nothing, so its ID is not looked for: its recorded entry must still be present, and the search, run again, must still find exactly one candidate: the recorded entry (a row the user rebound instead needs its recorded entry to pass the predicate, unclaimed, but need not be the only candidate; trade-screen rows: proposal 0005 §18.1). A row is reported `applied` (in `apply-out`, and in staging) only after the read-back and every assertion have passed. |
 | **Assertions** | After the read-back: (a) the load reports no error that the first load did not report; (b) the owned file's hash is exactly the rendered content's (an edit inside the appended entries is a conflict, kept, exit code 4), and no other ledger file changed; (c) the balance of every account the batch wrote postings to moved by exactly the sum of those postings, and no other account's balance moved (a matched row writes none and moves nothing); (d) where the statement states a closing balance, the account's balance in the staged `balance_currency` at the end of the staged `closing_balance_date` equals that closing balance minus the account's staged lines up to that date not yet applied, from every admitted statement, with the cutoff, candidate and deferral rules of proposal 0005 §10.3 step 7. **On any failure of the read-back or an assertion**, the writer restores the previous content of the owned file (only if the file still holds exactly what the replace wrote), exits with code 6 and marks nothing applied. |
 | **Undo** | Removes an entry only if its `autobook-id` is the proposal ID of a staged row with disposition `create` or `create_split` in that batch **and** the entry is in the owned file, asserting both before each removal. It removes exactly that entry's lines, through the same compare-then-replace and read-back as apply. An entry the user edited is still removed, with its differences listed before confirmation. Undo of a matched row changes staging only. |
 

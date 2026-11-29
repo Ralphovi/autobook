@@ -53,13 +53,15 @@ frontmatter, and both sides of every supersession agree. Run
 | [0003](0003-issue-priority-and-automated-triage.md) | Issue priority and automated triage: severity × reach set P0–P3; a GitHub Action applies it with one Claude API call per issue | Proposed | Booking-integrity and security/privacy overrides; Workload Identity Federation; a real IBAN is never sent to the model |
 | [0004](0004-proposal-and-spec-process.md) | Proposal and specification process, lifecycle, and immutability | Proposed | Supersession is recorded in each class index; frozen files are never edited |
 | [0005](0005-relicense-gpl-2-or-later.md) | Relicense as GPL-2.0-or-later; the DCO stays | Proposed | Supersedes 0002 when accepted. Beancount is GPL-2.0-only; Apache-2.0 dependencies become unavailable |
+| [0006](0006-securities-and-foreign-currency-in-scope.md) | Securities and foreign-currency postings come into scope | Proposed | Ends the permanent exclusion of proposals 0001 and 0005 §1. Phases S1 (cash side), S2 (units at cost), FX (priced postings); no fetched rate or quote, no booking method chosen by Autobook |
 
 ## Decisions not yet recorded here
 
 The system design in [proposal 0005](../proposals/draft/0005-beancount-ledger.md)
 contains several settled choices that would each make a reasonable ADR — the
 ledger-package boundary, "the ledger belongs to the user", Autobook not being
-the driver, kNN with abstention, and the permanent scope exclusions. They are deliberately left in the proposal
+the driver, and kNN with abstention. (The scope exclusions once listed here are
+revisited by ADR-0006.) They are deliberately left in the proposal
 for now rather than pre-emptively split out. Extract one into an ADR when it is
 first cited to settle an argument; that is the moment its rationale needs to
 stand on its own, and doing it earlier is filing for its own sake.
@@ -75,8 +77,6 @@ that would change something an accepted ADR or a MUST rule already says:
 | A statement is never taken from extraction (OCR, archive version or metadata); only the original file, parsed by its plugin | Proposal 0002 §2 | Foundational constraint; the ledger's reference data must not pass through OCR. Under proposal 0005 the driver, not Autobook, is where this holds |
 | Bill matching is on exact amount only | Proposal 0002 §4.2 | Foundational constraint; it is what makes model-filled totals safe |
 | Line-item splits from invoices | Proposal 0002 §9, [architecture section 9](../architecture/09-build-order-and-roadmap.md) | Would amend the "splits are rules-tier only" MUST in AGENTS.md and proposal 0005; a proposal alone cannot do that |
-| Revisiting splits in a currency other than the account's | Proposal 0005 §1 | Settled as permanent in proposal 0001 and carried into proposal 0005 (ADR-0001's context cites it as an example); revisiting needs an ADR that records the change |
-| Revisiting securities transactions | Proposal 0005 §1 | Settled as permanent in proposal 0001 and carried into proposal 0005 (ADR-0001's context cites it as an example); revisiting needs an ADR that records the change |
 
 ADR-0001's context mentions GnuCash-era choices as examples (the two-process
 split, the Bayes matcher, piecash). Proposal 0005 replaces that design; the

@@ -41,6 +41,13 @@ tags:
 > [ADR-0005](../../adr/0005-relicense-gpl-2-or-later.md), which supersedes
 > [ADR-0002](../../adr/0002-gpl-license-and-dco.md) when accepted.
 >
+> **Securities and foreign-currency postings are in scope**, in three phases
+> (§18): the cash side of trades in v1, the units at cost and priced postings
+> in later build steps, each designed in a proposal of its own. That is
+> [ADR-0006](../../adr/0006-securities-and-foreign-currency-in-scope.md),
+> which ends the permanent exclusion this proposal used to carry over from
+> 0001.
+>
 > Accepted when milestones B0 and B1 (§16) have reported.
 
 ## In plain language
@@ -57,13 +64,18 @@ the ledger again. If anything is wrong, it puts the file back as it was. You
 can see every booking Autobook made in your editor or in Fava, and undo a
 whole batch with one command.
 
+A broker's statements work the same way. The cash side of a trade is booked
+like any other line, into a clearing account; later, the broker's investment
+statement books the units bought or sold against it. Autobook never looks up a
+price or an exchange rate: it books only the amounts the statements state.
+
 Autobook does not fetch statements, run converter plugins, or decide when to
 run. Another program does that and calls Autobook's commands.
 
 ## Goal
 
-Book bank statement lines into a Beancount ledger without writing transactions
-by hand.
+Book bank and broker statement lines into a Beancount ledger without writing
+transactions by hand.
 
 Target: ~90–95% of lines proposed with enough confidence to be pre-marked `a`
 (accept) in the review file; the rest decided by the user in that file.
@@ -80,7 +92,8 @@ Secondary goal: usable by other people who keep a Beancount ledger.
 
 ### 1. Scope
 
-**In scope:** taking OFX statements, assigning a destination account to each
+**In scope:** taking OFX statements (bank and card statements; investment
+statements from S2), assigning a destination account to each
 line, getting the user's approval, and writing the approved lines into the
 ledger as transactions.
 
@@ -91,29 +104,34 @@ driver is a separate project in its own repository. Autobook never imports or
 runs ofxstatement.
 
 **Not Autobook's job — the user's.** The chart of accounts (`open` and
-`close`), balance assertions, prices, and every transaction that does not come
-from a statement line. Beancount has no scheduled transactions and no
-assistants; Autobook does not add them.
+`close`), commodities and their booking methods, balance assertions, prices,
+and every transaction that does not come from a statement line. Beancount has
+no scheduled transactions and no assistants; Autobook does not add them.
 
-**Permanently out of scope**, as settled before and still requiring an ADR to
-revisit:
+**Securities and foreign currency are in scope, in phases**
+([ADR-0006](../../adr/0006-securities-and-foreign-currency-in-scope.md), §18).
+Proposal 0001 excluded both permanently, and earlier drafts of this proposal
+carried the exclusion over; ADR-0006 ends it.
 
-- **Securities transactions.** There is no classification problem in "buy 10
-  units of X": the work is structural (lots, cost basis, embedded fees, events
-  with no cash flow), not categorical.
-- **Postings in a currency other than the account's.** Foreign-currency
-  spending that the bank already debited in the account's currency *is* in
-  scope; it arrives as an ordinary line.
+- **S1, the cash side (v1).** Trade, fee, dividend, withholding-tax and
+  interest lines on a broker's settlement statement are ordinary lines. A
+  trade is booked to a configured **clearing account**, as a plain
+  two-posting, one-currency entry.
+- **S2, the units side.** OFX investment statements book the units bought or
+  sold at cost against the clearing account.
+- **FX, priced postings.** A transfer between two of the user's accounts in
+  different currencies is booked once, with both observed amounts.
+  Foreign-currency spending that the bank already debited in the account's
+  currency was always in scope; it arrives as an ordinary line.
 
-Both would need postings with a cost (`{…}`) or a price (`@`), which break the
-plain two-posting, one-currency shape everything here is built on. Beancount
-expresses them more easily than GnuCash did; that is not new evidence about
-classification and does not reopen either exclusion.
-
-Lines of these kinds still arrive in statements. They get the disposition
-`out_of_scope`: recorded, shown as skipped, kept out of the review queue, and
-**excluded from coverage and drift metrics**. Otherwise the drift detector
-sees permanently low coverage and is tuned until it stops catching real drift.
+S2 and FX need postings with a cost (`{…}`) or a price (`@@`), which the v1
+writer does not produce. Until a phase's build step lands, the lines it would
+book get the disposition `out_of_scope` (an investment statement, which v1
+cannot parse, is rejected whole instead, §18): recorded, shown as skipped,
+kept out of the review queue, and **excluded from coverage and drift metrics**.
+Otherwise the drift detector sees permanently low coverage and is tuned until
+it stops catching real drift. The same disposition marks the few investment
+transactions that are booked from another statement (§18.2).
 
 **Unknowable splits** are a data limitation, not a scope choice: splitting a
 supermarket charge needs receipt lines the statement lacks. Determinable
@@ -176,7 +194,7 @@ One program, one process. Python, GPL-2.0-or-later.
 
 **The import rule.** Only the ledger package imports `beancount`, enforced by
 the linter. Everything else reaches the ledger through four typed contracts
-(§4.4), which serialise to JSON for fixtures and for `--json` output. This is
+(§4.4; S2 adds a fifth, §18.2), which serialise to JSON for fixtures and for `--json` output. This is
 what keeps input, pipeline and staging testable against fixtures, with no
 ledger on disk.
 
@@ -191,7 +209,7 @@ ordinary dependency with wheels for Linux, macOS and Windows on Python
 
 | In | Notes |
 |---|---|
-| One or more OFX files | Parsed by Autobook's own parser (standard library only). It reads the account ID, the currency, the statement period, the ledger balance, and per line the ID, date, amount, name and memo. The memo must arrive unmodified: normalisation is Autobook's. |
+| One or more OFX files | Bank and credit-card statements; from S2 also investment statements (`INVSTMTRS`, §18.2). Parsed by Autobook's own parser (standard library only). It reads the account ID, the currency, the statement period, the ledger balance, and per line the ID, date, amount, name and memo. The memo must arrive unmodified: normalisation is Autobook's. |
 | Optionally, a producer string per file | For example the plugin name and version. Recorded with the statement and part of the version tuple (§9.3). |
 | The saved review file | To `autobook decide` or `autobook apply`. |
 
@@ -239,10 +257,11 @@ Account paths are lists of components.
 
 | Contract | Content |
 |---|---|
-| `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version. |
+| `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
-| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash. Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates in a date window for every searched account (a source account and, for a transfer, each destination leg), each with its content hash (§8.2), **claim-blind**: the pipeline applies claims for ordinary matching, and the trade screens of §18.1 see claimed entries too. The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag, exactly as §18.1 defines it ("What other lines may not take"), so the pipeline needs no commodity directives. |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a match how it was decided, and for every trade-screen create its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
 
 #### 4.5 Configuration
 
@@ -251,7 +270,11 @@ It names the main ledger file and the owned file, and per source: the OFX
 account identity — the account ID **qualified by the institution** (`BANKID`
 and `BRANCHID` for a bank account, the account type, or the card account for
 a credit card), since an `ACCTID` alone is not unique across banks — the ledger account, whether the line IDs are bank-supplied or
-synthesised, the normalisation profile, and `paypal_mode` where relevant.
+synthesised, the statement currency or currencies, the normalisation profile,
+and `paypal_mode` where relevant; for a
+broker, the clearing account, and from S2 the investment account, the gains
+account and where fees go; from FX, the account pairs that may transfer
+between currencies (§18).
 Autobook cannot learn any of these from the file. Credentials are never in the
 configuration; they go in the Secret Service.
 
@@ -266,7 +289,11 @@ reason recorded and no line staged, if:
 - the qualified account identity is not in the configuration, or matches more
   than one configured source;
 - the statement's currency, or **any line's** effective currency (a line may
-  carry its own), is not one the ledger account's `open` directive declares;
+  carry its own), or the currency of a stated balance, is not one the ledger
+  account's `open` directive declares,
+  or not one the configuration lists as that source's statement currencies
+  (§4.5), so an admitted statement never contradicts the list the FX-leg gate
+  relies on (§7);
 - the lines do not add up to the statement's balances, where it states them:
   the lines in the balance currency dated after the opening balance's as-of
   date and up to the closing balance's (`DTASOF`) must sum exactly to closing
@@ -324,6 +351,14 @@ stated in full in proposal 0002 §5.1:
 4. memo-pattern rule;
 5. kNN, both gates;
 6. LLM, the tail.
+
+Two structural checks sit outside the table, like the currency and open-date
+checks: **trade recognition** (§18.1) — a line a trade rule matches is
+decided by that rule; a creditor-ID rule, another memo-pattern rule or an
+ambiguity flag that would decide it otherwise queues it; kNN and the LLM
+never override it; and document-keyed rules do not apply to it — and the **FX-leg gate**
+(§7), whose `out_of_scope` decides over the ordinary "currency not allowed"
+queue when both apply.
 
 A rule's `priority` orders rules within a tier only.
 
@@ -432,10 +467,116 @@ accounts appears in two statements. Booking both sides double-books.
   postings (a −105 line's +100 transfer and 5 fee split). Then the side whose
   proposed entry represents both movements goes on; the other is queued as
   "pending transfer" and resolves through `match_existing` once the first is
-  applied. The configuration order (the **canonical side**, the account
-  listed first) decides only when both sides represent both movements; when
-  neither does, both are queued ("transfer amounts disagree"). An ambiguous
-  pairing (two possible counterparts) queues both.
+  applied. The configuration order (the **canonical side**, the account listed
+  first) decides only when both sides represent both movements; when neither
+  does, both are queued ("transfer amounts disagree"). An ambiguous pairing
+  (two possible counterparts) queues both.
+  Two lines in two currencies are never paired here; the FX-leg gate below
+  decides their disposition (FX pairing itself is §18.3).
+- **A transfer leg in another currency is caught without its counterpart.**
+  The configuration names each source's statement currency or currencies.
+  For a ledger account, the gate uses the **union** of its source's list and
+  of every currency staging holds for it from admitted statements — their
+  declared currencies (`statement_currency`, §11), balance currencies and
+  lines' currencies, a statement without lines or balances included — so a configuration that later narrows the list cannot hide a currency an
+  admitted statement has shown for the account. An account staging holds
+  admitted statements for counts as a source account here even after its
+  mapping is removed from the configuration; a staged line of such an
+  account is never the canonical side of a transfer, it only queues its
+  counterpart ("counterpart not bookable"). A ledger account is the target
+  of at most one configured source (a second mapping is a configuration
+  error, exit 2), because dedup keys bank IDs by source account (§5); for the
+  same reason a ledger account whose staging holds statements of one
+  qualified OFX identity is never remapped to another, nor that identity
+  to another ledger account (exit 2), so an account's currency history
+  stays with it. A clearing
+  account is never also a source (exit 2). A clearing account that is
+  replaced is kept in the configuration as **retired**: never a destination
+  again, but still trade evidence (§18.1), so older trades booked to it stay
+  recognisable.
+  Configured **clearing accounts** (§18.1) are not transfer destinations: the
+  gate does not apply to them, and each must have an `open` directive that
+  declares exactly one currency (checked at every run: a missing directive
+  or another currency list is exit 2). One that is open but not on a line's
+  date queues that line (§18.1). Every posting of a row into another of the user's source
+  accounts counts — the destination and every split posting, as proposed and
+  as saved, by net movement per account and currency — and is checked at
+  proposal and again at apply:
+  - a posting in a currency that account's statements do not carry makes the
+    row `out_of_scope` (an FX leg), whether or not the other side is staged;
+  - a transfer that touches an account whose statements carry **more than
+    one** currency, on either side, is `out_of_scope` in v1: the currencies
+    alone do not say which one this transfer settled in, two conversions can
+    look like two same-currency pairs, and the review file cannot express a
+    conversion, so approving it with `a` cannot make it right. It resolves
+    only by matching an entry the user wrote (below), or as the FX proposal
+    decides (it must settle these too, §18.3), never by ordinary pairing;
+  - a posting into an asset or liability account that is **not** a
+    configured source and has no admitted statements in staging (where the row also touches a multi-currency account,
+    the rule above decides: `out_of_scope`) — one of the user's accounts whose statements are not
+    imported — has no statement currency to check against. Its `open`
+    directive decides: exactly one currency, the line's, and it is booked;
+    one or more currencies, none of them the line's, and the row is
+    `out_of_scope` (an FX leg); no currency (any allowed) or several
+    including the line's, and the row is queued and never pre-marked
+    ("destination currency unknown"). The review shows the account and the
+    currency; the user's `a` on it, account unchanged, books it (the account
+    allows the currency, so §12 and apply step 3 accept it), and from then on
+    the row is eligible like any other (it may be the canonical side). A
+    change in the gate's result for a row re-proposes it with a new revision,
+    so only a review that showed this reason can approve it; at `decide`
+    and `apply` the gate is run again on the **proposed** postings, and a
+    result that differs from the one the review showed leaves the row out,
+    reported, until a new review shows it; the **saved** postings (with the
+    user's edits) are checked for eligibility as above.
+  **A user's edit survives.** A row left out or queued, in a file that
+  parsed, because of a destination the user typed over keeps that edit (a
+  parse that aborts records nothing, so the user corrects that file): the next review is
+  proposed with the edited destination, and shows its gate result and, for
+  a row the trade screens govern, its candidates, for the user to approve.
+  These checks decide **eligibility**: a row they put out of scope or queue is
+  never chosen as the canonical side and holds no reservation, at proposal or
+  at apply. It still counts as a possible counterpart for a **same-currency**
+  line (in v1 only same-currency lines are counterparts; the other side of an
+  FX leg is caught by the gate only through its own postings): the other side of the
+  transfer is queued ("counterpart not bookable") rather than booked alone,
+  since it may not represent both movements.
+  The gate runs once the row's postings are known, after classification and
+  again on the saved review, under the configuration in force when the file
+  is parsed, and once more at apply on the step 1 snapshot (§10.3), the
+  ledger the batch is written against — before any decision of the file is
+  recorded, so a refusal there (exit 5) changes nothing in staging. An account the user typed over that the gate would put out of
+  scope aborts the parse (exit 5), like an account whose currency is not
+  allowed — also when `apply` parses a file that an earlier `decide`
+  accepted. A change of the source configuration changes the version tuple,
+  so a review written before it is refused whole (exit 3, §10.3). Under a
+  still-valid tuple, a row none of whose postings was typed over and that the
+  gate now excludes (for example, the `open` directive of an unimported
+  destination changed) is left out and reported, and the rest of the batch goes on:
+  for such a row the gate is decided before §12's currency check, so it does
+  not abort the file. A row with any typed-over posting that the gate
+  excludes — whichever posting causes it — aborts the parse.
+  Only a **rule that decides the row** — `auto: true` and not overridden by
+  an ambiguity flag (§6) — can put a row out of scope through its postings;
+  a rule that only proposes is treated like a model guess below. A user who
+  sees that a row is really an FX leg marks it `s` and books it by hand; a
+  skipped row returns as `?` on the next run, whose `match_existing` search
+  then offers that entry as its match (`x` rejects the line for good). A kNN or LLM proposal that its own validation
+  keeps (an account whose `open` allows the line's currency, §6.3) and that
+  the gate would exclude is queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
+  the destination stays in review for the user to correct; `a` on it with the
+  account unchanged aborts the parse (exit 5).
+  A leg the user has already booked by hand (with a price) resolves through
+  `match_existing` like any hand-written entry. Nothing is written, so this
+  is not booking FX before its step lands. The create checks of §10.3 step 3
+  (the other account's currency, the raw sum) do not apply to a matched row,
+  which writes nothing; it is validated, like every matched row, by running
+  its match predicate again. Every `propose` run repeats the
+  search for staged `out_of_scope` transfer legs, so a leg the user books by
+  hand later is offered as a match in the next review; and every `propose`
+  run classifies again, and runs the gate again on, every row the gate
+  excluded through a rule's postings, so a corrected rule or a corrected
+  `open` directive returns a false exclusion to review.
 - The reservation belongs to the **side the pairing keeps**. Whenever the
   correlator pairs two sides (a later statement brings the other side, or
   classification shows which side represents both movements), it moves the
@@ -570,7 +711,11 @@ an orphaned row, and the strict parser aborts on anything else (exit 5):
   is set again only after the read-back, so step 2 never drops the row on the
   strength of the old entry. The candidate line stays in the review file
   regenerated from it. An `m` under a row that is not orphaned aborts the parse
-  — except under a row already rebound (`match_source = rebound`) where the
+  — except under a row the trade screens of §18.1 queued (or whose match the
+  user chose there earlier: the same choice seen again is a no-op or that
+  row's approval, as for a rebind below; a different one on an applied row
+  needs `autobook undo`), where the user's choice of a candidate is that
+  row's match decision, and under a row already rebound (`match_source = rebound`) where the
   marked candidate's hash prefix is the recorded entry: that is the same
   rebind seen again. If the row is not yet applied (`apply --from` on the file
   `decide` already recorded), it counts as that row's approval; if it is
@@ -631,7 +776,8 @@ A failed read-back or assertion after writing restores the previous file
 Recorded per successful trial: rule-file hash, steering-document version,
 model ID and configuration, kNN index version, normaliser version, the
 producer strings of the statements used, the Beancount version, and the items
-proposal 0002 adds. Production refuses (exit 3) when the current tuple differs
+proposal 0002 adds — among them the statement-source configuration of §4.5,
+with its statement currencies and clearing accounts. Production refuses (exit 3) when the current tuple differs
 from the last validated one — at `propose`, and again at `decide` and `apply`
 before any decision is recorded (§10.3). A changed producer string means a converter
 plugin was updated; that can change every memo without any Autobook code
@@ -679,6 +825,9 @@ never edits any other file.
 - Money is `Decimal` built from integer cents and printed with exactly two
   decimals. A float never reaches `Decimal`.
 - A linked bill (proposal 0002) adds `autobook-doc: "<URL>"`.
+- In v1 every created entry has this shape: postings in one currency, no cost
+  and no price. S2 adds entries with units at cost and FX entries with a total
+  price (§18).
 
 The exact bytes — key names, ordering, quoting, the header — are a contract
 with other tools and with Autobook's own undo. They get a specification under
@@ -704,10 +853,16 @@ that review at all** (a line pasted from a newer review has no saved
 revision to check). Rows may be deleted or reordered; none may be added. An older review of a
 re-proposed row can therefore never pass as an account edit.
 **The batch is exactly the rows marked `a` in this file**, plus orphaned rows
-rebound in it with `m` (§8.2): an `m` on a candidate is that row's approval
+rebound in it with `m` (§8.2) and rows the trade screens queued that are
+matched in it with `m` (§18.1): an `m` on a candidate is that row's approval
 of the match, so `apply --from FILE` validates a rebind from the same file. A row that an
 earlier `decide` left `approved` but that this file omits or no longer marks
-`a` is not booked, and returns to `pending`; a stored approval is never a
+`a` is not booked, and returns to `pending` — the same for a match an
+earlier `decide` recorded from an `m` that this file no longer carries: the
+recorded match is cleared and the row is decided by this file alone. For an
+orphaned row the earlier `m` had rebound, clearing restores the orphaned
+claim (the old `matched_entry` from `human_correction`), so matching in the
+account stays paused until a rebind passes apply or the row is rejected; a stored approval is never a
 substitute for the file being applied. It holds the lock until staging is
 updated after step 7 or 8. A run that cannot take the lock, or refuses in recovery or the pre-image
 check, changes nothing, staging included.
@@ -748,35 +903,47 @@ check, changes nothing, staging included.
    The one exception is a **matched** row rebound with `m` in this file
    (§8.2): its old entry is missing because the user edited it, and the
    rebind names the new one, so it goes on to step 3 and is validated there.
-3. **Check each row.** Both accounts open on its date; its currency declared
-   on the source account and allowed on the other; postings in whole cents
-   summing to exactly zero. **No posting of a created row is to the source
+3. **Check each row.** For every row: the source account open on the
+   line's date and the line's currency declared on it. For a **created** row
+   also: the other account open on that date and allowing the currency, and
+   postings in whole cents summing to exactly zero; a matched row
+   writes nothing and is checked by its search below (§7). **No posting of a created row is to the source
    account except the source posting**: a destination equal to the source
    account, or a split posting other than `.0` in it, would net the account
    to zero and hide the bank movement. For a matched row, the **search is run again**
    against the ledger as loaded in step 1: exactly one candidate must remain,
    and it must be the row's `matched_entry`; the account must have no orphaned
-   claim. For a row rebound by the user (§8.2), the recorded entry must pass
-   the match predicate and be unclaimed by another row. **Every created row**
+   claim. For a row rebound by the user (§8.2), or a match the user chose
+   under a row the trade screens queued (§18.1), the recorded entry must
+   pass the match predicate and be unclaimed by another row; it need not be
+   the only candidate. **Every created row**
    is searched again in its source account, against the ledger as loaded in
    step 1, with the full match predicate: an entry the user booked by hand
    after the proposal is a candidate, and the row is queued ("needs a match
-   decision") rather than duplicating it. **A created row
+   decision") rather than duplicating it. The create of a trade line, and a
+   create the user approved over the candidates its review showed (§18.1),
+   is checked against exactly the claim-blind set its review showed (an
+   empty set included) instead, and any difference queues it. **A created row
    whose destination is another of the user's own accounts** (a transfer,
    also one the user made so by editing the account) is searched again too,
    in its source account and in its destination account, against the ledger
    as loaded in step 1: if either search finds a candidate, the transfer may
    already be booked, and the row is queued ("needs a match decision"), never
-   created. This duplicate screen **ignores claims**: an entry already
+   created — for a create approved over shown candidates (§18.1), any
+   candidate it was not approved over; the other transfer checks still run. This duplicate screen **ignores claims**: an entry already
    claimed for the searched account (a transfer whose other side booked it)
    still counts as a candidate here, because it may be this very transfer; it
    only queues the row and never becomes the row's match. The same holds for **every split posting** to another of the
    user's own accounts (a transfer with a fee, for example): the row's split
    postings are **summed per account and currency** first (+60 and +40 to B
    are one +100 movement), that net movement is searched for in its account,
-   and a candidate queues the whole row. **Ambiguity first:** before any
+   and a candidate queues the whole row — for a create approved over shown
+   candidates (§18.1), a candidate of any leg's search that it was not
+   approved over. A counterpart the FX-leg gate
+   excludes queues the other side ("counterpart not bookable", §7) before
+   any side is chosen. **Ambiguity first:** before any
    side is chosen, every created row's eligible transfer counterparts are
-   counted, in the batch and among staged rows, with the review's edits
+   counted (a row the FX-leg gate excludes still counts here, §7), in the batch and among staged rows, with the review's edits
    applied. A row with more than one — two equal debits from A to B and one
    credit from B to A — queues the whole group ("ambiguous transfer"); only
    one-to-one pairs go on to the choice below. **Batch-level:** every
@@ -846,8 +1013,12 @@ check, changes nothing, staging included.
      source account: the source posting, carrying the statement amount.
    - A **matched** row wrote nothing, so its ID is not looked for. Its
      search, run again on the reloaded ledger, must still find exactly one
-     candidate, and it must be the row's `matched_entry` (for a rebound row:
-     the recorded entry still passes the predicate, unclaimed by another row).
+     candidate, and it must be the row's `matched_entry` (for a rebound row,
+     or a match the user chose under a row the trade screens queued, §18.1:
+     the recorded entry still passes the predicate, unclaimed by another row;
+     other candidates may remain). For a row the trade screens of §18.1
+     govern, the counts of §18.1 apply, over entries that existed before the
+     batch.
      In this search, and in recovery's, **every entry the batch just
      created counts as claimed for its own source account**, by its proposal
      ID, although its row is not yet `applied`: a new debit of the same
@@ -976,6 +1147,8 @@ check, changes nothing, staging included.
 Autobook checks the sum itself because Beancount's check is tolerant: it
 infers a tolerance of half the last printed digit, so two-decimal postings off
 by half a cent load without error (verified: `10.00` against `-9.995` passes).
+S2 and FX will extend step 3 and the read-back to units, costs and prices,
+under the rules of §18.
 
 A ledger that already has errors can still be booked into; only a *new* error
 rolls a batch back.
@@ -997,7 +1170,9 @@ the owned file after the replace, the owned file's previous content, the path
 of the temporary file (which holds the swapped-out content after the exchange),
 the errors the first load reported, the first load's balance of every
 account, and the owned file's mode, owner and group as last checked before
-the exchange. It is removed only after staging is updated.
+the exchange, and the candidate baseline of every trade-screen create
+(§18.1: the shown set, an empty set distinct from none) for recovery to
+check. It is removed only after staging is updated.
 
 **Durability.** A journal that can be lost while the exchange survives is no
 journal, and a half-written journal blocks every command without telling
@@ -1330,6 +1505,11 @@ statements(
   closing_balance_date,                        -- the closing balance's as-of date (OFX
                                                -- LEDGERBAL DTASOF), which may differ from period_end
   closing_balance_time,                        -- its time of day if DTASOF carries one, else NULL
+  ofx_identity,                                -- the qualified OFX account identity admitted
+                                               -- (§4.5); a remap to another one is refused (§7)
+  statement_currency,                          -- the statement's declared currency (CURDEF),
+                                               -- kept also for a statement with no lines or
+                                               -- balances; the FX-leg gate reads it (§7)
   status, reason, admitted_ts                  -- admitted|rejected
 )
 
@@ -1343,7 +1523,8 @@ proposals(
   proposed_account, confidence, method,        -- rule | knn | llm
   approved_account,                            -- create only: the destination as saved by `decide`
                                                -- (possibly edited); what apply books and recovery re-checks
-  proposed_splits,                             -- create_split only: every posting, account and cents
+  proposed_splits,                             -- every proposed posting, account and cents, for a split and for
+                                               -- any row the FX-leg gate excluded (§7 counts it as a counterpart)
   approved_splits,                             -- create_split only: the postings as saved by `decide`
                                                -- (accounts possibly edited); what apply books
   rule_id,
@@ -1436,7 +1617,9 @@ the parse.
 
 Status: `a` accept, `?` needs a decision, `s` skip, `x` reject (recorded as a
 negative example), and `m` on a candidate line under an orphaned row, which
-rebinds it (§8.2). Change an account by typing over it. Rows that passed the
+rebinds it (§8.2), or under a row the trade screens queued, which matches it
+(§18.1; the review-file specification fixes the details); a row takes one
+decision. Change an account by typing over it. Rows that passed the
 gates are pre-marked `a`; everything else is `?`.
 
 - **Saving is approving** every row marked `a`, with the account, amount,
@@ -1449,7 +1632,8 @@ gates are pre-marked `a`; everything else is `?`.
   twice — a copied row or posting line — since staging holds one decision per
   row; the parse aborts (exit 5) before any decision is recorded.
 - **Strict parser.** An unknown status, an account that is not open in the
-  ledger on a row marked `a` (a `?`, `s` or `x` row may keep `(none)`, §8.1), or a date, amount or currency that differs from staging aborts the whole file with a
+  ledger on a created row marked `a` (a row decided as a match is checked by
+  its match predicate, §7, §8.2) (a `?`, `s` or `x` row may keep `(none)`, §8.1), or a date, amount or currency that differs from staging aborts the whole file with a
   line number (exit 5) and applies nothing. The date is a statement fact, like
   the amount: it is shown, never edited. So does a destination account, or
   a split's destination posting, equal to the row's source account. A
@@ -1516,7 +1700,7 @@ does not guess.
 | Account names | Beancount allows letters (umlauts included), digits and dashes, and each component must start with a capital or a digit. Spaces and punctuation must go. The converter proposes a rename table; it must be one-to-one. |
 | Top-level accounts outside the five roots | Opening-balance and Imbalance accounts sit at the top level in GnuCash and must move under a root. |
 | Transactions on the Imbalance account | Carry them to an explicit account, resolve them in GnuCash first, or hand them to Autobook as pending lines (see *Open questions*). |
-| Securities | Hold at cost with lots, which needs a booking method and gain postings GnuCash never recorded; or hold without cost and convert at each transaction's total price, which reproduces GnuCash's values exactly. |
+| Securities | Every security commodity carries its ISIN as `isin:` metadata or, where it has none (privately issued shares), `security: TRUE`; S1's trade screen (§18.1) relies on either, and S2 on the ISIN. Hold at cost with lots, which needs a booking method and gain postings GnuCash never recorded; or hold without cost and convert at each transaction's total price, which reproduces GnuCash's values exactly where the loaded weight equals the total (§18: a total price that does not divide exactly loads slightly off without an error); a transaction where it does not is listed in the decision file and needs another representation, or the conversion fails. S2 (§18.2) reduces lots that exist in the ledger, so an account whose units S2 is to book must be held at cost, with each commodity's ISIN as `isin:` metadata. |
 | Splits with a value but a zero amount | GnuCash allows a split worth an amount in the transaction currency with zero units of the account's own commodity. Beancount cannot express it; each pattern needs a target. |
 | Reconcile state, `online_id`, memo | Drop, or keep as posting metadata. `online_id` should be kept: it is the bank's ID for lines already booked, and dedup can use it. |
 | Placeholder and unused accounts | Open them, or leave them out. Open dates come from first use. |
@@ -1596,21 +1780,25 @@ survives, because issues refer to them.
 
 | Order | # | Milestone | Proves |
 |---|---|---|---|
-| 1 | **B0** | ADR-0005 accepted and the licence files changed (§13). Spikes, recorded as tests: a reader that emits `coa` and `corpus` from a synthetic ledger; content-hash stability; the root-name options check; what Fava and common editors do when the owned file is replaced under them. | The licence, and the facts the write path rests on. |
+| 1 | **B0** | ADR-0005 accepted and the licence files changed (§13). Spikes, recorded as tests: a reader that emits `coa` and `corpus` from a synthetic ledger; content-hash stability; the root-name options check; what Fava and common editors do when the owned file is replaced under them; cost and price postings (exact weights, stable hashes, lots named through the ledger's booking, §18.4). | The licence, and the facts the write path rests on. |
 | 2 | **B1** | Conversion (§14). Human-run, attended. | The converted ledger equals the book. **Decision point: this proposal is accepted or reworked.** |
 | 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest. No writes, no LLM. The corpus contract is unchanged, so this can run on a corpus from the GnuCash export and need not wait for B1. | **The premise**: mined rules decide the head at measured precision, and history is dense and consistent enough for kNN to abstain reliably on the rest. **Decision point.** |
 | 4 | D0 + D2 | The paperless spikes of proposal 0002's D0 that concern bills, then the linkage backtest. | Whether linked bills resolve a meaningful share of the residual. **Decision point for 0002.** |
 | 5 | 3 | OFX input, admission, staging, dedup. | Statements become staged lines with stable keys; a bad statement is rejected whole. |
-| 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine, candidate file for mined rules. | **The loop closes**: statements in, proposals shown, decisions recorded. Nothing is written yet, so shadow mode is the default state. |
-| 7 | 4 | Correlation: transfers within and across batches, `match_existing`. | No transfer booked twice. |
+| 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine, candidate file for mined rules. S1 waits for step 4 (order 7), whose `match_existing` search and claims it needs. | **The loop closes**: statements in, proposals shown, decisions recorded. Nothing is written yet, so shadow mode is the default state. |
+| 7 | 4 | Correlation: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (§18.1). | No transfer booked twice. |
 | 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo, the entry-format specification. | Writes are exact, whole or nothing, idempotent and reversible. |
 | 9 | D3 | Bill linking; `autobook-doc` on created entries. | Links are right and change nothing else. |
-| 10 | 7 + D4 | Shadow evidence, continuous from step 6. | Per-method, per-band precision that justifies every threshold. |
-| 11 | 8 | LLM tail, LLM rule drafting, thresholds on evidence. | More rows pre-marked at measured precision. |
-| 12 | 9 | Category indirection, packs, packaging. | Usable by others. |
+| 10 | S2 | Its own proposal first (§18.2), then investment statements: `INVSTMTRS` input and admission, the `positions` contract, purchases and sales at cost, lots named through the ledger's booking, the positions assertion (§18.2). | Units are booked exactly, lots are reduced as the ledger's booking method reduces them, and a wrong statement is rejected whole. |
+| 11 | FX | Its own proposal first (§18.3), then priced postings and FX pairing in correlation. | A cross-currency transfer is booked once, at the two stated amounts, never at a rate Autobook did not read. |
+| 12 | 7 + D4 | Shadow evidence, continuous from step 6. | Per-method, per-band precision that justifies every threshold. |
+| 13 | 8 | LLM tail, LLM rule drafting, thresholds on evidence. | More rows pre-marked at measured precision. |
+| 14 | 9 | Category indirection, packs, packaging. | Usable by others. |
 
 Step 4 comes before step 5 for a reason that is not preference: a writer
-without the correlation pass double-books every transfer.
+without the correlation pass double-books every transfer. S2 and FX come after
+the writer for the same kind of reason: both widen what it writes, and the
+widening is checked against a writer that is already proven.
 
 Dropped from the earlier order: step 0's GnuCash spikes, D0's spikes on
 statement files and on setting a document link, step 1 (Scheduled
@@ -1638,11 +1826,22 @@ full. The classification, privacy and review-file rules there are unchanged.
   proposal-ID pattern counts as Autobook's.
 - **Money is exact.** `Decimal` from integer cents, two decimals when printed.
   Never a float, in any code path, including tests and fixtures. Rules files
-  use `cents:`.
+  use `cents:`. Units are `Decimal` exactly as stated; a cost or a price is the
+  stated total (§18).
+- **No price or cost Autobook did not read.** Never a fetched quote or rate,
+  never a rate applied to another amount, never rounding to make a sum work.
+  The one cost not taken from the statement is a sale's basis, which comes
+  from the lots the ledger holds.
+- **The ledger's booking reduces lots.** Autobook names the lots it reduces as
+  the ledger's own booking method selects them, and queues an ambiguous
+  reduction; it never chooses a booking method.
 - **The currency is read, never assumed.** From the statement, checked against
-  both accounts' `open` directives.
+  the source account's `open` directive and, for a created row, the other
+  account's; a matched row writes nothing and is checked by its match
+  predicate (§7). From S2 and FX, per posting (§18).
 - **Every posting has an explicit amount, and postings sum to exactly zero.**
-  Autobook's own check; Beancount's is tolerant.
+  Autobook's own check; Beancount's is tolerant. In v1 the raw amounts sum to
+  zero; from S2 and FX the weights, per currency (§18).
 - **Compare before replacing.** Nothing is written if any ledger file changed
   since it was read. The replace is one atomic **exchange**, and what it
   swapped out is checked: a save that got in between the last hash and the
@@ -1658,7 +1857,9 @@ full. The classification, privacy and review-file rules there are unchanged.
   source-account `match_existing` search before classification.
 - **`match_existing` searches the source account** and never guesses between
   candidates. The search is run at proposal, again at apply and again in the
-  read-back; exactly one candidate must remain each time. An orphaned claim
+  read-back; exactly one candidate must remain each time, except for an
+  entry the user chose (an orphan rebind, §8.2, or a match under a row the
+  trade screens queued, §18.1), which must pass the predicate, unclaimed. An orphaned claim
   pauses matching for its whole source account until the user rebinds the row
   to an entry the predicate still matches, or rejects it. Claims are per source account, so the second side of a transfer
   can match the entry the first side created.
@@ -1682,6 +1883,339 @@ full. The classification, privacy and review-file rules there are unchanged.
   and given the owned file's mode before the exchange, checked with `fstat`;
   the journal and staging are `0600` in a `0700` directory.
 - **A refusal writes nothing.**
+
+### 18. Securities and foreign currency
+
+[ADR-0006](../../adr/0006-securities-and-foreign-currency-in-scope.md) brings
+both into scope in three phases. **S1** is v1 and fully specified here. **S2**
+and **FX** each get a proposal of their own before their build step (§16): this
+section fixes what they must guarantee and what they must settle, not how.
+Until a phase's proposal is accepted and its step lands, the lines it would
+book keep the disposition `out_of_scope` (§1): the scope grows only with the
+code that books it, and an undesigned case is refused, not guessed.
+
+**S1 lands before anything is written** (order 7, before the writer at order
+8). Settlement lines staged before it are ordinary rows; adding the trade
+rules changes the rule-file hash in the version tuple, so they are proposed
+again under S1 like after any classifier change.
+
+**When a phase lands**, the staged `out_of_scope` rows of the kinds it books
+are proposed again: same proposal ID, a new revision (§10.3), so a review
+written before cannot approve them. This covers lines v1 stages, from bank
+and card statements (an FX transfer leg). An investment statement handed
+over before S2 is **rejected** at admission ("investment statements not
+supported"), so it stages nothing and is checked again from the start when
+it is handed over after S2 lands (§5).
+
+These rules bind every phase:
+
+- **No price or cost that the input does not state.** Autobook never fetches
+  a quote or an exchange rate, never applies a rate taken from one amount to
+  another, and never rounds to make a sum work. Where the amounts needed are
+  not stated, the line is queued. An acquisition cost, proceeds and both
+  amounts of a conversion come from the statements; a sale's basis comes from
+  the lots it reduces, as the ledger holds them.
+- **Commodities and booking methods are the user's.** Autobook writes no
+  `price` and no `commodity` directive and chooses no booking method. A
+  security is identified by its ISIN, which the user's `commodity` directive
+  carries as `isin:` metadata.
+- **Exact.** Cash amounts stated by the input (totals, balances, line
+  amounts), and every amount of a v1 entry, are integer cents; a quoted unit
+  price is kept as the exact `Decimal` the input states, never rounded, as everywhere (an amount derived from the
+  ledger's lots, such as an S2 gain, is for the S2 proposal, §18.2); units are
+  `Decimal` exactly as stated, never a float; weights sum to **exactly zero
+  per currency**, checked by Autobook for the reason given in §10.3.
+- **What loads is what was stated.** An entry is written only in a form that
+  loads exactly as stated: each posting's units as stated (`100.00 GBP`), each
+  weight equal to the stated total it stands for (`115.20 EUR`), and the
+  weights summing to exactly zero per currency. Beancount turns a
+  total price (`@@`) or a total cost into a per-unit figure when it parses,
+  and a per-unit figure that does not terminate loads slightly off with no
+  error (a synthetic load of `3.00 GBP @@ 100.00 EUR` weighed
+  `99.99999999999999999999999999 EUR`). A row with no exact form is queued
+  ("not exactly representable"), never written approximately.
+- **Everything chosen at proposal is chosen again at apply.** Lots, FX
+  pairings and matches that S2 and FX introduce are derived from the ledger and staging as they stood at
+  proposal; like the `match_existing` search (§8.2) they are derived again at
+  apply, on the step 1 snapshot, over every staged line and taking the
+  batch's earlier rows into account; a different result returns the row to
+  review. In the read-back, a match is checked over its whole window as in
+  §10.3; a **lot selection**, which depends on the ledger before the row, is
+  replayed against the ledger as it stood immediately before that row, in
+  ledger order (a sale that used up a lot no longer finds it afterwards). A
+  mismatch in the read-back rolls the batch back.
+- **The `corpus` contract does not change.** It stays two-posting and
+  one-currency (§4.4). Entries with a cost or a price are not training rows.
+
+#### 18.1 S1: the cash side (v1)
+
+The configuration names, per broker settlement account (a source like any
+other), a **clearing account**, for example `Aktiva:Broker:Clearing`. On the
+settlement statement:
+
+- a purchase or sale is booked to the clearing account, at the amount the
+  line states;
+- a dividend or distribution, withholding tax, a fee and interest are booked
+  to the accounts the rules give them, like any other line.
+
+A purchase or sale is recognised by a **trade rule**: a memo-pattern rule in
+the rules file (§6.1), scoped to one settlement account, whose destination is
+that account's clearing account and nothing else. Recognition is decided before
+correlation, together with conflict detection over the rule tiers known from
+the line (creditor-ID, memo patterns, ambiguity flags). Document-keyed rules
+(proposal 0002) do not apply to trade lines, and a trade line takes no part
+in bill linking (D3): it gets no bill candidates and no bill is linked to it,
+nor counted against another row because of it; a bill plays no part in a
+trade. So the `match_existing` search of a trade
+line already uses the trade predicate below, and a conflicting trade line is
+queued without taking a match. A line a trade rule matches is a
+**trade line**, and the binding goes both ways:
+
+- a trade line is a two-posting `create` to the clearing account, never a
+  split, when the trade rule is the rule that decides it. A trade rule with
+  `auto: false` still recognises the line and fixes its destination, but the
+  row is never pre-marked, a found match included. If any other rule
+  or flag would decide the line otherwise — a higher tier (§6), an ambiguity
+  flag, or another memo-pattern rule — the line is queued ("trade rule
+  conflicts") and never pre-marked. It takes no match on its own and claims
+  nothing; the user decides it like any queued trade line (below), and the
+  clearing account is the only destination it may have. The review file
+  shows the clearing account as fixed, like a split's source posting (§12),
+  and the parser refuses another account on it (exit 5); apply checks it
+  again in step 3;
+- the clearing account is reached only through a trade rule. kNN and the LLM
+  never propose it, and a row any of whose postings — destination or split
+  posting, proposed or saved — is to a clearing account without a trade rule
+  is refused like a destination equal to the source account: a rule that
+  proposes it is queued with `(none)` shown (§8.1), and only an account the
+  user typed in aborts the parse.
+
+Recognition is part of the row's proposal. A later statement that repeats a
+bank ID with a changed memo (§5) re-runs it: if the result changes — whether
+the line is a trade line, a conflict, or whether it may be pre-marked — a row
+not yet applied is proposed again with a new revision, and an applied row is
+reported by `autobook status`, never rebooked.
+
+A trade line whose clearing account is not open on the line's date is queued
+("clearing account not open") and shows `(none)`, like any row without a
+usable destination (§8.1): it may be saved unchanged, and `a` on it aborts
+the parse. It is never matched automatically either; the user may still
+choose a candidate as its match, since a match writes no clearing posting.
+
+A settlement line no trade rule matches is an ordinary line, decided by the
+user like any other. The other settlement lines (dividends, tax, fees,
+interest) are classified like every line, mostly by memo rules mined from
+history (proposal 0004), in the line's effective currency, and may be splits
+like any other line; only a trade line is fixed to two postings. Nothing
+else in §10 changes for them. The clearing
+account then holds the cash of trades whose units are not booked yet; before
+S2 the user books the units by hand against it.
+
+**A trade line matches only a trade.** These rules bind at proposal, at
+apply, in the read-back and in recovery; how they are represented is left
+to the review-file specification (below).
+
+- **What resolves it automatically.** Its ordinary candidates (§8.2),
+  counted **ignoring claims**, are exactly one; that entry is not claimed by
+  another row; and besides the net movement in the settlement account it has
+  an equal and opposite net movement in the same currency in that settlement
+  account's clearing account (the **trade predicate**), and that clearing
+  account is open on the line's date — all rechecked at apply, in the
+  read-back and in recovery. An entry with the
+  right cash amount and no such movement — a trade written in full from the
+  settlement account included — is not evidence of this trade.
+- **With no candidate**, claimed or not, an unconflicted trade line is the
+  clearing-account create (pre-marked only when its trade rule has
+  `auto: true`) — unless matching is paused in the settlement account for
+  an orphaned claim (§8.2), which takes precedence over both automatic
+  branches: every trade line there is queued, and the orphaned row itself is
+  only rebound or rejected.
+- **What queues it.** Any other situation with candidates: a candidate
+  without a clearing movement, a second candidate (claimed or not); and a
+  conflict (above), with or without candidates. Such a row is never pre-marked and never booked automatically.
+- **What other lines may not take.** An entry with a movement in a clearing
+  account, with a posting held at cost (`{…}`), or with a priced posting
+  whose units are a commodity the ledger declares with `isin:` (or
+  `security: TRUE`, §14) metadata (a
+  security converted without cost, §14) is evidence of a trade. A priced
+  posting counts as a currency conversion (§18.3), and not as evidence, only
+  when its commodity is positively a currency: one of the statement
+  currencies the configuration lists (§4.5), or one staging holds admitted
+  statements in (the same history the FX-leg gate keeps, §7). A priced posting in any other
+  commodity is treated as evidence of a trade. A line that is not a trade line and finds such a candidate is queued
+  ("candidate is a trade"), so a fee of the same amount cannot take a
+  trade's entry. The reader computes this per candidate (§4.4), and it is
+  checked afresh for every ordinary automatic match at apply, in the
+  read-back and in recovery (a commodity given `isin:` since the review makes
+  its entries trade evidence).
+- **How a queued row is decided.** By the user in the review file, which
+  shows the row's candidates. The user can match the row to one candidate
+  (also a trade written without a clearing posting), create it over the
+  candidates shown (to the clearing account for a trade line, to its own
+  destination otherwise), skip or reject it. A match the user **chose** is
+  validated like a rebind (§8.2) at apply, in the read-back and in
+  recovery: the chosen entry must pass the ordinary predicate and be
+  unclaimed by another row. `decide` runs the same check under the writer
+  lock before it records the choice, so a candidate edited since the review
+  aborts the parse instead of leaving an orphaned claim. Uniqueness and the
+  trade predicate apply only to automatic matches.
+- **Every trade-screen create is bound to what the review showed.** The
+  create of a trade line, and a create the user approved over shown
+  candidates, is bound to the claim-blind candidates its review showed, per
+  searched account (source and, for a transfer, each destination leg), with
+  how many entries share each content hash —
+  an empty set included, for a trade line proposed with no candidate. If the
+  set is not exactly the same at apply, the row is queued again and the rest
+  of the batch goes on; a mismatch in the read-back or in recovery, after the
+  write, fails the batch, which is rolled back whole (exit 6, §10.3 step 8). Every count of this section in the
+  read-back and in recovery, for an automatic match too, covers only entries
+  that existed before the batch: an entry the batch created for another row
+  never becomes a second candidate.
+- **One decision per row.** A row takes one decision; an applied row's decision changes only
+  through `autobook undo` (except §8.2's orphan repair); and while matching
+  is paused in a source account for an orphaned claim (§8.2), no other row
+  of that account can be matched there. A destination the user typed over
+  that changes the row's candidates queues it, and the next review is
+  proposed with that destination and its candidates (§7, "a user's edit
+  survives"); the approval is not carried forward.
+
+These screens decide only whether a row may be created or matched. The
+**closing-balance candidate check** (§10.3 step 7) is unchanged for every
+line, trade or not: it uses the ordinary predicate with its claim and cutoff
+filters.
+
+**What the review-file specification must settle** for these rows. Its
+review-file part — the syntax and the decision semantics below — is written
+with the review file and its parser (step 6), since `decide` records these
+decisions; its writer part — what `apply-in` and the batch journal carry —
+with the writer (step 5, order 8, §10.2): how candidate lines are shown and
+identified, and which fields the parser checks as read-only; how
+indistinguishable candidates (equal content hashes) and candidates found
+only in a transfer's destination account are shown and decided; how the
+candidate set the user approved is stored with the review and referenced by
+the batch journal for recovery; how `apply-in` carries a match's mode and a
+create's approved set; and how a decision recorded by an earlier `decide`
+is replaced or withdrawn by the file being applied.
+
+#### 18.2 S2: the units side
+
+**What it is.** OFX investment statements (`INVSTMTRS`), produced by the
+driver and parsed by Autobook's own parser, book purchases and sales as units
+at cost in the investment account against the clearing account, and assert
+the units the broker states as positions.
+
+```beancount
+2026-07-20 * "BUY ACME WORLD ETF"
+  autobook-id: "AB-01JZA1B2C3D4E5F6G7H8J9K0MN"
+  Aktiva:Depot:Broker       10 ACMEWLD {100.00 EUR}
+  Aktiva:Broker:Clearing   -1000.00 EUR
+
+2026-09-02 * "SELL ACME WORLD ETF"
+  autobook-id: "AB-01K0Q1R2S3T4V5W6X7Y8Z9A0BC"
+  Aktiva:Depot:Broker              -4 ACMEWLD {100.00 EUR, 2026-07-20}
+  Aktiva:Broker:Clearing          452.00 EUR
+  Einnahmen:Kapital:Kursgewinne   -52.00 EUR
+```
+
+**What it must guarantee**, beyond the rules above:
+
+- **Each trade is reconciled one to one** with its cash side: the S1 line or
+  lines it settles, and every fee, tax and charge in it is booked exactly
+  once, either on the cash side or in the trade, never both. A clearing
+  account that nets to zero in aggregate is not evidence; an unpaired or
+  disagreeing trade is reported individually.
+- **Lots are the ledger's.** A sale names every lot it reduces, as the
+  ledger's own booking method selects them in ledger order, through the
+  reader; an ambiguous reduction is queued. A purchase or sale that falls
+  before a reduction of the same commodity already in that account in
+  **ledger order** (the same date included, whichever file holds it) would change
+  what the booking method selects for that later reduction, so it is queued
+  ("backdated trade"). The gain is an explicit posting.
+  A booking that a later or backdated change would make select differently
+  is detected, not trusted.
+- **A match is on the whole trade.** A hand-written entry resolves a line
+  only if its units and its money (cost, proceeds) agree; units alone never
+  identify a trade.
+- **A correction is never dropped.** Dedup and the overlap rule compare
+  every fact that affects booking (type, security, units, price, each
+  charge), not only date, amount and currency.
+- **Nothing disappears from review.** Only an event the cash booking fully
+  represents (income with no effect on units) is left to the cash
+  statement, and only once its settlement line is **applied**; until then it
+  is queued. A purchase or sale is never left to the cash side. Every
+  transaction type the proposal does not support is queued.
+- **The reconciliation survives undo.** Undoing a batch whose settlement row
+  — a created clearing entry or a matched entry — an applied trade **of
+  another batch** is reconciled with is refused until
+  that trade is undone (a trade and its cash entry in the same batch are
+  undone together),
+  and recovery treats the pair the same way, like a transfer another batch
+  matched (§10.5). Undoing the settlement row of a cash-only event left to the
+  cash statement returns that event to the queue. An undo that would
+  change the lots any surviving reduction selects (a purchase whose lot a
+  later sale took, or a sale whose removal frees a lot a later sale would
+  then take) is refused, and recovery and `autobook resolve` check the same. Likewise, repairing a
+  settlement match an applied trade depends on (§8.2's `x` or rebind on an
+  orphaned row) is refused until that trade is undone.
+- **Positions are asserted** after the read-back, like the closing balance
+  (§10.3 step 7) with units in place of cents.
+
+**What its proposal must settle:** the signed equation for each supported
+trade shape (OFX signs units and totals per type, and bonds and options
+quote differently); trade date versus settlement date, for lot order,
+positions and matching; where fees go; the source-posting rule for a sale
+that reduces several lots; a gain that is a fraction of a cent (four units
+bought for 1.01 EUR, one sold for 1.00 EUR: the gain is 0.7475 EUR), exact or
+queued; sales whose lot cost and proceeds are in different
+currencies; the review-file rows; the staging columns; the `positions`
+contract; and its graduation tests.
+
+#### 18.3 FX: priced postings
+
+**What it is.** A transfer between two of the user's accounts in different
+currencies appears in two statements, each in its own account's currency.
+Each statement is admitted as usual (§5); what waits for FX is the transfer
+row. FX books it once, from the canonical side, with both observed amounts:
+
+```beancount
+2026-07-22 * "Transfer to GBP account"
+  autobook-id: "AB-01K0B2C3D4E5F6G7H8J9K0MNPQ"
+  Aktiva:Bank:Girokonto   -115.20 EUR
+  Aktiva:Bank:GBP          100.00 GBP @@ 115.20 EUR
+```
+
+**What it must guarantee**, beyond the rules above:
+
+- **Only a unique pairing** between accounts the configuration declares as an
+  FX pair is proposed. Equal amounts cannot confirm it, so a second possible
+  counterpart queues both, and an FX row is never pre-marked `a` without a
+  confirming rule. The review file shows both amounts and the rate they
+  imply.
+- **One amount is never enough.** A line whose counterpart statement is never
+  imported is queued.
+- **The second side resolves to that entry** and checks both of its
+  movements, not only its own account's amount.
+- **Each account's closing balance stays in its own currency**, unchanged.
+- **Card lines the bank already converted** stay ordinary lines; an OFX
+  `ORIGCURRENCY` is not turned into a priced posting.
+
+**What its proposal must settle:** the pairing predicate and how the approval
+is bound to both lines; whether same-currency transfers touching a
+multi-currency account (out of scope in v1, §7) can be paired, and how; the currency checks per posting (a posting's own
+currency on its account; a price's currency on the cash posting that balances
+it); fees inside a conversion; the review-file rows; and its graduation tests.
+
+#### 18.4 What B0 establishes first
+
+As tests, before any S2 or FX design is accepted: how a cost and a total price
+are written so that the loaded weight equals the stated total exactly —
+compared as exact rationals, never under a `Decimal` context that rounds
+(`6.00 GBP @@ 100.00 EUR` loads a per-unit price that, multiplied back at
+context precision, compares equal to 100.00 although it is not) — and
+which amounts have no exact form; that content hashes stay stable for entries
+with cost and price postings; and that the reader can run the ledger's booking
+to name the lots a reduction takes, also for lots added by earlier rows of the
+same batch.
 
 ## Relation to the other proposals
 
@@ -1707,6 +2241,7 @@ full. The classification, privacy and review-file rules there are unchanged.
 | §6.1: a document link on `create` and on `match_existing` | `autobook-doc` on created entries. On a match nothing is written; the link is in staging only. |
 | §6.2: the optional paperless stamp holds the transaction GUID | It holds the proposal ID. |
 | §4.3: recurring fixed-amount charges go to Scheduled Transactions | Ordinary rule candidates. |
+| Header: securities stay out of scope | In scope in phases (§18, ADR-0006). Bills play no part in them. |
 
 **0004 still applies, with one change:** its exclusion of schedulable
 recurring debits from mining (§2, *Never mined*) is removed. They are mined
@@ -1728,6 +2263,9 @@ like any other group and mostly become creditor-ID rules.
 | **Insert entries into the user's own files** | Rewriting files Autobook does not own. "Never change what the user wrote" is cheapest to keep when it is structural. |
 | **Let Beancount fill in the second posting** | An elided amount hides exactly the error §10.3 checks for. |
 | **Sentence embeddings for kNN** | A model download, results that differ across versions, and help only for merchants that are lexically new but semantically familiar, which fall through to the LLM anyway. |
+| **Keep securities and foreign currency out of scope** | The cash side of every trade, and both sides of every cross-currency transfer, would stay hand work, and the settlement account's closing-balance check would be weakened by every subtracted line. The work is structural, but it is also checkable (ADR-0006). |
+| **Only the cash side of securities** | The units would stay hand work, and nothing would ever check that a clearing account nets to zero or that the units match the broker's positions. |
+| **Book units from broker documents parsed by Autobook** | Autobook reads only OFX; converting a document into a statement is the driver's job, for brokers as for banks (§1). |
 | **Pooled kNN indices or a shared transaction corpus** | The label space is per ledger, and transactions are special-category personal data. Sharing happens at the category level, through packs. |
 
 ## Graduation criteria
@@ -1797,7 +2335,33 @@ like any other group and mostly become creditor-ID rules.
      the batch back;
    - a mismatch in the root-name options refuses the run;
    - a proposal ID missing from the ledger is reported and not re-created.
-6. **Reversal.** Any batch is reversed by `autobook undo`.
+6. **S1** — by test, on synthetic statements and ledgers: a purchase line on a
+   settlement statement is proposed to the clearing account by its trade rule
+   and booked as a two-posting entry; another account typed over the clearing
+   account aborts the parse; the clearing account saved on a line no trade
+   rule matches is refused, also as one posting of a split; a trade line that
+   an ambiguity flag also matches is queued; a hand-written entry with the right cash amount
+   but no clearing movement (with or without a cost posting) does not match a
+   trade line automatically and queues it; a transfer leg
+   in a currency its destination's statements do not carry is `out_of_scope`
+   with or without its counterpart, also as one posting of a split; a
+   transfer touching a multi-currency account is `out_of_scope` even with a
+   staged same-currency counterpart; it is never canonical and holds no
+   reservation, but still queues its counterpart instead of letting it book
+   alone; a
+   transfer into an unimported account whose `open` allows any currency is
+   queued and not pre-marked; a fee claiming a hand-written trade does not
+   hide it from the trade line's screen; `m` on a listed candidate matches a
+   trade booked without a clearing posting; `a` over the listed candidates
+   creates, and a candidate added after the review queues it again; a kNN
+   guess that would make a row an FX leg is queued, not put out of scope; both legs of a hand-written priced
+   EUR-to-GBP transfer resolve to that one entry; a second source mapped to
+   the same ledger account is refused; a trade line whose only candidate has no
+   clearing movement is queued, not created; a fee line whose candidate has a
+   clearing movement is queued; a line of a kind S2 or FX would book is `out_of_scope`,
+   kept out of the metrics, and is proposed again with a new revision when
+   its phase lands. S2 and FX bring their own criteria in their proposals.
+7. **Reversal.** Any batch is reversed by `autobook undo`.
 
 ## Risks
 
@@ -1824,9 +2388,26 @@ What misreports silently if this is subtly wrong:
   splits produces a ledger that balances and is wrong. The comparison is exact
   for units; it does not prove a gain went to the right account. Those rows
   are listed for review, not sampled.
+- **A coincidental match.** Any line, an FX leg included, can match an
+  unrelated hand-written entry of the same amount and currency in the
+  window; the matched row is shown in the review file with the entry it
+  found, and only its approval there resolves it. This is §8.2's risk,
+  unchanged by §18, which narrows it for trades.
 - **A plugin that rewrites entries.** A user's Beancount plugin can change
   transactions at load time, so an entry may not read back as written. The
   batch rolls back: loud, but it blocks booking until resolved.
+- **A lot reduced differently from what the user intends** (S2). Gains are
+  taxable, so the error reaches a tax filing. Autobook uses only the ledger's
+  own booking, names every lot explicitly, queues an ambiguous reduction, and
+  the read-back requires the same lots; a booking method the user set wrongly
+  is still the user's.
+- **A price taken from the wrong pair of lines** (FX). Equal amounts cannot
+  confirm a cross-currency pairing. Only a unique pairing between configured
+  accounts is proposed, never pre-marked without a confirming rule, and the
+  review file shows the rate the two amounts imply.
+- **An investment statement that is wrong but consistent** (S2). Like a bank
+  statement: admission checks each trade's sum, and the positions assertion
+  catches a missing trade only where positions are stated.
 - **Licence.** A later Apache-2.0 dependency would be a violation, not a
   ledger error. It needs the gate's check, not a habit.
 
@@ -1842,7 +2423,8 @@ What misreports silently if this is subtly wrong:
 - **Rules and the index.** Account names in rules follow the conversion's
   rename table. The kNN index is rebuilt on every run in any case.
 - **Documents.** Proposals 0001–0004 are drafts, so none is frozen. ADR-0002
-  is accepted and is superseded by ADR-0005. ADR-0001 and ADR-0003 mention
+  is accepted and is superseded by ADR-0005. ADR-0006 ends the permanent
+  exclusion of securities and foreign-currency postings that 0001 recorded. ADR-0001 and ADR-0003 mention
   GnuCash in examples only. `AGENTS.md`, the README and the architecture
   chapters already describe this design.
 - **The interim tool** (`autobook-2025`) books into the GnuCash book. It
@@ -1874,7 +2456,7 @@ What misreports silently if this is subtly wrong:
   or whether `propose` should also take the original statement's checksum, so
   that a statement converted twice is recognised.
 - **A richer review surface.** None, a Fava extension, or a terminal UI.
-  Decide at step 12, on what the review file has turned out to lack.
+  Decide at step 9 (order 14), on what the review file has turned out to lack.
 - **Expected transactions.** Third-party tools (beanahead, beanschedule) add
   expected future entries to a ledger. Whether `match_existing` should treat
   them specially is deferred until someone uses one with Autobook.

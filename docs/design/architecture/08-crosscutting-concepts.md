@@ -50,9 +50,11 @@ statement** and is checked against both accounts' `open` directives: it must be
 declared on the source account and allowed on the other account (an `open`
 directive that names no currency allows any). A statement whose currency the
 ledger account's `open` directive does not declare is rejected at admission; a
-row that fails the check at apply is queued and not written. A row whose
-posting would be denominated in a currency other than its account's is
-`out_of_scope`.
+row that fails the check at apply is queued and not written. Matched rows,
+the statement currencies the configuration lists, and transfer legs in another
+currency (the FX-leg gate, `out_of_scope` until build step FX) follow proposal
+0005 §5, §7 and §10.3 step 3, which govern where this summary is shorter. S2
+and FX entries balance by weight per currency (§18).
 
 ## 8.2 Idempotency and failure granularity
 
