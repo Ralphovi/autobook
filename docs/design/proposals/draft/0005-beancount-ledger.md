@@ -126,8 +126,11 @@ carried the exclusion over; ADR-0006 ends it.
 
 S2 and FX need postings with a cost (`{…}`) or a price (`@@`), which the v1
 writer does not produce. Until a phase's build step lands, the lines it would
-book get the disposition `out_of_scope` (an investment statement, which v1
-cannot parse, is rejected whole instead, §18): recorded, shown as skipped,
+book are held back as §7 and §18 say — for FX legs the FX-leg gate decides
+(out of scope, queued as a possible FX leg, or matched to an entry the user
+wrote); every other such line gets the disposition `out_of_scope` (an
+investment statement, which v1 cannot parse, is rejected whole instead,
+§18): recorded, shown as skipped,
 kept out of the review queue, and **excluded from coverage and drift metrics**.
 Otherwise the drift detector sees permanently low coverage and is tuned until
 it stops catching real drift. The same disposition marks the few investment
@@ -260,7 +263,7 @@ Account paths are lists of components.
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates in a date window for every searched account (a source account and, for a transfer, each destination leg), each with its content hash (§8.2), **claim-blind**: the pipeline applies claims for ordinary matching, and the trade screens of §18.1 see claimed entries too. The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag, exactly as §18.1 defines it ("What other lines may not take"), so the pipeline needs no commodity directives. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a match how it was decided, and for every trade-screen create its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided, its canonical identity and, for a confirmed trade-screen match, separately the content hash the review showed, and for every trade-screen create its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
 
 #### 4.5 Configuration
@@ -491,9 +494,11 @@ accounts appears in two statements. Booking both sides double-books.
   to another ledger account (exit 2), so an account's currency history
   stays with it. A clearing
   account is never also a source (exit 2). A clearing account that is
-  replaced is kept in the configuration as **retired**: never a destination
-  again, but still trade evidence (§18.1), so older trades booked to it stay
-  recognisable. Retiring one is refused (exit 2) while anything still depends
+  replaced is kept in the configuration as **retired**: never the
+  destination of a new cash-side trade line again, but still trade evidence
+  (§18.1), and still the account the units side of its own trades is booked
+  against (S2, or the user by hand), so a trade whose cash side it holds
+  can always be reconciled there. Retiring one is refused (exit 2) while anything still depends
   on it: a non-zero balance, a row still `pending` or `approved` that names
   it, and from S2 on a trade on it that is not yet reconciled (§18.2).
   Applied rows that name it are history and do not block. A row that names
@@ -533,7 +538,10 @@ accounts appears in two statements. Booking both sides double-books.
     and `apply` the gate is run again on the **proposed** postings, and a
     result that differs from the one the review showed leaves the row out,
     reported, until a new review shows it; the **saved** postings (with the
-    user's edits) are checked for eligibility as above.
+    user's edits) are checked for eligibility as above, and a result the
+    review did not show that only the saved postings produce ("destination
+    currency unknown" from an edit) queues the row with the edit preserved,
+    so only a new review that shows it can approve it.
   **A user's edit survives.** A row left out or queued, in a file that
   parsed, because of a destination the user typed over keeps that edit (a
   parse that aborts records nothing, so the user corrects that file): the next review is
@@ -867,7 +875,9 @@ earlier `decide` recorded from an `m` that this file no longer carries: the
 recorded match is cleared and the row is decided by this file alone. For an
 orphaned row the earlier `m` had rebound, clearing restores the orphaned
 claim (the old `matched_entry` from `human_correction`), so matching in the
-account stays paused until a rebind passes apply or the row is rejected; a stored approval is never a
+account stays paused until a rebind passes apply or the row is rejected.
+A rebind that `decide` recorded is provisional: the account stays paused for
+every other row, between commands too, until `apply` validates it; a stored approval is never a
 substitute for the file being applied. It holds the lock until staging is
 updated after step 7 or 8. A run that cannot take the lock, or refuses in recovery or the pre-image
 check, changes nothing, staging included.
@@ -2003,8 +2013,10 @@ queued without taking a match. A line a trade rule matches is a
 
 Recognition is part of the row's proposal. A later statement that repeats a
 bank ID with a changed memo (§5) re-runs it: if the result changes — whether
-the line is a trade line, a conflict, or whether it may be pre-marked — a row
-still `pending` or `approved` is proposed again with a new revision; a row
+the line is a trade line, a conflict, or whether it may be pre-marked — or
+the row is a trade-screen row at all (the memo is what tells the user which
+trade it is), a row still `pending` or `approved` is proposed again with a
+new revision; a row
 the user rejected (`x`) keeps its decision, and the change is only reported;
 an applied row is reported by `autobook status`, never rebooked.
 

@@ -91,8 +91,9 @@ The constraints that keep "the books must be correct at the end" true:
   left to the settlement statement once its settlement line is applied, and returns to the
   queue if that line is undone.
 - Until S2's or FX's build step lands, the lines it would book are held back: they keep
-  the disposition `out_of_scope`, except where proposal 0005 §7 queues a possible FX leg
-  for review instead (a model's guess at the destination). The scope grows only with the
+  the disposition `out_of_scope`, except as proposal 0005 §7 decides for FX legs (queued
+  as a possible FX leg when a model guessed the destination, or matched to an entry the
+  user wrote by hand). The scope grows only with the
   code that books it. S1 is
   different: settlement lines are ordinary lines in every step, so before S1 lands they
   are staged and reviewed as ordinary rows, and adding the trade rules proposes them
@@ -104,7 +105,7 @@ S1 is specified in proposal 0005 §18. S2 and FX each get a proposal of their ow
 their build step, bound by the constraints above and by the guarantees proposal 0005 §18
 lists for them (one-to-one reconciliation of each trade with its cash side, matches on the
 whole trade, no dropped correction, nothing left out of review); until such a proposal is
-accepted, its lines stay `out_of_scope`. The alternatives weighed were to keep both
+accepted, its lines are held back as the phase rule above says. The alternatives weighed were to keep both
 exclusions (rejected for the reasons in Context), to take only the cash side (rejected: the
 units would stay hand work and the clearing account would never be checked), and to book
 units from broker PDF documents parsed by Autobook (rejected: Autobook reads only OFX, and
