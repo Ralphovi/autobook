@@ -1371,7 +1371,8 @@ check, changes nothing, staging included.
      such line's match predicate — ignoring only a claim by the line itself,
      but **excluding entries already accounted for** by another line of this
      account (by a validated claim of it, §8.2 — not a `pending`, `approved`
-     or `unverified` one — or created and just verified in this read-back;
+     or `unverified` one — or created **or matched** and just verified in
+     this read-back;
      but an entry whose canonical identity resolves to more than one ledger
      entry — a copy with its `autobook-id` intact — is a candidate whatever
      its claim, as in step 3, so the copy defers the assertion),
@@ -2774,7 +2775,8 @@ user clears it — except that an unreconciled settlement trade line that
 is **unambiguously paired** with a staged investment trade, whose ledger
 order is therefore known, holds only trades later in ledger order than
 that trade, so of two such pairs the earlier reconciles first and releases
-the later; an unpaired settlement trade line (its investment record not
+the later (position assertions stay deferred until it is reconciled, at
+every cutoff: a known order does not establish the units); an unpaired settlement trade line (its investment record not
 yet arrived) blocks every trade and defers every position assertion in
 the account, since its order cannot be established; the other gaps stay
 date-independent. A trade counts as **reconciled** only while its cash
