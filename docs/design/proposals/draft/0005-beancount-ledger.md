@@ -262,7 +262,7 @@ Account paths are lists of components.
 |---|---|
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
-| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates in a date window for every searched account (a source account and, for a transfer, each destination leg), each with its content hash (§8.2, the claim identity) and its review fingerprint (§18.1, what approvals bind to), **claim-blind**: the pipeline applies claims for ordinary matching, and the trade screens of §18.1 see claimed entries too. For every settlement account, also its **settlement-window evidence**: every entry in the window that is trade evidence, at any amount, independent of the exact-match filter (§18.1's settlement screen). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag, exactly as §18.1 defines it ("What other lines may not take"), so the pipeline needs no commodity directives. |
+| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates in a date window for every searched account (a source account and, for a transfer, each destination leg), each with its content hash (§8.2, the claim identity) and its review fingerprint (§18.1, what approvals bind to), **claim-blind**: the pipeline applies claims for ordinary matching, and the trade screens of §18.1 see claimed entries too. For every settlement account, also its **settlement-window evidence**: every entry in the window that is trade evidence, at any amount, independent of the exact-match filter (§18.1's settlement screen). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag, exactly as §18.1 defines it ("What other lines may not take"), evaluated on typed inputs the pipeline passes in (the clearing accounts recorded for each source, active and retired, and the known currencies), never by reading staging itself, so the pipeline needs no commodity directives. |
 | `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided, its canonical identity and, for a chosen match or a confirmed trade match, separately the review fingerprint the review showed; for every settlement-account row, match or create, the settlement evidence its review showed (an empty set distinct from none), and for every trade-screen create and every create on a multi-currency source account its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN and any declared `ofx-secid:` of every declared commodity. |
 
@@ -1418,7 +1418,8 @@ stands and marks it `applied` once it passes (after the user fixed the entry);
 for a row the trade screens of §18.1 govern, for a chosen match and for every create bound to shown candidates (a multi-currency source, §7), the approval evidence the journal
 held (candidate baseline, settlement evidence, the entries the original
 batch created with their review fingerprints as written — a retry leaves one
-out of its counts only while it still has that fingerprint — reviewed fingerprint,
+out of its counts only while its `autobook-id` resolves to exactly one entry
+with that fingerprint (a verbatim copy counts as evidence) — reviewed fingerprint,
 trade-screen inputs) is kept
 in staging with the row until it is applied or rejected, so that check is
 the original one,
@@ -2435,16 +2436,19 @@ the units the broker states as positions.
   every fact that affects booking (type, security, units, price, each
   charge), not only date, amount and currency.
 - **The cash currency of an investment statement** (`CURDEF`, and every
-  cash record's currency) is checked against the account's clearing
-  account, not the investment account, which holds securities; a
-  statement with no cash records is checked against it too.
+  cash record's currency) is checked against the clearing accounts
+  recorded for the source, active or retired (§7), not the investment
+  account, which holds securities: it must be one of their currencies, so a
+  historical statement in the currency of a retired clearing account is
+  admitted; a statement with no cash records is checked the same way.
 - **Unit-only events are admitted.** §5's requirement of a dated amount in
   a currency applies to records that carry cash; a valid event that moves
   units only (a `TRANSFER` of units between brokers, a split) is admitted
   with its units and queued for review, so it never rejects the statement
   it arrives in.
 - **Nothing disappears from review.** Only an event the cash booking fully
-  represents (income with no effect on units) is left to the cash
+  represents (income with no effect on units, and never an explicit
+  reversal, which the reversal rule keeps in review) is left to the cash
   statement, and only once a settlement line is **applied** that it is
   reconciled with **exclusively**, and only while that line's entry is still
   in the ledger with its `applied_hash` (a deleted or edited entry returns
