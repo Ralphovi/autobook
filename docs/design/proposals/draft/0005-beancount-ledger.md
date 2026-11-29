@@ -807,7 +807,7 @@ Recorded per successful trial: rule-file hash, steering-document version,
 model ID and configuration, kNN index version, normaliser version, the
 producer strings of the statements used, the Beancount version, and the items
 proposal 0002 adds — among them the statement-source configuration of §4.5,
-with its statement currencies and clearing accounts. Production refuses (exit 3) when the current tuple differs
+with its statement currencies and clearing accounts, and `known_currencies`. Production refuses (exit 3) when the current tuple differs
 from the last validated one — at `propose`, and again at `decide` and `apply`
 before any decision is recorded (§10.3). A changed producer string means a converter
 plugin was updated; that can change every memo without any Autobook code
@@ -2109,7 +2109,12 @@ to the review-file specification (below).
   pre-marked**: the cash amount does not say which trade it is (a BUY of one
   security can match a hand-written BUY of another for the same amount), so
   the user confirms it in the review file. The confirmation is bound to the
-  content hash of the entry the review showed, also for an entry Autobook
+  **review fingerprint** of the entry the review showed — a canonical,
+  field-delimited encoding of its date, flag, payee, narration, tags, links
+  and postings, not Beancount's `hash_entry`, which joins fields without
+  boundaries (payee "Broker", narration " BUY ACME" and payee
+  "Broker BUY ACME" hash alike); every binding to "what the review showed"
+  in this section, candidate and evidence sets included, uses it — also for an entry Autobook
   created (whose `autobook-id` stays its claim identity): an entry edited
   since does not pass. An entry with the
   right cash amount and no such movement — a trade written in full from the
@@ -2149,7 +2154,7 @@ to the review-file specification (below).
 - **The settlement screen.** For **every** row of a settlement account,
   trade line or not, its **settlement evidence** is the set of entries in
   that account within the match window that are trade evidence — together
-  with every entry found **directly** in the match window of another staged
+  with every **trade-evidence** entry found **directly** in the match window of another staged
   line of that account dated within this row's match window (one hop only:
   a neighbour's inherited entries are not passed on; a fee a day after the
   trade still sees the combined entry the trade sees) — at any
@@ -2375,6 +2380,9 @@ currency on its account; a price's currency on the cash posting that balances
 it); fees inside a conversion; the review-file rows; and its graduation tests.
 
 #### 18.4 What B0 establishes first
+
+A B0 test also pins the review fingerprint of §18.1: entries that differ
+only in where a field boundary falls get different fingerprints.
 
 As tests, before any S2 or FX design is accepted: how a cost and a total price
 are written so that the loaded weight equals the stated total exactly —
