@@ -733,7 +733,7 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
           doc_id, doc_match, doc_candidates,  -- proposal 0002: linked bill, linked|weak|ambiguous|none, count
           classifier_version, normaliser_version, ts)
 
-clearing_accounts(account PK, source_account, state)  -- every clearing account ever configured; active | retired (proposal 0005 §7)
+clearing_accounts(account PK, source_account, currency, state)  -- every clearing account ever configured; active | retired (proposal 0005 §7)
 
 reviews(review_id PK, version_tuple, row_revisions, ts,
         gate_results)                     -- per row and leg: account, currency, FX-leg gate result shown (proposal 0005 §7)

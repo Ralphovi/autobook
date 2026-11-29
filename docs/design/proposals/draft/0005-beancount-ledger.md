@@ -514,9 +514,11 @@ accounts appears in two statements. Booking both sides double-books.
   against (S2, or the user by hand), so a trade whose cash side it holds
   can always be reconciled there. A retired clearing account stays retired:
   staging records every clearing account ever configured, its settlement
-  source (fixed once recorded) and its state (active or retired), each run compares the configuration with that
+  source and its currency (both fixed once recorded: a currency change
+  needs a new clearing account) and its state (active or retired), each run compares the configuration with that
   record, and a configuration that removes a recorded clearing account,
-  makes a retired one active again or assigns one to another source is
+  makes a retired one active again, assigns one to another source or
+  declares it in another currency is
   refused (exit 2), so its trade
   evidence is never lost. Dropping an active clearing account without a
   replacement, also by removing its settlement source, is a retirement and
@@ -1715,7 +1717,7 @@ proposals(
 
 clearing_accounts(
   account,                                     -- PK; every clearing account ever configured (§7)
-  source_account, state                        -- its settlement source; active | retired
+  source_account, currency, state              -- its settlement source and currency (both fixed); active | retired
 )
 
 transfers_pending(
@@ -2597,7 +2599,8 @@ user clears it.
   that trade is undone or its entry removed (a trade and its cash entry in the same batch are
   undone together, unless one of them is a matched entry the undo leaves in
   place: the dependency is checked on the entries that survive the undo, at
-  undo, in recovery and in `resolve`),
+  undo, in recovery and in `resolve`; when both sides were matched, the
+  undo removes no entry and releases both claims together, staging-only),
   and recovery treats the pair the same way, like a transfer another batch
   matched (§10.5). A cash-only event is left to the cash statement only
   while its settlement row is validated `applied`; whenever it stops being
