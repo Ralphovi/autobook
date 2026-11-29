@@ -2498,10 +2498,12 @@ verbatim copy fails it, and the dependent row is queued.
   OFX marks as reversing another (`REVERSALFITID`) is held out of ordinary
   booking and queued with the transaction it reverses shown, never booked as
   a fresh purchase or sale; the original it reverses, if not yet applied, is
-  held out of ordinary booking with it until the user decides both. An
-  unresolved reversal of an **applied** trade affects lot history from the
-  original trade's date, not its own: the sale guard and position deferral
-  treat it as an earlier unresolved event there.
+  held out of ordinary booking with it until the user decides both. Any
+  unresolved reversal in an account — of an applied trade, of one booked by
+  hand, or of one whose target or date cannot be established — is, like a
+  rejected statement, a lot-history gap **whatever its dates**: every sale
+  and every position assertion in that account waits until the user
+  decides it.
   Admitting a reversal gives the original's row a new revision, so a saved
   approval of it fails at apply; apply rechecks the reversal link, and the
   two rows are reviewed together.
@@ -2580,8 +2582,8 @@ verbatim copy fails it, and the dependent row is queued.
   reported while an event that affects its commodity (by name, or through
   effects not known: then every position in that investment account) and
   is not yet booked or verified is dated on or before it — whatever its review status (`s` or `x` does not end it) —
-  and while that account has a rejected-statement gap (the sale guard
-  above), until the gap is reconciled.
+  and while that account has a lot-history gap (a rejected statement or an
+  unresolved reversal, above), until it is reconciled.
 
 **What its proposal must settle:** how a verified hand booking of a queued
 event (a split the user books and then rejects in review) clears the
