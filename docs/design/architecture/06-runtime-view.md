@@ -134,7 +134,9 @@ transfer?                 → match_existing in the source account (side booked
                             proposed postings (§7: if it holds the row back,
                             the match needs `m`); else pairing, side choice and
                             reservation after classification and the FX-leg
-                            gate, as proposal 0005 §7 defines them; stop
+                            gate, as proposal 0005 §7 defines them (no match:
+                            classification below first, then the gate and
+                            pairing)
 creditor-ID rule fires?   → account or split spec, method=rule
 document-keyed rule fires? → account or split spec, method=rule
 ambiguity flag?           → the row stays `?` whatever proposes below

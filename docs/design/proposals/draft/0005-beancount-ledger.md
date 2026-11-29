@@ -625,7 +625,12 @@ accounts appears in two statements. Booking both sides double-books.
   `autobook-id` and source movement) queues the row. Where a candidate both passes the
   trade predicate (§18.1) and moves more than one currency, this rule
   governs: it is a chosen match, confirmed with `m`. Nothing is written, so this is not
-  booking FX before its step lands. The create checks of §10.3 step 3
+  booking FX before its step lands. A conversion **within one account**
+  (a EUR debit and a GBP credit on the same statement) cannot be resolved
+  leg by leg under one claim: in v1 both lines are held back
+  (`out_of_scope`, reported) and that account's closing-balance assertion is
+  deferred while they are; the FX proposal settles it (§18.3).
+  The create checks of §10.3 step 3
   (the other account's currency, the raw sum) do not apply to a matched row,
   which writes nothing; it is validated, like every matched row, by running
   its match predicate again. Every `propose` run repeats the
@@ -2460,7 +2465,8 @@ row. FX books it once, from the canonical side, with both observed amounts:
   `ORIGCURRENCY` is not turned into a priced posting.
 
 **What its proposal must settle:** the pairing predicate and how the approval
-is bound to both lines; whether spending from a foreign-currency balance to
+is bound to both lines; conversions within one account (two legs, one
+entry); whether spending from a foreign-currency balance to
 an account in another currency, with both amounts observed, is in scope (it
 stays held back until then); whether same-currency transfers touching a
 multi-currency account (out of scope in v1, §7) can be paired, and how; the currency checks per posting (a posting's own
