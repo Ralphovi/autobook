@@ -1201,8 +1201,9 @@ the owned file after the replace, the owned file's previous content, the path
 of the temporary file (which holds the swapped-out content after the exchange),
 the errors the first load reported, the first load's balance of every
 account, and the owned file's mode, owner and group as last checked before
-the exchange, and the candidate baseline of every trade-screen create
-(§18.1: the shown set, an empty set distinct from none), the content hash
+the exchange, and the candidate baseline of every trade-screen create and
+the settlement evidence of every settlement-account row, matched rows
+included (§18.1: the shown sets, an empty set distinct from none), the content hash
 of every trade-screen match the user confirmed, and the trade-screen inputs
 in force (the clearing accounts, retired ones included, and the known
 statement currencies), so recovery checks against what apply checked, not
@@ -2092,7 +2093,7 @@ to the review-file specification (below).
 - **With no candidate**, claimed or not, an unconflicted trade line is the
   clearing-account create (pre-marked only when its trade rule has
   `auto: true` and no entry in that settlement account within the match
-  window is trade evidence at another amount — a trade and its fee booked
+  window is settlement evidence at another amount (below) — a trade and its fee booked
   by hand as one entry is such evidence, so the row is queued with that
   entry shown instead of being created twice; and queued instead when the clearing account does not allow
   the line's currency; a match the user chooses stays possible, and a row
@@ -2119,11 +2120,14 @@ to the review-file specification (below).
   ("candidate is a trade"), so a fee of the same amount cannot take a
   trade's entry.
 - **The settlement screen.** For **every** row of a settlement account,
-  trade line or not, the entries in that account within the match window
-  that are trade evidence and that no row of that settlement account has
-  claimed (a claim from another source account, such as the funding leg of
-  a transfer, does not hide it), at any amount, are part of what its review
-  showed and what its approval is bound to. While there are any, the row is
+  trade line or not, its **settlement evidence** is the set of entries in
+  that account within the match window that are trade evidence, at any
+  amount, except those claimed by an **applied** row of that settlement
+  account. A claim from another source account (the funding leg of a
+  transfer) does not remove an entry, and neither does a pending or
+  approved claim, so decisions recorded from the same review never change
+  each other's set. This set is part of what its review showed and what its
+  approval is bound to, for a match as for a create. While there are any, the row is
   never pre-marked (a fee may be inside a trade booked by hand as one entry);
   a trade line's sole exact candidate is still proposed as its match for
   confirmation (above), and no other evidence entry is ever selected
@@ -2156,9 +2160,8 @@ to the review-file specification (below).
   create of a trade line, and a create the user approved over shown
   candidates, is bound to the claim-blind candidates its review showed, per
   searched account (source and, for a transfer, each destination leg), with
-  how many entries share each content hash, **and** to the entries with
-  trade evidence at another amount in that settlement account within the
-  match window (the screen of the no-candidate rule above) —
+  how many entries share each content hash, **and** to its settlement
+  evidence (the settlement screen below) —
   an empty set included, for a trade line proposed with no candidate. If the
   set is not exactly the same at apply, the row is queued again and the rest
   of the batch goes on; a mismatch in the read-back or in recovery, after the
@@ -2180,8 +2183,8 @@ These screens decide only whether a row may be created or matched. The
 **closing-balance candidate check** (§10.3 step 7) uses the ordinary
 predicate with its claim and cutoff filters, as for every line, and in
 addition is **deferred** for a settlement account while one of its lines not
-yet applied faces settlement-screen evidence with a movement in that
-statement's `balance_currency`, dated on or before the closing
+yet applied, in that statement's `balance_currency`, faces settlement
+evidence with a movement in that currency, dated on or before the closing
 date (a combined trade-and-fee entry that no exact candidate represents):
 reported, never failed and never satisfied by marking a line applied.
 
