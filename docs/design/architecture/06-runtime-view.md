@@ -192,7 +192,9 @@ writes that entry by hand, a later run resolves the line as `match_existing`
 
 ## 6.4 Linking bills (proposal 0002)
 
-Once per batch, after correlation and before classification:
+Once per batch, after trade recognition and the initial `match_existing`
+search and before classification — not after transfer pairing, which follows
+classification and the FX-leg gate (6.3); trade lines take no part:
 
 1. Query paperless for bill and credit-note documents (document types from
    configuration) whose created date falls in the batch's date range widened by

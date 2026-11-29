@@ -259,7 +259,7 @@ Account paths are lists of components.
 |---|---|
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
-| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag (§18.1: a movement in a clearing account, a posting held at cost, or a priced posting in a commodity with `isin:` metadata), so the pipeline needs no commodity directives. |
+| `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag (§18.1: a movement in a clearing account, a posting held at cost, or a priced posting in a commodity with `isin:` or `security: TRUE` metadata), so the pipeline needs no commodity directives. |
 | `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a match how it was decided, and for every trade-screen create its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
 
@@ -1888,6 +1888,11 @@ section fixes what they must guarantee and what they must settle, not how.
 Until a phase's proposal is accepted and its step lands, the lines it would
 book keep the disposition `out_of_scope` (§1): the scope grows only with the
 code that books it, and an undesigned case is refused, not guessed.
+
+**S1 lands before anything is written** (order 7, before the writer at order
+8). Settlement lines staged before it are ordinary rows; adding the trade
+rules changes the rule-file hash in the version tuple, so they are proposed
+again under S1 like after any classifier change.
 
 **When a phase lands**, the staged `out_of_scope` rows of the kinds it books
 are proposed again: same proposal ID, a new revision (§10.3), so a review
