@@ -569,7 +569,10 @@ would book before its build step lands, and investment-statement events that S2
 leaves to an applied cash line; S1 settlement lines are ordinary lines) are recorded and visible but excluded from the queue and
 from coverage and drift metrics — except a row on a multi-currency source
 account, which stays in the review (`m`, `s`, `x`; no create) while still
-excluded from the metrics (proposal 0005 §7).
+excluded from the metrics (proposal 0005 §7), and a row the FX-leg gate
+holds back on any source, which is shown for an evidence-only decision on
+its exact candidates and settlement evidence (no create; proposal 0005 §7,
+§18.1).
 
 **`queue`** means the row is shown for review as `?`, neither booked nor lost,
 and counted as outstanding in the balance check. A queued row carries its

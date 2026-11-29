@@ -1680,7 +1680,9 @@ for a matched row, the predicate). Rows are marked `applied` only if, in
 addition, the batch assertions hold against the ledger as it stands: no load
 error that the journal's first load did not report, every kept pre-image
 unchanged, and, from S2, the applicable position assertions (§18.2, with
-its deferral rules). If the assertions fail, every row of the batch becomes
+its deferral rules, evaluated against the **proposed** result: rows of the
+atomic resolve group that pass their read-back checks count as verified and
+reconciled for them, as §10.3 step 7 does for cash balances). If the assertions fail, every row of the batch becomes
 `unverified`, whatever its own check said. A row
 that does not becomes **`unverified`**: its entry is present but not
 validated, the difference is listed, and its revision is incremented so no old
