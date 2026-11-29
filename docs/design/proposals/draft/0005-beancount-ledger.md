@@ -1048,7 +1048,10 @@ check, changes nothing, staging included.
    (§8.2): its old entry is missing because the user edited it, and the
    rebind names the new one, so it goes on to step 3 and is validated there.
 3. **Check each row.** For every row: the source account open on the
-   line's date and the line's currency declared on it. For a **created** row
+   line's date and the line's currency declared on it (a bank or card cash
+   row; for an S2 investment row the cash currency is declared on its
+   clearing account instead, §18.2, and the investment account holds the
+   security). For a **created** row
    also: the other account open on that date and allowing the currency, and
    postings in whole cents summing to exactly zero (the v1 shape; S2 and FX
    entries are checked instead by §18's per-posting currency and
@@ -2235,9 +2238,11 @@ the user rejected (`x`) keeps its decision, and the change is only reported;
 an applied row is reported by `autobook status`, never rebooked; an
 `unverified` row keeps its entry, but its old approval is invalidated: it
 needs a fresh review before `resolve` may mark it applied. That review
-shows the row with its entry; an `a` there is a **staging-only
-reapproval**: it replaces the row's approval evidence with the evidence
-the new review showed, writes no entry, and `resolve` then validates the
+shows the row with its existing entry separately; an `a` there is a
+**staging-only reapproval**: it replaces the row's approval evidence with
+the evidence the new review showed — built with the same own-entry
+exclusion `resolve` uses (the row's uniquely verified write is not its own
+candidate or evidence; copies and edits of it still count) — writes no entry, and `resolve` then validates the
 existing entry against it, read-back checks included.
 
 A trade line whose **active** clearing account (the create destination) is
