@@ -775,9 +775,12 @@ accounts appears in two statements. Booking both sides double-books.
   booked while the reservation stands.
 - **A booked side whose amount differs.** The exact search misses a first side
   that was booked with another amount (A's −105 booked as +105 to B, B's later
-  line +98). So a line, and at apply every created row whose destination or any
-  split leg (summed per account and currency) is one of the user's own
-  accounts, is also checked **amount-independently**
+  line +98). So a line, and at apply **every** created row whatever its
+  destination (a credit classified as income may be a transfer's second
+  side) — in its source account, and also in every destination or split leg
+  (summed per account and currency) that is one of the user's own accounts —
+  is also checked **amount-independently**, against its baseline, an empty
+  one included,
   against booked entries: an entry Autobook created from another account's
   line, with a posting in this line's account **in the line's currency** of
   the same sign, within the window, not yet matched by any line of this
