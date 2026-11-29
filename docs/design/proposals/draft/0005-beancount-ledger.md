@@ -2241,7 +2241,8 @@ to the review-file specification (below).
   a neighbour's inherited entries are not passed on; a fee a day after the
   trade still sees the combined entry the trade sees) — at any
   amount, leaving out only S1 trade entries Autobook created that still
-  have their `applied_hash` (two postings, the whole cash movement already
+  have their `applied_hash` and whose `autobook-id` resolves to exactly one
+  ledger entry (a verbatim copy counts as evidence; two postings, the whole cash movement already
   validated against their own line, so they cannot contain another one) —
   **claim-blind**: a claim makes an entry exclusive for matching,
   but it stays evidence for every other line (a fee or rebate may be inside
@@ -2480,9 +2481,11 @@ the units the broker states as positions.
   with (a purchase debit and a separate fee alike) as one group: the rows of
   the operation being resolved are marked applied, pending or unverified
   together, never part of them alone — in an undo too: a conflicted undo
-  that finds one of the group's entries gone and another still present is
-  never finalized as a mixed result, and stays in conflict until both are
-  present or both are gone; rows of that group applied in an
+  that finds one of the group's entries the undo removes gone and another
+  it removes still present is never finalized as a mixed result, and stays
+  in conflict until all are present or all are gone (a matched entry the
+  undo leaves in place is not checked; accepting the removal releases the
+  group's claims in the same staging transaction); rows of that group applied in an
   earlier batch are checked as dependencies and keep their status (a
   failure there leaves the resolved rows unverified). A later `resolve`
   retry, and `resolve --reject`, act on the group's unresolved rows
