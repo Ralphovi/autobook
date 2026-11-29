@@ -1041,7 +1041,10 @@ check, changes nothing, staging included.
 3. **Check each row.** For every row: the source account open on the
    line's date and the line's currency declared on it. For a **created** row
    also: the other account open on that date and allowing the currency, and
-   postings in whole cents summing to exactly zero; a matched row
+   postings in whole cents summing to exactly zero (the v1 shape; S2 and FX
+   entries are checked instead by §18's per-posting currency and
+   exact-weight rules, since a priced or cost posting balances by weight,
+   not by raw amount); a matched row
    writes nothing and is checked by its search below (§7). **No posting of a created row is to the source
    account except the source posting**: a destination equal to the source
    account, or a split posting other than `.0` in it, would net the account
@@ -1474,7 +1477,10 @@ for **every** row the read-back checked — trade-screen rows, every match, ever
 held (candidate baseline, settlement evidence, the entries the original
 batch created with their review fingerprints as written — a retry leaves one
 out of its counts only while its `autobook-id` resolves to exactly one entry
-with that fingerprint (a verbatim copy counts as evidence) — reviewed fingerprint,
+with that fingerprint (a verbatim copy counts as evidence) **and** its own
+row is still unresolved or applied: the exemptions are recomputed from the
+current row statuses and claims on every retry, so a sibling the user
+rejected with its entry left counts again — reviewed fingerprint,
 trade-screen inputs) is kept
 in staging with the row until it is applied or rejected, so that check is
 the original one (settlement windows, and the FX gate from the current
@@ -2387,9 +2393,10 @@ to the review-file specification (below).
   still exactly as written, whose `autobook-id` resolves to exactly one
   entry (a verbatim copy counts, on the first `resolve` as on a retry),
   **for the account they are claimed in**, and a row's own uniquely verified
-  entry is left out of every account searched **for that row** (a
-  transfer's destination leg included), while staying visible to other
-  rows' screens — an entry another row writes
+  entry is left out of every account and **every screen** searched for
+  that row (a transfer's destination leg, the settlement screen and §7's
+  amount-independent transfer screen included), while staying visible to
+  other rows' screens — an entry another row writes
   into a searched account (a transfer leg landing in the broker account) is
   detected at apply, before the write, and the row whose window it enters
   is queued (for the **settlement evidence**, only the
