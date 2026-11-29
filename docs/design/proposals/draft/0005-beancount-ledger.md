@@ -2493,7 +2493,8 @@ the units the broker states as positions.
   rule keeps in review) is left to the cash
   statement, and only once a settlement line is **applied** that it is
   reconciled with **exclusively**, and only while that line's entry is still
-  in the ledger with its `applied_hash` (a deleted or edited entry returns
+  in the ledger with its `applied_hash` and its canonical claim key
+  resolves to exactly one entry (a deleted, edited or copied entry returns
   the event to the queue; nothing is recreated silently) (one cash line for one event; two
   same-amount events and one credit leave both queued); until then it is
   queued. A purchase or sale is never left to the cash side. Every
@@ -2542,7 +2543,9 @@ the units the broker states as positions.
   (§10.3 step 7) with units in place of cents. A position is deferred and
   reported while an event that affects its commodity (by name, or through
   effects not known: then every position in that investment account) and
-  is not yet booked or verified is dated on or before it — whatever its review status (`s` or `x` does not end it).
+  is not yet booked or verified is dated on or before it — whatever its review status (`s` or `x` does not end it) —
+  and while a rejected-statement gap of that account (the sale guard
+  above) could precede it, until the gap is reconciled.
 
 **What its proposal must settle:** how a verified hand booking of a queued
 event (a split the user books and then rejects in review) clears the

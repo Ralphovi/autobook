@@ -146,7 +146,10 @@ normaliser version, k-nearest-neighbour (kNN) index version, steering-document
 (prompt) version, model ID and model configuration (temperature pinned to 0),
 the producer strings of the statements used, the Beancount version, and the
 items proposal 0002 adds: paperless version, correspondent-association hash, the
-bill date window, and the configured bill and credit-note document types.
+bill date window, and the configured bill and credit-note document types;
+proposal 0005 §9.3 adds more and is the authoritative list (among them the
+source mappings, statement currencies, clearing accounts and
+`known_currencies`).
 Production refuses to write (exit 3) if the current tuple differs from the last
 validated one.
 
