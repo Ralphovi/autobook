@@ -783,8 +783,9 @@ accounts appears in two statements. Booking both sides double-books.
   one included,
   against booked entries: an entry Autobook created from another account's
   line, with a posting in this line's account **in the line's currency** of
-  the same sign, within the window, not yet matched by any line of this
-  account in that currency (claims per account and currency, §8.2). Such an entry is a
+  the same sign, within the window, not yet matched by a **validated**
+  match of any line of this account in that currency (claims per account
+  and currency, §8.2; a provisional claim does not hide it). Such an entry is a
   possible first side, and the line is queued ("transfer amounts disagree")
   for the user to resolve, never booked as a new transfer. A create the
   user approved over exactly that shown entry (§18.1's
@@ -852,6 +853,18 @@ postings, excluding metadata and position — a **field-delimited** encoding
 can tell apart in review never share an identity; stable across processes
 and when the entry moves (to verify in B0). An entry Autobook created is identified by its `autobook-id` instead.
 
+**Claims serve match selection; only validated claims hide evidence.** A
+claim makes an entry exclusive for **match selection**: no second row may
+match it. In every **duplicate or evidence screen** — a create's candidate
+screen, §7's amount-independent transfer screen, the closing-balance
+candidate check — an entry counts as accounted for only when its claim is
+**validated** (the claiming row `applied`, the entry unchanged); a
+`pending`, `approved` or `unverified` claim does not hide it. An entry
+claimed by an `unverified` row is a **hard hold**: it queues every create
+whose screen it enters, and no approval over shown candidates — however
+exactly the baseline matches — overrides it, until its conflict is
+resolved.
+
 **Claims are per source account** — and, on a source account whose
 statements carry more than one currency, per account **and currency** of the
 movement (§7), in candidate selection, chosen-match validation and the
@@ -859,10 +872,7 @@ closing-balance candidate check alike. An entry is claimed for a source account
 when **another** staged row of that account that is still `pending`,
 `approved`, `unverified` or `applied` refers to it (an `unverified` create
 reserves its written entry, by its proposal ID, until it is resolved or
-explicitly released — for **match selection** only: an entry claimed by
-an `unverified` row still counts as a candidate in every create's
-duplicate screen, so it blocks a create until its conflict is resolved,
-since an edit may have made it represent another line) — a row's own `matched_entry` never
+explicitly released) — a row's own `matched_entry` never
 excludes its own candidate, and a `rejected` or `skipped` row releases its claim: the row that created
 it, through its proposal ID (the entry's `autobook-id`) once it is `applied`,
 or a row that matched it, through `matched_entry` from proposal on, not
@@ -1336,7 +1346,8 @@ check, changes nothing, staging included.
      identical copy added later — defers again.) So before subtracting, the writer runs each
      such line's match predicate — ignoring only a claim by the line itself,
      but **excluding entries already accounted for** by another line of this
-     account (claimed by it, or created and just verified in this read-back;
+     account (by a validated claim of it, §8.2 — not a `pending`, `approved`
+     or `unverified` one — or created and just verified in this read-back;
      but an entry whose canonical identity resolves to more than one ledger
      entry — a copy with its `autobook-id` intact — is a candidate whatever
      its claim, as in step 3, so the copy defers the assertion),
