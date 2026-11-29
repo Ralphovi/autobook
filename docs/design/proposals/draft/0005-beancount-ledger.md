@@ -500,10 +500,11 @@ accounts appears in two statements. Booking both sides double-books.
   (§18.1), and still the account the units side of its own trades is booked
   against (S2, or the user by hand), so a trade whose cash side it holds
   can always be reconciled there. A retired clearing account stays retired:
-  staging records every clearing account ever configured and its state
-  (active or retired), each run compares the configuration with that
-  record, and a configuration that removes a recorded clearing account or
-  makes a retired one active again is refused (exit 2), so its trade
+  staging records every clearing account ever configured, its settlement
+  source (fixed once recorded) and its state (active or retired), each run compares the configuration with that
+  record, and a configuration that removes a recorded clearing account,
+  makes a retired one active again or assigns one to another source is
+  refused (exit 2), so its trade
   evidence is never lost. Dropping an active clearing account without a
   replacement, also by removing its settlement source, is a retirement and
   passes the same checks. Retiring one is refused (exit 2) while anything still depends
@@ -2050,11 +2051,14 @@ new revision; a row
 the user rejected (`x`) keeps its decision, and the change is only reported;
 an applied row is reported by `autobook status`, never rebooked.
 
-A trade line whose clearing account is not open on the line's date is queued
-("clearing account not open") and shows `(none)`, like any row without a
-usable destination (§8.1): it may be saved unchanged, and `a` on it aborts
-the parse. It is never matched automatically either; the user may still
-choose a candidate as its match, since a match writes no clearing posting.
+A trade line whose **active** clearing account (the create destination) is
+not open on the line's date is queued ("clearing account not open") and
+shows `(none)`, like any row without a usable destination (§8.1): it may be
+saved unchanged, and `a` on it aborts the parse. That concerns the create
+only. An automatic match is judged by the clearing account the candidate
+itself moves (below), which must be open on the line's date; the user may
+also choose a candidate as the match, since a match writes no clearing
+posting.
 
 A settlement line no trade rule matches is an ordinary line, decided by the
 user like any other. The other settlement lines (dividends, tax, fees,
@@ -2087,7 +2091,10 @@ to the review-file specification (below).
   settlement account included — is not evidence of this trade.
 - **With no candidate**, claimed or not, an unconflicted trade line is the
   clearing-account create (pre-marked only when its trade rule has
-  `auto: true`, and queued instead when the clearing account does not allow
+  `auto: true` and no entry in that settlement account within the match
+  window is trade evidence at another amount — a trade and its fee booked
+  by hand as one entry is such evidence, so the row is queued with that
+  entry shown instead of being created twice; and queued instead when the clearing account does not allow
   the line's currency; a match the user chooses stays possible, and a row
   reopened by an undo whose clearing account has been retired since is
   queued for fresh approval, never pre-marked, §7) — unless matching is paused in the settlement account for
@@ -2138,9 +2145,11 @@ to the review-file specification (below).
   set is not exactly the same at apply, the row is queued again and the rest
   of the batch goes on; a mismatch in the read-back or in recovery, after the
   write, fails the batch, which is rolled back whole (exit 6, §10.3 step 8). Every count of this section in the
-  read-back and in recovery, for an automatic match too, covers only entries
-  that existed before the batch: an entry the batch created for another row
-  never becomes a second candidate.
+  read-back and in recovery, for an automatic match too, leaves out the
+  entries this batch created: an entry the batch created for another row
+  never becomes a second candidate. Every other entry counts, also one the
+  user added after the batch (`autobook resolve` checks the ledger as it
+  stands).
 - **One decision per row.** A row takes one decision; an applied row's decision changes only
   through `autobook undo` (except §8.2's orphan repair); and while matching
   is paused in a source account for an orphaned claim (§8.2), no other row
