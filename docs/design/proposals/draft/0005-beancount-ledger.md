@@ -354,9 +354,12 @@ count-aware on `(post_date, amount, currency, raw_memo)`: proposal 0002 §3.4's
 tuple plus the **currency**, since an account may hold several and the same
 number in another currency is a different line. Overlap is likewise
 judged **per currency**: two statements overlap only in a currency both
-cover (a statement covers its declared currency, `CURDEF`, and the
-currencies its lines and balances carry, so an empty EUR statement still
-covers EUR), so
+**cover** — a statement covers its declared currency (`CURDEF`) and every
+currency it states a balance in, so an empty EUR statement still covers
+EUR; a currency only **observed** on a line is not covered: such lines are
+still checked as possible repeats (count-aware, as above), but a later
+statement's other lines in that currency are not required to have been
+staged — so
 separate EUR and GBP statements for one month are both admitted. Unit-only investment events (S2), which carry no
 cash currency, are compared separately, count-aware on **every fact that
 affects booking** (§18.2's correction rule governs: type, date, security,
@@ -2278,7 +2281,9 @@ the row's approval is bound to review evidence at all — a trade-screen row,
 a chosen match, a §7 FX confirmation, a row of a multi-currency source (the
 memo is what tells the user which trade or transfer it is) — a row still `pending`, `approved` or `skipped` is proposed again with a
 new revision; a row
-the user rejected (`x`) keeps its decision, and the change is only reported;
+the user rejected (`x`) keeps its decision, and the change is only reported
+— but any "unrelated" judgement recorded on it (§18.1) is invalidated and
+offered for review again, since the memo may now identify that entry;
 an applied row is reported by `autobook status`, never rebooked; an
 `unverified` row keeps its entry, but its old approval is invalidated: it
 needs a fresh review before `resolve` may mark it applied. That review
