@@ -470,8 +470,8 @@ accounts appears in two statements. Booking both sides double-books.
   first) decides only when both sides represent both movements; when neither
   does, both are queued ("transfer amounts disagree"). An ambiguous pairing
   (two possible counterparts) queues both.
-  Two lines in two currencies are never paired here; they are an FX pairing
-  (§18.3), and `out_of_scope` until FX lands.
+  Two lines in two currencies are never paired here; the FX-leg gate below
+  decides their disposition (FX pairing itself is §18.3).
 - **A transfer leg in another currency is caught without its counterpart.**
   The configuration names each source's statement currency or currencies.
   For a ledger account, the gate uses the **union** of its source's list and
@@ -984,8 +984,12 @@ check, changes nothing, staging included.
      source account: the source posting, carrying the statement amount.
    - A **matched** row wrote nothing, so its ID is not looked for. Its
      search, run again on the reloaded ledger, must still find exactly one
-     candidate, and it must be the row's `matched_entry` (for a rebound row:
-     the recorded entry still passes the predicate, unclaimed by another row).
+     candidate, and it must be the row's `matched_entry` (for a rebound row,
+     or a match the user chose under a row the trade screens queued, §18.1:
+     the recorded entry still passes the predicate, unclaimed by another row;
+     other candidates may remain). For a row the trade screens of §18.1
+     govern, the counts of §18.1 apply, over entries that existed before the
+     batch.
      In this search, and in recovery's, **every entry the batch just
      created counts as claimed for its own source account**, by its proposal
      ID, although its row is not yet `applied`: a new debit of the same
@@ -1918,7 +1922,9 @@ the rules file (§6.1), scoped to one settlement account, whose destination is
 that account's clearing account and nothing else. Recognition is decided before
 correlation, together with conflict detection over the rule tiers known from
 the line (creditor-ID, memo patterns, ambiguity flags). Document-keyed rules
-(proposal 0002) do not apply to trade lines: a bill plays no part in a
+(proposal 0002) do not apply to trade lines, and a trade line takes no part
+in bill linking (D3): it gets no bill candidates and no bill is linked to it,
+nor counted against another row because of it; a bill plays no part in a
 trade. So the `match_existing` search of a trade
 line already uses the trade predicate below, and a conflicting trade line is
 queued without taking a match. A line a trade rule matches is a
@@ -1973,9 +1979,12 @@ to the review-file specification (below).
   account's clearing account (the **trade predicate**). An entry with the
   right cash amount and no such movement — a trade written in full from the
   settlement account included — is not evidence of this trade.
-- **What queues it.** Any other candidate situation: a candidate without a
-  clearing movement, a second candidate (claimed or not), or a conflict
-  (above). Such a row is never pre-marked and never booked automatically.
+- **With no candidate**, claimed or not, an unconflicted trade line is the
+  clearing-account create (pre-marked only when its trade rule has
+  `auto: true`).
+- **What queues it.** Any other situation with candidates: a candidate
+  without a clearing movement, a second candidate (claimed or not); and a
+  conflict (above), with or without candidates. Such a row is never pre-marked and never booked automatically.
 - **What other lines may not take.** An entry with a movement in a clearing
   account, with a posting held at cost (`{…}`), or with a priced posting
   whose units are a commodity the ledger declares with `isin:` metadata (a
@@ -1991,8 +2000,10 @@ to the review-file specification (below).
   destination otherwise), skip or reject it. A match the user **chose** is
   validated like a rebind (§8.2) at apply, in the read-back and in
   recovery: the chosen entry must pass the ordinary predicate and be
-  unclaimed by another row. Uniqueness and the trade predicate apply only
-  to automatic matches.
+  unclaimed by another row. `decide` runs the same check under the writer
+  lock before it records the choice, so a candidate edited since the review
+  aborts the parse instead of leaving an orphaned claim. Uniqueness and the
+  trade predicate apply only to automatic matches.
 - **Every trade-screen create is bound to what the review showed.** The
   create of a trade line, and a create the user approved over shown
   candidates, is bound to the claim-blind candidates its review showed, with
