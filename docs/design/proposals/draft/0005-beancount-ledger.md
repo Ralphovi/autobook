@@ -351,7 +351,11 @@ twice **within one statement** rejects the statement whole ("duplicate bank ID
 in the statement"): the two lines would collide on one staging key. A later statement that
 repeats a bank ID reuses its proposal only if the date, amount and currency
 agree — and, for an investment record (S2), **every booking fact** §18.2's
-correction rule lists (type, security, units, price, each charge), so a
+correction rule lists (type, security, units, price, each charge) **and
+its correction or reversal marker, action and target** — a repeat that adds
+or changes one is a conflict that rejects the statement whole and records a
+lot-history gap for the account, never reused under the original's key, so
+an approval of the original cannot survive — so a
 reissued purchase keeping its FITID and total but changing units or
 security is a conflict, never a reuse; a different memo is recorded but is
 not a conflict. A line's **currency** is the statement's `CURDEF` unless
