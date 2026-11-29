@@ -414,7 +414,7 @@ longer come from there (they are the driver's), but bills do. Whether the driver
 should hand over bill candidates in a file instead is **[OPEN]** (proposal 0005,
 *Open questions*). The paperless client uses the standard library or an HTTP
 library whose licence is compatible with GPLv2
-([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md), status Proposed).
+([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)).
 
 ### Classifier
 
@@ -554,7 +554,7 @@ The account list is sent as **numeric indices**, mapped back to accounts
 locally; account names never cross. OpenAI-compatible with a configurable
 `base_url`; credentials from the Secret Service. Absent entirely in no-AI mode.
 Like the paperless client, it uses the standard library or an HTTP library whose
-licence is compatible with GPLv2 (ADR-0005, status Proposed).
+licence is compatible with GPLv2 (ADR-0005).
 
 The default backend is **local** (Ollama, llama.cpp …). A remote backend is
 opt-in, and then receives a token only when it matches a rule-pack entry or the
@@ -913,7 +913,7 @@ review file from `autobook review-file`.
 No Autobook command starts an editor or another program. A driver that runs
 ofxstatement and Autobook as separate commands combines nothing, which matters
 for the licence: ofxstatement is GPLv3 and Beancount is GPL-2.0-only
-([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md), status Proposed).
+([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)).
 
 Unattended runs (homelab, no editor) are **[DEFERRED]** beyond v1: approval is a
 save of the review file, which needs a human (section 7).

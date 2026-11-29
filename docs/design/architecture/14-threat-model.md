@@ -61,8 +61,7 @@ driver hands over.
 - **Rule packs** — third-party data; untrusted until pinned or signed and
   validated against local history.
 - **Dependencies** — imported libraries must be licence-compatible with GPLv2,
-  because Beancount is GPL-2.0-only (Autobook is GPL-2.0-or-later once ADR-0005
-  is accepted).
+  because Beancount is GPL-2.0-only (Autobook is GPL-2.0-or-later, ADR-0005).
 
 ## 14.3 Threats and mitigations
 

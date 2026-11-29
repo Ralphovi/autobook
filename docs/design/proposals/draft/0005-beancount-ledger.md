@@ -36,10 +36,11 @@ tags:
 > 3. **The books must be correct at the end.** An import with an error is
 >    rejected, not accepted.
 >
-> It also **relicenses Autobook** as GPL-2.0-or-later, because Beancount is
-> GPL-2.0-only (§13). That is
-> [ADR-0005](../../adr/0005-relicense-gpl-2-or-later.md), which supersedes
-> [ADR-0002](../../adr/0002-gpl-license-and-dco.md) when accepted.
+> It rests on **Autobook's relicensing** as GPL-2.0-or-later, because
+> Beancount is GPL-2.0-only (§13). That is
+> [ADR-0005](../../adr/0005-relicense-gpl-2-or-later.md), accepted ahead of
+> this proposal and on its own, which supersedes
+> [ADR-0002](../../adr/0002-gpl-license-and-dco.md).
 >
 > **Securities and foreign-currency postings are in scope**, in three phases
 > (§18): the cash side of trades in v1, the units at cost and priced postings
@@ -2027,7 +2028,7 @@ Verified on Beancount 3.2.3: `pyproject.toml` declares `GPL-2.0-only`, the
 README says "GNU GPLv2 only", and no source file grants "any later version".
 beangulp and beanquery are the same. Fava is MIT.
 
-Autobook is GPL-3.0-or-later by ADR-0002. The FSF's position is that
+Autobook was GPL-3.0-or-later by ADR-0002. The FSF's position is that
 GPLv2-only and GPLv3 code cannot be combined into one program. **Autobook is
 relicensed as GPL-2.0-or-later** and imports `beancount` in-process. This is
 not legal advice.
@@ -2045,9 +2046,10 @@ not legal advice.
 - **ofxstatement** and the author's plugins are GPLv3. Autobook never imports
   them (§1), and a driver that runs both as separate commands combines
   nothing.
-- **The record:** ADR-0005, which supersedes ADR-0002. `LICENSE`, `NOTICE`,
-  `pyproject.toml`, `CONTRIBUTING.md` and the DCO's inbound licence change in
-  the pull request that accepts it. Part of milestone B0.
+- **The record:** ADR-0005, which supersedes ADR-0002. It was accepted on its
+  own, ahead of this proposal: `LICENSE`, `NOTICE`, `pyproject.toml`,
+  `CONTRIBUTING.md` and the DCO's inbound licence changed in the pull request
+  that accepted it. The licence is therefore no part of milestone B0.
 
 ### 14. Converting the GnuCash book
 
@@ -2151,7 +2153,7 @@ survives, because issues refer to them.
 
 | Order | # | Milestone | Proves |
 |---|---|---|---|
-| 1 | **B0** | ADR-0005 accepted and the licence files changed (§13). Spikes, recorded as tests: a reader that emits `coa` and `corpus` from a synthetic ledger; content-hash stability; the root-name options check; what Fava and common editors do when the owned file is replaced under them; cost and price postings (exact weights, stable hashes, lots named through the ledger's booking, §18.4). | The licence, and the facts the write path rests on. |
+| 1 | **B0** | Spikes, recorded as tests (the licence was changed beforehand, §13): a reader that emits `coa` and `corpus` from a synthetic ledger; content-hash stability; the root-name options check; what Fava and common editors do when the owned file is replaced under them; cost and price postings (exact weights, stable hashes, lots named through the ledger's booking, §18.4). | The licence, and the facts the write path rests on. |
 | 2 | **B1** | Conversion (§14). Human-run, attended. | The converted ledger equals the book. **Decision point: this proposal is accepted or reworked.** |
 | 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest. No writes, no LLM. The corpus contract is unchanged, so this can run on a corpus from the GnuCash export and need not wait for B1. | **The premise**: mined rules decide the head at measured precision, and history is dense and consistent enough for kNN to abstain reliably on the rest. **Decision point.** |
 | 4 | D0 + D2 | The paperless spikes of proposal 0002's D0 that concern bills, then the linkage backtest. | Whether linked bills resolve a meaningful share of the residual. **Decision point for 0002.** |
@@ -2910,8 +2912,7 @@ like any other group and mostly become creditor-ID rules.
 
 ## Graduation criteria
 
-1. **B0.** ADR-0005 is accepted and the licence files are
-   changed. A reader emits `coa` and `corpus` for a synthetic ledger, with
+1. **B0.** A reader emits `coa` and `corpus` for a synthetic ledger, with
    `beancount` imported only inside the ledger package. The spikes are tests.
 2. **B1.** On the author's book, the verification in §14 reports no
    difference, and every exception is in the decision file. By test, on a

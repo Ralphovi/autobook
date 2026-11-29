@@ -146,9 +146,7 @@ touching a ledger.
 
 ## License
 
-GPL-3.0-or-later today; see
-[ADR-0002](docs/design/adr/0002-gpl-license-and-dco.md).
-
-[ADR-0005](docs/design/adr/0005-relicense-gpl-2-or-later.md) (proposed) changes
-this to GPL-2.0-or-later, because Beancount is GPL-2.0-only. The `LICENSE` file
-changes when that ADR is accepted.
+GPL-2.0-or-later; see
+[ADR-0005](docs/design/adr/0005-relicense-gpl-2-or-later.md), which supersedes
+[ADR-0002](docs/design/adr/0002-gpl-license-and-dco.md) because Beancount is
+GPL-2.0-only. The DCO stays.
