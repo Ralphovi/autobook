@@ -1197,7 +1197,11 @@ check, changes nothing, staging included.
    resolves to more than one ledger entry (a copy with its `autobook-id`
    intact) is a candidate whatever its claim, so a copied applied entry
    queues an equal-amount create instead of hiding behind the original's
-   claim. **A created row
+   claim. A create's screen uses the **evidence claim filter** of §8.2, not
+   the match predicate's: only a validated claim hides an entry (a
+   hand-written entry provisionally claimed by another `pending` or
+   `approved` row still queues the create), and an `unverified` claim is a
+   hard hold. **A created row
    whose destination is another of the user's own accounts** (a transfer,
    also one the user made so by editing the account) is searched again too,
    in its source account and in its destination account, against the ledger
@@ -2750,7 +2754,12 @@ user clears it.
   snapshot; if it no longer resolves to the commodity the review showed —
   renamed, gone or ambiguous — the row is queued for fresh review. The
   same binding is used to validate the write and in recovery.
-- **Units are booked only against a validated cash side.** Each cash-side
+- **Units are booked only against a validated cash side — the one the
+  review showed.** The approval binds the specific cash rows and their
+  validated entries the review showed; apply never substitutes another
+  validated row with the same clearing movement (two same-total purchases
+  of different securities), and any change of those rows or entries
+  returns the trade to review. Each cash-side
   row a trade depends on must have a validated entry: applied in an earlier
   batch and still unchanged (`applied_hash`, its canonical claim key, §8.2 —
   the `autobook-id`, or the content hash of a matched hand-written entry —
