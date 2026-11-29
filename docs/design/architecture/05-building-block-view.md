@@ -160,7 +160,7 @@ job (section 5.4).
   account ID, the ledger account (the *source account*), whether the line IDs
   are bank-supplied or synthesised, the statement currency or currencies, the
   normalisation profile, `paypal_mode` where relevant, and for a broker the
-  clearing account (proposal 0005 §4.5, §18.1); and `known_currencies`, commodities the user declares to be currencies beyond the statement currencies (§18.1). Autobook cannot learn any of these from
+  clearing account, a replaced one kept as retired (proposal 0005 §4.5, §7, §18.1); and `known_currencies`, commodities the user declares to be currencies beyond the statement currencies (§18.1). Autobook cannot learn any of these from
   the file. Today the implemented normaliser reads its account-to-profile
   mapping from its own `accounts.toml` (below).
 
