@@ -380,6 +380,12 @@ or reversing another (`CORRECTFITID` with `CORRECTACTION`, or
 `REVERSALFITID`), on any statement — a bank or settlement statement too —
 is never booked or pre-marked as an ordinary line: it is queued with its
 target shown, and its target, if not yet applied, is held with it.
+Admitting a correction gives its target's row a new revision, so a review
+saved before it fails at apply, and apply and recovery recheck the link.
+While a correction is undecided, the closing-balance assertion of its
+account and currency is deferred and reported (the corrected balance may
+no longer contain the target), and an S2 trade that depends on its target
+as cash side has a failed cash dependency (§18.2) and is queued.
 
 **Membership.** A line repeated by a later statement keeps its one proposal,
 but belongs to both statements. `statement_lines` records every admitted

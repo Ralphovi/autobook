@@ -726,8 +726,9 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
           matched_entry,                  -- match_existing: the candidate found at proposal
           released_entry,                 -- the matched_entry an undo released; audit only
           match_source,                   -- search | rebound (orphaned row) | chosen (trade-screen choice, proposal 0005 §18.1)
-          status,                         -- pending|approved|skipped|rejected|applied
-                                          -- skipped releases the row's claim; it returns as `?` next time
+          status,                         -- pending|approved|skipped|rejected|applied|unverified
+                                          -- skipped releases the row's claim; it returns as `?` next time;
+                                          -- unverified keeps its claim and approval evidence until resolved (proposal 0005 §10.4)
           applied_entry,                  -- set only after validation: created: the proposal ID;
                                           -- matched: = matched_entry
           applied_hash,                   -- the validated entry's review fingerprint (proposal 0005 §18.1)
