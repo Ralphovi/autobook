@@ -360,9 +360,12 @@ judged **per currency**: two statements overlap only in a currency both
 **cover** — a statement covers its declared currency (`CURDEF`) and every
 currency it states a balance in, so an empty EUR statement still covers
 EUR; a currency only **observed** on a line is not covered: such lines are
-still checked as possible repeats (count-aware, as above), but a later
-statement's other lines in that currency are not required to have been
-staged — so
+still checked as possible repeats (count-aware, as above), and a later
+statement that **covers** that currency over the same dates must account
+for each of them (count-aware: an observed GBP line with no counterpart in
+the covering GBP statement — £10 against £11 — rejects the later statement
+whole), but its other lines in that currency are not required to have
+been staged — so
 separate EUR and GBP statements for one month are both admitted. Unit-only investment events (S2), which carry no
 cash currency, are compared separately, count-aware on **every fact that
 affects booking** (§18.2's correction rule governs: type, date, security,
@@ -386,12 +389,13 @@ is **rejected whole**, its reason recorded, and checked again when handed
 over again: v1 and S1 do not support corrections (how a resolved `DELETE`
 or `REPLACE` changes the lines a balance is checked against is undesigned,
 so it is refused, not guessed). The user books the correction by hand; a
-later specification may admit them. The rejection still acts on what it
-names: a staged line the correction targets by bank ID gets a new
-revision and is held ("correction pending", recorded in staging), so a
-saved approval of it fails at apply, until the user resolves it (books
-the correction by hand and rejects or skips the line, or confirms it
-stands). For S2, a rejected statement of a
+later specification may admit them. The rejection still holds the
+**source**: until the user clears it — an explicit, attended decision
+recorded in staging ("correction pending"), never cleared by a later
+admission — every line of that source, staged before or after (a target
+may arrive after its correction), gets a new revision and is held out of
+booking, and the source's closing-balance assertions are deferred and
+reported. For S2, a rejected statement of a
 settlement source whose clearing account an investment account uses is a
 lot-history gap for that account (§18.2). Investment statements follow
 §18.2's reversal and correction rule instead.
@@ -2747,10 +2751,12 @@ user clears it.
   historical statement in the currency of a retired clearing account is
   admitted; a statement with no cash records is checked the same way. The
   stated cash balances of an investment statement are used for its
-  admission reconciliation only, and only where it states exactly one cash
-  balance per currency (with several — `AVAILCASH` and `MARGINBALANCE` —
-  the reconciliation is reported as unavailable, not failed, until the S2
-  proposal settles which movements belong to which): the writer asserts no closing balance from
+  admission reconciliation only, and only where it states its cash
+  balances in a **single** currency (balances in several currencies are
+  rejected by §5 until the S2 proposal widens §11; several balances in one
+  currency — `AVAILCASH` and `MARGINBALANCE` — make the reconciliation
+  reported as unavailable, not failed, until the S2 proposal settles which
+  movements belong to which): the writer asserts no closing balance from
   them (the clearing account nets trades, it does not hold that cash); the
   cash balance is asserted from the settlement account's own statement.
 - **Unit-only events are admitted.** §5's requirement of a dated amount in
