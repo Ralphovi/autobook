@@ -498,7 +498,9 @@ accounts appears in two statements. Booking both sides double-books.
   destination of a new cash-side trade line again, but still trade evidence
   (§18.1), and still the account the units side of its own trades is booked
   against (S2, or the user by hand), so a trade whose cash side it holds
-  can always be reconciled there. Retiring one is refused (exit 2) while anything still depends
+  can always be reconciled there. A retired clearing account stays retired:
+  a configuration that removes it or makes it active again is refused
+  (exit 2), so its trade evidence is never lost. Retiring one is refused (exit 2) while anything still depends
   on it: a non-zero balance, a row still `pending` or `approved` that names
   it, and from S2 on a trade on it that is not yet reconciled (§18.2).
   Applied rows that name it are history and do not block. A row that names
@@ -2080,7 +2082,10 @@ to the review-file specification (below).
   read-back and in recovery (a commodity given `isin:` since the review makes
   its entries trade evidence).
 - **How a queued row is decided.** By the user in the review file, which
-  shows the row's candidates. The user can match the row to one candidate
+  shows the row's candidates. The same holds for an automatic trade match
+  the user has not confirmed: declining it, the user may create the trade
+  over that shown candidate instead, bound to it like any create over
+  candidates, so a coincidental match never leaves the real trade stuck. The user can match the row to one candidate
   (also a trade written without a clearing posting), create it over the
   candidates shown (to the clearing account for a trade line, to its own
   destination otherwise), skip or reject it. A match the user **chose** is
