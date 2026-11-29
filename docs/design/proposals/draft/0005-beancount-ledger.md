@@ -967,6 +967,15 @@ with other tools and with Autobook's own undo. They get a specification under
 
 #### 10.3 Apply
 
+**Phase scope.** The row checks below (step 3) and the read-back (step 6)
+describe the v1 **cash row**: two postings, one currency, the statement
+amount on the source posting. Wherever they assume that shape — the
+statement currency declared on the source account, the source posting
+carrying the statement amount, raw amounts summing to zero — an S2 or FX
+entry is checked instead by §18's rules (units at cost in the investment
+account against the clearing posting, per-posting currencies, exact
+weights); every other check of these steps applies to it unchanged.
+
 `apply` first takes the writer lock (§10.6), then recovers any journal and
 checks the kept pre-images (§10.4, §10.6), and only then parses the review file
 and records decisions. Before it records any decision it checks the
@@ -2307,8 +2316,11 @@ to the review-file specification (below).
   a neighbour's inherited entries are not passed on; a fee a day after the
   trade still sees the combined entry the trade sees) — at any
   amount, leaving out only S1 trade entries Autobook created that still
-  have their `applied_hash` — or, at read-back and in recovery for the
-  batch being written, their journaled rendered fingerprint — and whose
+  have their `applied_hash` — or, for the batch being written, their
+  rendered fingerprint: in the pre-write projection (a projected S1 trade
+  entry that is unique and as rendered is exempt there too, while a
+  projected split stays visible to other rows), at read-back and in
+  recovery — and whose
   `autobook-id` resolves to exactly one ledger entry (a verbatim copy
   counts as evidence; two postings, the whole cash movement already
   validated against their own line, so they cannot contain another one) —

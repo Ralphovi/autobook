@@ -228,7 +228,9 @@ one does not produce an error — it produces a wrong ledger.
   complete calculation is proposal 0005 §10.3 step 7, and it is the one to
   implement. A line
   not yet applied that has any match candidate may already be in the ledger:
-  then (counting only candidates dated by the closing date) the closing-balance assertion is deferred and reported, never failed
+  then (counting only candidates dated by the closing date, and leaving out
+  exactly the entries a recorded "unrelated" judgement for that line covers,
+  by canonical identity and review fingerprint, proposal 0005 §18.1) the closing-balance assertion is deferred and reported, never failed
   and never satisfied by marking the line applied. Where the bank's balance
   carries a time before the end of the day and the account has any movement
   on that date, the assertion is likewise deferred ("intraday cutoff"): a
