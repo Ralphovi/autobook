@@ -1704,7 +1704,9 @@ rejected with its entry left counts again, and a sibling still
 `unverified` is **never** left out: its write is a hard hold (§8.2), applied
 before any exclusion, so the row being resolved stays `unverified` while it
 lasts — unless both are resolved **jointly**: the atomic commit set is the
-smallest set of `unverified` rows that hold each other (siblings whose
+smallest set of rows that hold each other — built before **any** row is
+finalized, on the first `resolve` as on every retry, from the batch's rows
+whether yet `unverified` or not (siblings whose
 writes **or matched entries** are each other's hard hold — both legs of a
 hand-written FX transfer claiming one entry included, together with §18.2's S2 reconciliation
 groups they belong to); `resolve` checks that set together, which lifts only the `unverified` hard hold
@@ -1737,7 +1739,9 @@ the conflict and leaves the operation **uncommitted with its journal
 intact** (the cleanup below does not run) until every affected group can be
 finalized — one whose entry is absent is returned
 to `pending` exactly as a successful undo would (`applied_entry` cleared,
-revision incremented); one whose entry is still present stays `applied`, and
+revision incremented); one whose entry is still present keeps its
+**pre-undo** status and claim (`applied` if it was, `unverified` if its
+write was never validated — the undo a reapproval asked for, §18.1), and
 is listed. A **matched** row's entry was never Autobook's to remove and stays
 in the ledger: it goes through the staging-only undo path (returned to
 `pending`, its claim released to `released_entry`) whenever the created part
