@@ -2153,7 +2153,7 @@ survives, because issues refer to them.
 
 | Order | # | Milestone | Proves |
 |---|---|---|---|
-| 1 | **B0** | Spikes, recorded as tests (the licence was changed beforehand, §13): a reader that emits `coa` and `corpus` from a synthetic ledger; content-hash stability; the root-name options check; what Fava and common editors do when the owned file is replaced under them; cost and price postings (exact weights, stable hashes, lots named through the ledger's booking, §18.4). | The licence, and the facts the write path rests on. |
+| 1 | **B0** | Spikes, recorded as tests (the licence was changed beforehand, §13): a reader that emits `coa` and `corpus` from a synthetic ledger; content-hash stability; the root-name options check; what Fava and common editors do when the owned file is replaced under them; cost and price postings (exact weights, stable hashes, lots named through the ledger's booking, §18.4). | The facts the write path rests on. |
 | 2 | **B1** | Conversion (§14). Human-run, attended. | The converted ledger equals the book. **Decision point: this proposal is accepted or reworked.** |
 | 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest. No writes, no LLM. The corpus contract is unchanged, so this can run on a corpus from the GnuCash export and need not wait for B1. | **The premise**: mined rules decide the head at measured precision, and history is dense and consistent enough for kNN to abstain reliably on the rest. **Decision point.** |
 | 4 | D0 + D2 | The paperless spikes of proposal 0002's D0 that concern bills, then the linkage backtest. | Whether linked bills resolve a meaningful share of the residual. **Decision point for 0002.** |
