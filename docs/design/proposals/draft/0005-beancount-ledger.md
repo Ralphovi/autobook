@@ -363,7 +363,10 @@ units, ratio or before-and-after units of a split, cost-basis effect, and
 any reversal or correction link with its action and target), across every
 overlapping statement of the account whatever its cash currencies; a
 repeat differing in any of them is not reused, and an unresolved overlap
-rejects the statement whole.
+rejects the statement whole. A **cash-bearing** investment record is
+compared on the same full facts in addition to the cash tuple above, so a
+corrected purchase with the same total and memo but other units or
+security is never reused as a repeat.
 
 **Membership.** A line repeated by a later statement keeps its one proposal,
 but belongs to both statements. `statement_lines` records every admitted
@@ -1533,7 +1536,9 @@ for **every** row the read-back checked — trade-screen rows, every match, ever
 held (candidate baseline, settlement evidence, the entries the original
 batch created with their review fingerprints as written — a retry leaves one
 out of its counts only while its `autobook-id` resolves to exactly one entry
-with that fingerprint (a verbatim copy counts as evidence) **and** its own
+with that fingerprint — or, after a reapproval (§18.1), with the repaired
+entry's fingerprint the reapproval recorded, the journaled one kept for
+audit — (a verbatim copy counts as evidence) **and** its own
 row is still unresolved or applied: the exemptions are recomputed from the
 current row statuses and claims on every retry, so a sibling the user
 rejected with its entry left counts again — reviewed fingerprint,
@@ -2670,6 +2675,10 @@ user clears it.
   such queued trade is a lot-history gap for its account **whatever its
   dates** (it may be an unmarked reversal of an earlier purchase), until
   the user decides it.
+- **One investment ledger account per investment identity.** Two
+  configured sources never share an investment ledger account (exit 2), so
+  each broker's positions are asserted, and its lots selected, against its
+  own holdings only.
 - **The investment statement is bound to its source explicitly.** The
   configuration names, for a source with an investment account, the
   qualified investment identity (`INVACCTFROM`: `BROKERID` and `ACCTID`);
