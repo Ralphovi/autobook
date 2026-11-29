@@ -8,7 +8,7 @@ version = "0.0.0"
 description = "Automatic destination-account assignment for GnuCash bank imports"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "GPL-3.0-or-later"
+license = "GPL-2.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Eduard Ralph", email = "eduard@ralphovi.net" }]
 keywords = ["gnucash", "accounting", "bookkeeping", "ofx", "classification"]

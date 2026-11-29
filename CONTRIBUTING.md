@@ -40,8 +40,9 @@ git commit -s -m "your commit message"
 
 This automatically adds the required `Signed-off-by` line.
 
-Contributions are licensed inbound under GPL-3.0-or-later, identical to the
-outbound license. See [ADR-0002](docs/design/adr/0002-gpl-license-and-dco.md) for
+Contributions are licensed inbound under GPL-2.0-or-later, identical to the
+outbound license. See [ADR-0005](docs/design/adr/0005-relicense-gpl-2-or-later.md)
+for the licence and [ADR-0002](docs/design/adr/0002-gpl-license-and-dco.md) for
 why this project uses a DCO rather than a CLA.
 
 ## Running checks

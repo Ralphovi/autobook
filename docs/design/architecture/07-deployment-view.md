@@ -55,7 +55,7 @@ run against a PostgreSQL store from a host other than the one that created it.
 |-------|--------|-------|
 | `autobook` Python package | PyPI / source | Installs into a virtual environment with `pip`, or via `pipx`. Python 3.11 to 3.14. One package and one process: the pipeline, staging and the ledger package (section 5.3) are installed together |
 | Beancount v3 | PyPI | An ordinary dependency of the package, with wheels; installed automatically. Only the ledger package imports it. No pairing with a system package and no system interpreter is required |
-| Other runtime dependencies | PyPI | Today only scikit-learn. Every imported library must have a licence compatible with GPLv2, because Beancount is GPL-2.0-only and Autobook is GPL-2.0-or-later once ADR-0005 is accepted ([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)) |
+| Other runtime dependencies | PyPI | Today only scikit-learn. Every imported library must have a licence compatible with GPLv2, because Beancount is GPL-2.0-only and Autobook is GPL-2.0-or-later ([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)) |
 | The ledger | The user's own files | A main file and the files it includes, named in the configuration. `autobook init` creates the owned file and prints the `include` line; the user adds that line to the main file. Keeping the ledger in git is recommended, never required |
 | Normalisation profiles, rule packs | Package, user directory, pack repository | Data, not code |
 | Staging store | SQLite file in `$XDG_DATA_HOME/autobook/`, or a PostgreSQL URI | PostgreSQL is optional, never required |

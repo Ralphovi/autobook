@@ -718,9 +718,8 @@ When a defect class recurs, it graduates to a gate and drops out of review scope
 
 ## Dependencies and licence
 
-- Beancount is **GPL-2.0-only**. ADR-0005 relicenses Autobook as
-  GPL-2.0-or-later so that it can import it; the ADR is Proposed, and `LICENSE`
-  changes when it is accepted. Write new code as if it already were.
+- Beancount is **GPL-2.0-only**. Autobook is GPL-2.0-or-later (ADR-0005) so
+  that it can import it.
 - **A library Autobook imports must be compatible with GPLv2**: MIT, BSD, ISC,
   LGPL, GPL-2.0-or-later. **Apache-2.0 is not, and neither is GPLv3.** That
   rules out `requests`, vendor SDKs under Apache-2.0, and `ofxstatement`.
