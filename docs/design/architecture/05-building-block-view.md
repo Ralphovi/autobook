@@ -156,8 +156,11 @@ job (section 5.4).
   plugin's name and version. It is recorded with the statement and is part of
   the version tuple (section 8.3): a changed producer string means a converter
   was updated, which can change every memo without any Autobook code changing.
-- The **configuration** binds a file to the ledger. Per source it names the OFX
-  account ID, the ledger account (the *source account*), whether the line IDs
+- The **configuration** binds a file to the ledger. Per source it names the
+  qualified OFX account identity (the account ID with its institution
+  qualifier, for a credit card the configured issuer matched against the
+  sign-on `ORG`/`FID`, and from S2 the investment `INVACCTFROM` identity;
+  proposal 0005 §4.5 and §18.2 are authoritative), the ledger account (the *source account*), whether the line IDs
   are bank-supplied or synthesised, the statement currency or currencies, the
   normalisation profile, `paypal_mode` where relevant, and for a broker the
   clearing account, a replaced one kept as retired (proposal 0005 §4.5, §7, §18.1); and `known_currencies`, commodities the user declares to be currencies beyond the statement currencies (§18.1); from S2 the investment account, the gains account and where fees go, and from FX the account pairs that may transfer between currencies (phase-gated, proposal 0005 §4.5). Autobook cannot learn any of these from
