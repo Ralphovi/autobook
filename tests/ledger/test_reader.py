@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ from autobook import contracts
 from autobook.book import reader
 
 _READ_ENCRYPTED = encryption.read_encrypted_file
+_IS_ENCRYPTED = encryption.is_encrypted_file
 SYNTHETIC = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic"
 SOURCES = (("Aktiva", "Girokonto"), ("Aktiva", "Revolut"))
 
@@ -182,32 +184,60 @@ def test_only_the_main_file_may_extend_the_plugin_import_path(tmp_path: Path) ->
     assert reader.read(main, ()).errors == ()
 
 
-def test_the_load_parses_the_bytes_that_were_checked_and_hashed(
+def test_a_save_during_the_load_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # An editor saves the owned file after the reader has read it but before
-    # Beancount would have read it again.
+    # An editor saves the owned file after the reader has read it. The load parses
+    # what was read, so the save cannot slip past the checks; the reading would no
+    # longer be the ledger, so it is refused.
     owned = write(tmp_path, "owned.beancount", ROOT_OPTIONS + ENTRY)
     main = write(
         tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "owned.beancount"\n'
     )
-    checked = owned.read_bytes()
     snapshot = reader._snapshot
+    parsed: list[bytes] = []
 
     def then_save(path: str) -> dict[str, bytes]:
         taken = snapshot(path)
+        parsed.append(taken[str(owned)])
         owned.write_text(
             'option "insert_pythonpath" "TRUE"\n' + ENTRY.replace("10.00", "99.00")
         )
         return taken
 
     monkeypatch.setattr(reader, "_snapshot", then_save)
-    reading = reader.read(main, SOURCES)
-    [row] = reading.corpus().rows
-    assert row.amount_cents == 1000
-    [hashed] = [f for f in reading.files if f.path == owned]
-    assert hashed.sha256 == hashlib.sha256(checked).hexdigest()
+    with pytest.raises(reader.RefusedLedgerError, match="changed while it was loading"):
+        reader.read(main, SOURCES)
+    assert parsed == [(ROOT_OPTIONS + ENTRY).encode()]
     assert parser.parse_file is reader._PARSE_FILE
+    assert encryption.is_encrypted_file is _IS_ENCRYPTED
+
+
+def test_a_plugin_may_use_beancounts_parser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(
+        tmp_path,
+        "autobook_test_plugin.py",
+        "from beancount.parser import parser\n"
+        "__plugins__ = ['run']\n"
+        "def run(entries, options):\n"
+        "    parser.parse_string('2020-01-01 open Assets:Other')\n"
+        "    return entries, []\n",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "autobook_test_plugin", raising=False)
+    main = write(
+        tmp_path, "main.beancount", ROOT_OPTIONS + 'plugin "autobook_test_plugin"\n' + OPENS
+    )
+    assert reader.read(main, ()).errors == ()
+
+
+def test_an_asc_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "pipe.asc")
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "pipe.asc"\n')
+    with pytest.raises(reader.RefusedLedgerError, match="not a regular file"):
+        reader.read(main, SOURCES)
 
 
 def test_a_file_that_appears_during_the_load_is_refused(
@@ -417,6 +447,24 @@ def test_two_roots_with_one_name_are_an_error(tmp_path: Path) -> None:
     assert any("name_expenses" in error for error in reading.errors), reading.errors
     with pytest.raises(reader.LedgerLoadError):
         reading.coa()
+
+
+def test_a_missing_or_irregular_owned_file_is_a_problem(tmp_path: Path) -> None:
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS)
+    reading = reader.read(main, SOURCES)
+    fifo = tmp_path / "owned.fifo"
+    os.mkfifo(fifo)
+    assert reader.owned_file_problems(reading, tmp_path / "missing.beancount") == (
+        f"{tmp_path / 'missing.beancount'} does not exist",
+    )
+    assert reader.owned_file_problems(reading, fifo) == (f"{fifo} is not a regular file",)
+
+
+def test_the_owned_files_roots_are_read_from_the_loaded_bytes(tmp_path: Path) -> None:
+    main, owned = ledger(tmp_path, ROOT_OPTIONS)
+    reading = reader.read(main, SOURCES)
+    owned.write_text(ENTRY, encoding="utf-8")
+    assert reader.owned_file_problems(reading, owned) == ()
 
 
 def test_default_roots_on_both_sides_need_no_options(tmp_path: Path) -> None:

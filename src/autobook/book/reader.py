@@ -51,7 +51,7 @@ import os
 import stat
 import threading
 from collections.abc import Collection, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
@@ -171,6 +171,8 @@ class Reading:
     # satisfy the contracts at all (an account closed before it opens).
     _coa: CoaContract | None
     _corpus: CorpusContract | None
+    # The bytes that were loaded, by normalised absolute path.
+    _contents: dict[str, bytes] = field(default_factory=dict, repr=False, compare=False)
 
     def coa(self) -> CoaContract:
         if self.errors or self._coa is None:
@@ -213,6 +215,7 @@ def read(main: Path, source_accounts: Collection[tuple[str, ...]]) -> Reading:
         _corpus=CorpusContract(rows=tuple(_corpus_rows(entries, sources, _securities(entries))))
         if clean
         else None,
+        _contents=snapshot,
     )
 
 
@@ -240,7 +243,12 @@ def _load(
         snapshot = _snapshot(path)
         with _from_snapshot(snapshot):
             entries, errors, options = loader._load([(path, True)], None, None, None)
-    if set(options["include"]) != set(snapshot):
+        # A save while loading, or between reading two files, would leave a
+        # reading of bytes that are no longer, or never were together, the ledger.
+        unchanged = set(options["include"]) == set(snapshot) and all(
+            _read_regular(name) == content for name, content in snapshot.items()
+        )
+    if not unchanged:
         raise RefusedLedgerError(f"the files under {path} changed while it was loading")
     return entries, list(errors), options, snapshot
 
@@ -258,11 +266,12 @@ def _snapshot(main: str) -> dict[str, bytes]:
         filename = os.path.normpath(pending.pop(0))
         if filename in snapshot or not os.path.lexists(filename):
             continue
-        if encryption.is_encrypted_file(filename):
+        content = _read_regular(filename)
+        if _is_encrypted(filename, content):
             raise EncryptedLedgerError(
                 f"{filename} is encrypted; Autobook does not run gpg to read it"
             )
-        snapshot[filename] = content = _read_regular(filename)
+        snapshot[filename] = content
         _, _, options = _PARSE_FILE(io.BytesIO(content), report_filename=filename)
         if filename != main and options.get("insert_pythonpath"):
             raise RefusedLedgerError(
@@ -291,6 +300,15 @@ def _read_regular(filename: str) -> bytes:
         return file.read()
 
 
+def _is_encrypted(filename: str, content: bytes) -> bool:
+    # Beancount's encryption.is_encrypted_file, applied to bytes already read
+    # rather than to the file, which it would open again.
+    extension = os.path.splitext(filename)[1]
+    return extension == ".gpg" or (
+        extension == ".asc" and b"--BEGIN PGP MESSAGE--" in content[:1024]
+    )
+
+
 _PARSE_FILE: Final = parser.parse_file
 
 
@@ -305,13 +323,20 @@ def _from_snapshot(snapshot: dict[str, bytes]) -> Iterator[None]:
     ``encryption.read_encrypted_file``, which refuses instead.
     """
 
-    def parse(file: object, *_: object, **kw: Any) -> Any:
-        name = os.path.normpath(file) if isinstance(file, str) else None
-        if name is None or name not in snapshot:
+    def parse(file: Any, *args: Any, **kw: Any) -> Any:
+        if not isinstance(file, str):
+            # Already open, as from parser.parse_string, which a plugin may call.
+            return _PARSE_FILE(file, *args, **kw)
+        name = os.path.normpath(file)
+        if name not in snapshot:
             raise RefusedLedgerError(f"{file} was not among the files checked before loading")
         kw.pop("report_filename", None)
         kw.pop("encoding", None)
         return _PARSE_FILE(io.BytesIO(snapshot[name]), report_filename=name, **kw)
+
+    def encrypted(filename: str | Path) -> bool:
+        name = os.path.normpath(filename)
+        return name in snapshot and _is_encrypted(name, snapshot[name])
 
     def refuse(filename: str | Path) -> str:
         raise EncryptedLedgerError(
@@ -319,13 +344,16 @@ def _from_snapshot(snapshot: dict[str, bytes]) -> Iterator[None]:
         )
 
     original_decrypt = encryption.read_encrypted_file
+    original_test = encryption.is_encrypted_file
     parser.parse_file = parse
     encryption.read_encrypted_file = refuse
+    encryption.is_encrypted_file = encrypted
     try:
         yield
     finally:
         parser.parse_file = _PARSE_FILE
         encryption.read_encrypted_file = original_decrypt
+        encryption.is_encrypted_file = original_test
 
 
 def _root_problems(entries: Iterable[data.Directive], roots: RootNames) -> list[str]:
@@ -357,29 +385,41 @@ def root_names_of(path: Path) -> RootNames:
     0005 section 10.1), so what the owned file declares has to be read from the
     owned file itself. Any option it does not set reads as Beancount's default.
     """
-    _, _, options = parser.parse_file(str(path))
+    return _declared_roots(str(path), _read_regular(str(path)))
+
+
+def _declared_roots(filename: str, content: bytes) -> RootNames:
+    _, _, options = _PARSE_FILE(io.BytesIO(content), report_filename=filename)
     return RootNames.from_options(options)
 
 
 def owned_file_problems(reading: Reading, owned: Path) -> tuple[str, ...]:
     """Why the owned file cannot take Autobook's entries, if it cannot.
 
-    Three checks, all exit code 4 at apply (proposal 0005 section 4.3): the owned
-    file must not be the main file, it must be among the files the ledger loaded,
-    and the root names it declares must be the main file's.
+    All exit code 4 at apply (proposal 0005 section 4.3): the owned file must be a
+    regular file named directly, not the main file, among the files the ledger
+    loaded, and the root names it declares (in the bytes that were loaded) must be
+    the main file's.
     """
-    if owned.is_symlink():
+    try:
+        mode = os.lstat(owned).st_mode
+    except FileNotFoundError:
+        return (f"{owned} does not exist",)
+    if stat.S_ISLNK(mode):
         # Autobook replaces the owned file; through a link it would replace the link.
         return (f"{owned} is a symbolic link; name the file itself",)
+    if not stat.S_ISREG(mode):
+        return (f"{owned} is not a regular file",)
     owned = owned.resolve(strict=True)
-    problems = []
     if os.path.samefile(owned, reading.main):
         # The main file is among the loaded files and agrees with itself, so the
         # other checks would pass.
         return (f"{owned} is the main file; the owned file must be a file it includes",)
-    if owned not in {loaded.path.resolve() for loaded in reading.files}:
-        problems.append(f"{owned} is not included by {reading.main}")
-    declared = root_names_of(owned)
+    loaded = {Path(name).resolve(): content for name, content in reading._contents.items()}
+    if owned not in loaded:
+        return (f"{owned} is not included by {reading.main}",)
+    problems = []
+    declared = _declared_roots(str(owned), loaded[owned])
     for root, option in _ROOT_OPTIONS:
         theirs, ours = getattr(reading.root_names, root), getattr(declared, root)
         if theirs != ours:
