@@ -731,9 +731,10 @@ accounts appears in two statements. Booking both sides double-books.
   books it by hand; a skipped row returns as `?` on the next run, whose
   `match_existing` search then offers that entry as its match (`x` rejects
   the line for good). A row a deciding rule put `out_of_scope` is not in the
-  review — except for an evidence-only decision on its exact candidates and
-  its settlement evidence (§18.1), which it is shown for, with create still
-  barred; the user books
+  review — except when it has a candidate: it is then shown with `m`
+  available to confirm the user's own booking, and for an evidence-only
+  decision on its exact candidates and settlement evidence (§18.1), with
+  create still barred; the user books
   it by hand and the next `propose` finds the entry (below). A kNN or LLM proposal that its own validation
   keeps (an account whose `open` allows the line's currency, §6.3) and that
   the gate would exclude is queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
@@ -3019,7 +3020,10 @@ restores the hold.
   approval of it fails at apply; apply rechecks the reversal link, and the
   two rows are reviewed together. The user's decision on a reversal or
   correction is recorded as a durable **correction outcome** keyed by the
-  qualified investment source and its target's **bank-supplied** ID
+  qualified investment source, its target's **bank-supplied** ID **and the
+  reviewed correction itself** (its identity, action and booking facts: a
+  different or changed correction for the same target — a `DELETE` after a
+  reviewed `REPLACE` — finds no outcome and keeps the hold)
   (cancelled, superseded, or stands), consulted at admission and at apply
   in that same namespace; where the source's IDs are synthesised, no
   target identity is stable, so the outcome is never applied
