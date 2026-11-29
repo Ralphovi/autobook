@@ -132,9 +132,11 @@ wrote); every other such line gets the disposition `out_of_scope` (an
 investment statement, which v1 cannot parse, is rejected whole instead,
 §18; a settlement-account line before S1's step is neither: it is staged
 and reviewed as an ordinary row, §18.1): recorded, shown as skipped,
-kept out of the review queue (except on a multi-currency source account,
-where §7 keeps the row in review for `m`, `s` or `x`), and **excluded from
-coverage and drift metrics**.
+kept out of the review queue (except where §7 shows it: on a
+multi-currency source for `m`, `s` or `x`, and on any source whenever it
+has a match candidate, for `m`, or evidence that defers an assertion —
+exact candidates or settlement evidence — for an evidence-only decision;
+never for a create), and **excluded from coverage and drift metrics**.
 Otherwise the drift detector sees permanently low coverage and is tuned until
 it stops catching real drift. The same disposition marks the few investment
 transactions that are booked from another statement (§18.2).
@@ -731,10 +733,10 @@ accounts appears in two statements. Booking both sides double-books.
   books it by hand; a skipped row returns as `?` on the next run, whose
   `match_existing` search then offers that entry as its match (`x` rejects
   the line for good). A row a deciding rule put `out_of_scope` is not in the
-  review — except when it has a candidate: it is then shown with `m`
-  available to confirm the user's own booking, and for an evidence-only
-  decision on its exact candidates and settlement evidence (§18.1), with
-  create still barred; the user books
+  review — except when it has a match candidate, shown with `m` available
+  to confirm the user's own booking, or **any** evidence that defers an
+  assertion (exact candidates, or settlement evidence at any amount,
+  §18.1), shown for an evidence-only decision; create always barred; the user books
   it by hand and the next `propose` finds the entry (below). A kNN or LLM proposal that its own validation
   keeps (an account whose `open` allows the line's currency, §6.3) and that
   the gate would exclude is queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
@@ -3126,7 +3128,11 @@ restores the hold.
   effects not known: then every position in that investment account) and
   is not yet booked or verified is dated on or before it, **or has a
   candidate entry dated on or before it** (a July 1 purchase booked by hand
-  on June 30, until its match is validated) — whatever its review status (`s` or `x` does not end it) —
+  on June 30, until its match is validated; once validated, the expected
+  position is adjusted for the crossing in both directions — units booked
+  in the ledger on or before the cutoff for an event the broker dates
+  after it are subtracted, and the reverse added, as the cash balance does
+  for counterpart postings) — whatever its review status (`s` or `x` does not end it) —
   and while that account has a lot-history gap (a rejected statement or an
   unresolved reversal, above), until it is reconciled.
 

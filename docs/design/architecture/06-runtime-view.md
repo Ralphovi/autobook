@@ -138,7 +138,10 @@ large language model (LLM) tail — after the structural checks:
 out_of_scope?             → disposition out_of_scope, stop (a staged FX leg is
                             searched and gated again on every run, §7);
                             on a multi-currency source it stays in review
-                            for m, s or x, no create (§7)
+                            for m, s or x; on any source it is shown for m
+                            when it has a candidate, or for an evidence-only
+                            decision when evidence defers an assertion; never
+                            a create (§7)
 trade rule matches?       → trade line: decided by the trade screens of
                             proposal 0005 §18.1, not by this cascade; stop
 transfer?                 → match_existing in the source account (side booked
