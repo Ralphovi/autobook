@@ -568,7 +568,7 @@ accounts appears in two statements. Booking both sides double-books.
   A leg the user has already booked by hand (with a price) resolves through
   `match_existing` like any hand-written entry. Nothing is written, so this
   is not booking FX before its step lands. The create checks of §10.3 step 3
-  (the currency on both accounts, the raw sum) do not apply to a matched row,
+  (the other account's currency, the raw sum) do not apply to a matched row,
   which writes nothing; it is validated, like every matched row, by running
   its match predicate again. Every `propose` run repeats the
   search for staged `out_of_scope` transfer legs, so a leg the user books by
@@ -899,10 +899,10 @@ check, changes nothing, staging included.
    The one exception is a **matched** row rebound with `m` in this file
    (§8.2): its old entry is missing because the user edited it, and the
    rebind names the new one, so it goes on to step 3 and is validated there.
-3. **Check each row.** The source account open on the line's date, for
-   every row. For a **created** row also: the other account open on that
-   date, its currency declared on the source account and allowed on the
-   other, postings in whole cents summing to exactly zero; a matched row
+3. **Check each row.** For every row: the source account open on the
+   line's date and the line's currency declared on it. For a **created** row
+   also: the other account open on that date and allowing the currency, and
+   postings in whole cents summing to exactly zero; a matched row
    writes nothing and is checked by its search below (§7). **No posting of a created row is to the source
    account except the source posting**: a destination equal to the source
    account, or a split posting other than `.0` in it, would net the account
@@ -2145,7 +2145,9 @@ the units the broker states as positions.
   cash statement returns that event to the queue. An undo that would
   change the lots any surviving reduction selects (a purchase whose lot a
   later sale took, or a sale whose removal frees a lot a later sale would
-  then take) is refused, and recovery checks the same.
+  then take) is refused, and recovery checks the same. Likewise, repairing a
+  settlement match an applied trade depends on (§8.2's `x` or rebind on an
+  orphaned row) is refused until that trade is undone.
 - **Positions are asserted** after the read-back, like the closing balance
   (§10.3 step 7) with units in place of cents.
 
@@ -2197,7 +2199,10 @@ it); fees inside a conversion; the review-file rows; and its graduation tests.
 #### 18.4 What B0 establishes first
 
 As tests, before any S2 or FX design is accepted: how a cost and a total price
-are written so that the loaded weight equals the stated total exactly, and
+are written so that the loaded weight equals the stated total exactly —
+compared as exact rationals, never under a `Decimal` context that rounds
+(`6.00 GBP @@ 100.00 EUR` loads a per-unit price that, multiplied back at
+context precision, compares equal to 100.00 although it is not) — and
 which amounts have no exact form; that content hashes stay stable for entries
 with cost and price postings; and that the reader can run the ledger's booking
 to name the lots a reduction takes, also for lots added by earlier rows of the
