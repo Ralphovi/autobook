@@ -57,7 +57,7 @@ account's** into Autobook's scope, in three phases, each a build step of its own
 1. **S1, the cash side (v1).** Trade, fee, dividend, withholding-tax and interest lines on a
    cash or settlement statement are ordinary statement lines. A trade line is booked to a
    **clearing account** that the configuration names per broker. These are plain
-   two-posting, one-currency entries; the entry format does not change, and the write path gains only the candidate checks for trade lines (proposal 0005 §18.1).
+   two-posting, one-currency entries; the entry format does not change, and the write path gains only the candidate checks for the rows the trade screens govern, trade lines and lines whose candidate is a trade (proposal 0005 §18.1).
 2. **S2, the units side.** Investment statements (OFX `INVSTMTRS`, produced by the driver
    like every other OFX file) are a second kind of input. A purchase or sale is booked as a
    change of units at cost in the investment account against the clearing account, which

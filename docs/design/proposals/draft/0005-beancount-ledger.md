@@ -1889,8 +1889,9 @@ These rules bind every phase:
   `price` and no `commodity` directive and chooses no booking method. A
   security is identified by its ISIN, which the user's `commodity` directive
   carries as `isin:` metadata.
-- **Exact.** Currency amounts stated by the input, and every amount of a v1
-  entry, are integer cents, as everywhere (an amount derived from the
+- **Exact.** Cash amounts stated by the input (totals, balances, line
+  amounts), and every amount of a v1 entry, are integer cents; a quoted unit
+  price is kept as the exact `Decimal` the input states, never rounded, as everywhere (an amount derived from the
   ledger's lots, such as an S2 gain, is for the S2 proposal, §18.2); units are
   `Decimal` exactly as stated, never a float; weights sum to **exactly zero
   per currency**, checked by Autobook for the reason given in §10.3.
@@ -1991,9 +1992,10 @@ to the review-file specification (below).
   settlement account included — is not evidence of this trade.
 - **With no candidate**, claimed or not, an unconflicted trade line is the
   clearing-account create (pre-marked only when its trade rule has
-  `auto: true`) — unless the row holds an orphaned claim (§8.2), which takes
-  precedence over both automatic branches: such a row is only rebound or
-  rejected.
+  `auto: true`) — unless matching is paused in the settlement account for
+  an orphaned claim (§8.2), which takes precedence over both automatic
+  branches: every trade line there is queued, and the orphaned row itself is
+  only rebound or rejected.
 - **What queues it.** Any other situation with candidates: a candidate
   without a clearing movement, a second candidate (claimed or not); and a
   conflict (above), with or without candidates. Such a row is never pre-marked and never booked automatically.
@@ -2098,8 +2100,9 @@ the units the broker states as positions.
   statement, and only once its settlement line is **applied**; until then it
   is queued. A purchase or sale is never left to the cash side. Every
   transaction type the proposal does not support is queued.
-- **The reconciliation survives undo.** Undoing a batch whose clearing entry
-  an applied trade **of another batch** is reconciled with is refused until
+- **The reconciliation survives undo.** Undoing a batch whose settlement row
+  — a created clearing entry or a matched entry — an applied trade **of
+  another batch** is reconciled with is refused until
   that trade is undone (a trade and its cash entry in the same batch are
   undone together),
   and recovery treats the pair the same way, like a transfer another batch
