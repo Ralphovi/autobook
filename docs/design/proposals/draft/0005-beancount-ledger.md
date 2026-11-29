@@ -2212,7 +2212,7 @@ bank ID with a changed memo (§5) re-runs it: if the result changes — whether
 the line is a trade line, a conflict, or whether it may be pre-marked — or
 the row's approval is bound to review evidence at all — a trade-screen row,
 a chosen match, a §7 FX confirmation, a row of a multi-currency source (the
-memo is what tells the user which trade or transfer it is) — a row still `pending` or `approved` is proposed again with a
+memo is what tells the user which trade or transfer it is) — a row still `pending`, `approved` or `skipped` is proposed again with a
 new revision; a row
 the user rejected (`x`) keeps its decision, and the change is only reported;
 an applied row is reported by `autobook status`, never rebooked.
@@ -2405,10 +2405,12 @@ to the review-file specification (below).
   still exactly as written, whose `autobook-id` resolves to exactly one
   entry (a verbatim copy counts, on the first `resolve` as on a retry),
   **for the account they are claimed in**, and a row's own uniquely verified
+  **created**
   entry is left out of every account and **every screen** searched for
   that row (a transfer's destination leg, the settlement screen and §7's
   amount-independent transfer screen included), while staying visible to
-  other rows' screens — an entry another row writes
+  other rows' screens; a matched row writes nothing, and its matched entry
+  stays in its own baselines as the review showed it — an entry another row writes
   into a searched account (a transfer leg landing in the broker account) is
   detected at apply, before the write, and the row whose window it enters
   is queued (for the **settlement evidence**, only the
@@ -2635,9 +2637,9 @@ user clears it.
   with its units and queued for review, so it never rejects the statement
   it arrives in.
 - **Nothing disappears from review.** Only an event the cash booking fully
-  represents (income with no effect on units or cost basis, and never an explicit
-  reversal or an event an unresolved reversal points at, which the reversal
-  rule keeps in review) is left to the cash
+  represents (income with no effect on units or cost basis, and never an
+  explicit reversal or correction or the target of one — resolved or not,
+  as the reversal rule says) is left to the cash
   statement, and only once a settlement line is **applied** that it is
   reconciled with **exclusively**, and only while that line's entry is still
   in the ledger with its `applied_hash` and its canonical claim key
