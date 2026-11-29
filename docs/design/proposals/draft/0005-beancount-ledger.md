@@ -1348,9 +1348,10 @@ review can book it. Step 2 of apply never drops an `unverified` row on its
 ID's presence; `autobook resolve` run again checks it against the ledger as it
 stands and marks it `applied` once it passes (after the user fixed the entry);
 for a row the trade screens of §18.1 govern, the approval evidence the journal
-held (candidate baseline, settlement evidence, the
-entries the original batch created, which every retry leaves out of its
-counts, reviewed content hash, trade-screen inputs) is kept
+held (candidate baseline, settlement evidence, the entries the original
+batch created with their content hashes as written — a retry leaves one out
+of its counts only while it still has that hash — reviewed content hash,
+trade-screen inputs) is kept
 in staging with the row until it is applied or rejected, so that check is
 the original one,
 or `--reject ID` records it `rejected` and leaves the entry as the user's,
@@ -1589,6 +1590,8 @@ proposals(
                                                -- row's claim, and the row returns as `?` next time
   applied_entry,                               -- set only after read-back and assertions pass:
                                                -- created: the row's proposal ID; matched: = matched_entry
+  applied_hash,                                -- the entry's content hash as validated; later checks
+                                               -- tell an unchanged S1 entry from an edited one (§18.1)
   batch, human_correction,
   classifier_version, normaliser_version, ts
 )
@@ -2253,12 +2256,19 @@ the units the broker states as positions.
   before a reduction of the same commodity already in that account in
   **ledger order** (the same date included, whichever file holds it) would change
   what the booking method selects for that later reduction, so it is queued
-  ("backdated trade"). The gain is an explicit posting.
+  ("backdated trade"). Equally, a sale is not booked while an earlier event
+  on the same commodity in that account is staged but not applied (a queued
+  sale or purchase), since it could change which lots the sale takes; the
+  sale is queued ("earlier trade pending"). The gain is an explicit posting.
   A booking that a later or backdated change would make select differently
   is detected, not trusted.
 - **A match is on the whole trade.** A hand-written entry resolves a line
   only if its units and its money (cost, proceeds) agree; units alone never
   identify a trade.
+- **A security is identified by its ISIN** or by an identifier the user
+  declares on the commodity for it (a CUSIP or a ticker as `ofx-secid:`
+  metadata). A security the statement names by neither is an admission
+  failure for the whole statement, re-checked when it is handed over again.
 - **A correction is never dropped.** Dedup and the overlap rule compare
   every fact that affects booking (type, security, units, price, each
   charge), not only date, amount and currency.
