@@ -271,8 +271,11 @@ Account paths are lists of components.
 TOML under `$XDG_CONFIG_HOME/autobook/`; data under `$XDG_DATA_HOME/autobook/`.
 It names the main ledger file and the owned file, and per source: the OFX
 account identity — the account ID **qualified by the institution** (`BANKID`
-and `BRANCHID` for a bank account, the account type, or the card account for
-a credit card), since an `ACCTID` alone is not unique across banks — the ledger account, whether the line IDs are bank-supplied or
+and `BRANCHID` for a bank account, the account type; for a credit card the
+issuer the configuration names, matched against the statement's signon
+institution (`ORG`/`FID`), a card statement whose issuer cannot be
+established or matches several sources being rejected whole), since an
+`ACCTID` alone is not unique across banks — the ledger account, whether the line IDs are bank-supplied or
 synthesised, the statement currency or currencies, the normalisation profile,
 and `paypal_mode` where relevant; for a
 broker, the clearing account, and from S2 the investment account, the gains
@@ -2339,7 +2342,12 @@ to the review-file specification (below).
   write, fails the batch, which is rolled back whole (exit 6, §10.3 step 8). Every count of this section in the
   read-back and in recovery, for an automatic match too, leaves out of the
   **exact-match candidate counts** the entries this batch created that are
-  still exactly as written (for the **settlement evidence**, only the
+  still exactly as written, whose `autobook-id` resolves to exactly one
+  entry (a verbatim copy counts, on the first `resolve` as on a retry),
+  **for the account they are claimed in** — an entry another row writes
+  into a searched account (a transfer leg landing in the broker account) is
+  detected at apply, before the write, and the row whose window it enters
+  is queued (for the **settlement evidence**, only the
   narrower S1 exemption above applies, and a row's own verified write is
   never evidence for that row: a three-posting split the batch created on
   a settlement account is evidence for every **other** row whose window
@@ -2475,7 +2483,12 @@ verbatim copy fails it, and the dependent row is queued.
   investment statement of the same account is a gap in lot history
   **whatever its dates** (it may hold a reversal of any earlier trade, or
   records whose dates cannot be trusted): every sale in that account is
-  queued until it is admitted or the user reconciles the gap. The gain is an explicit posting.
+  queued until the user clears the gap — an explicit, attended decision
+  (that an admitted replacement covers it, or that it held nothing for the
+  account), never cleared automatically by a later admission. A rejected
+  investment input that cannot be attributed to an account (unparseable,
+  unknown or ambiguous identity) is such a gap for **every** investment
+  account until the user attributes or clears it. The gain is an explicit posting.
   A booking that a later or backdated change would make select differently
   is detected, not trusted.
 - **A match is on the whole trade.** A hand-written entry resolves a line
@@ -2493,7 +2506,16 @@ verbatim copy fails it, and the dependent row is queued.
   a purchase with an ordinary sell that carries no marker, which would book
   as a plausible sale with a wrong gain. S2 therefore books trades only from
   an input whose producer the configuration declares to mark reversals
-  (`REVERSALFITID`); trades from any other producer are queued.
+  (`REVERSALFITID`); trades from any other producer are queued, and each
+  such queued trade is a lot-history gap for its account **whatever its
+  dates** (it may be an unmarked reversal of an earlier purchase), until
+  the user decides it.
+- **The investment statement is bound to its source explicitly.** The
+  configuration names, for a source with an investment account, the
+  qualified investment identity (`INVACCTFROM`: `BROKERID` and `ACCTID`);
+  admission maps a statement by it to exactly one source, and through it to
+  that source's clearing accounts. A statement matching none or several is
+  rejected whole (and is an unattributed gap, above).
 - **An explicit reversal is a correction, not a trade.** A transaction the
   OFX marks as reversing another (`REVERSALFITID`) is held out of ordinary
   booking and queued with the transaction it reverses shown, never booked as
