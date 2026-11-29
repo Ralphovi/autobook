@@ -264,7 +264,7 @@ Account paths are lists of components.
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates in a date window for every searched account (a source account and, for a transfer, each destination leg), each with its content hash (§8.2), **claim-blind**: the pipeline applies claims for ordinary matching, and the trade screens of §18.1 see claimed entries too. For every settlement account, also its **settlement-window evidence**: every entry in the window that is trade evidence, at any amount, independent of the exact-match filter (§18.1's settlement screen). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag, exactly as §18.1 defines it ("What other lines may not take"), so the pipeline needs no commodity directives. |
 | `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided, its canonical identity and, for a confirmed trade-screen match, separately the content hash the review showed; for every settlement-account row, match or create, the settlement evidence its review showed (an empty set distinct from none), and for every trade-screen create its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
-| `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
+| `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN and any declared `ofx-secid:` of every declared commodity. |
 
 #### 4.5 Configuration
 
@@ -1978,7 +1978,9 @@ These rules bind every phase:
 - **Commodities and booking methods are the user's.** Autobook writes no
   `price` and no `commodity` directive and chooses no booking method. A
   security is identified by its ISIN, which the user's `commodity` directive
-  carries as `isin:` metadata.
+  carries as `isin:` metadata, or, where the input names it otherwise (a
+  CUSIP or a ticker), by the identifier the user declares there as
+  `ofx-secid:`; a security named by neither rejects its statement whole.
 - **Exact.** Cash amounts stated by the input (totals, balances, line
   amounts), and every amount of a v1 entry, are integer cents; a quoted unit
   price is kept as the exact `Decimal` the input states, never rounded, as everywhere (an amount derived from the
@@ -2154,7 +2156,12 @@ to the review-file specification (below).
   The screen runs at proposal and again at apply, in the read-back and in
   recovery: an evidence entry the review did not show queues the row (at
   apply) or fails the batch (after the write), like any change in a bound
-  candidate set below. The reader computes this per candidate (§4.4), and it is
+  candidate set below. A combined entry that no line can match (one €105
+  debit in the ledger for a €100 trade and a €5 fee on the statement) is
+  resolved by the user, never by Autobook, which does not edit the entry:
+  the user splits it by hand into entries the lines match, and the next run
+  offers those as matches; until then both rows stay queued and the
+  closing-balance check stays deferred. The reader computes this per candidate (§4.4), and it is
   checked afresh for every ordinary automatic match at apply, in the
   read-back and in recovery (a commodity given `isin:` since the review makes
   its entries trade evidence).
@@ -2257,8 +2264,10 @@ the units the broker states as positions.
   **ledger order** (the same date included, whichever file holds it) would change
   what the booking method selects for that later reduction, so it is queued
   ("backdated trade"). Equally, a sale is not booked while an earlier event
-  on the same commodity in that account is staged but not applied (a queued
-  sale or purchase), since it could change which lots the sale takes; the
+  on the same commodity in that account is staged but not applied and not
+  earlier in the same batch (a queued sale or purchase), since it could
+  change which lots the sale takes — earlier rows of the batch are accounted
+  for by the batch's own ledger-order replay (§18); the
   sale is queued ("earlier trade pending"). The gain is an explicit posting.
   A booking that a later or backdated change would make select differently
   is detected, not trusted.
