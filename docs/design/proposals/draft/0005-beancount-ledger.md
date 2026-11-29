@@ -2110,7 +2110,9 @@ to the review-file specification (below).
   `security: TRUE`, §14) metadata (a
   security converted without cost, §14) is evidence of a trade. A priced
   posting counts as a currency conversion (§18.3), and not as evidence, only
-  when its commodity is positively a currency: one of the statement
+  when **both** its commodity and its price's commodity are positively
+  currencies (a security on either side — `-125.00 EUR @@ 10 ACME` — makes it
+  evidence): one of the statement
   currencies the configuration lists (§4.5), or one staging holds admitted
   statements in (the same history the FX-leg gate keeps, §7). A priced posting in any other
   commodity is treated as evidence of a trade. A line that is not a trade line and finds such a candidate is queued
@@ -2118,10 +2120,14 @@ to the review-file specification (below).
   trade's entry.
 - **The settlement screen.** For **every** row of a settlement account,
   trade line or not, the entries in that account within the match window
-  that are trade evidence and that no row has claimed, at any amount, are
-  part of what its review showed and what its approval is bound to. While
-  there are any, the row is never pre-marked and never matched to one
-  automatically (a fee may be inside a trade booked by hand as one entry).
+  that are trade evidence and that no row of that settlement account has
+  claimed (a claim from another source account, such as the funding leg of
+  a transfer, does not hide it), at any amount, are part of what its review
+  showed and what its approval is bound to. While there are any, the row is
+  never pre-marked (a fee may be inside a trade booked by hand as one entry);
+  a trade line's sole exact candidate is still proposed as its match for
+  confirmation (above), and no other evidence entry is ever selected
+  automatically.
   The screen runs at proposal and again at apply, in the read-back and in
   recovery: an evidence entry the review did not show queues the row (at
   apply) or fails the batch (after the write), like any change in a bound
@@ -2174,7 +2180,8 @@ These screens decide only whether a row may be created or matched. The
 **closing-balance candidate check** (§10.3 step 7) uses the ordinary
 predicate with its claim and cutoff filters, as for every line, and in
 addition is **deferred** for a settlement account while one of its lines not
-yet applied faces settlement-screen evidence dated on or before the closing
+yet applied faces settlement-screen evidence with a movement in that
+statement's `balance_currency`, dated on or before the closing
 date (a combined trade-and-fee entry that no exact candidate represents):
 reported, never failed and never satisfied by marking a line applied.
 
