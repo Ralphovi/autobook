@@ -389,14 +389,17 @@ units or security is never reused as a repeat, and never staged twice.
 
 **Cash-statement corrections are rejected.** A bank, card or settlement
 statement holding a line the OFX marks as correcting or reversing another
-(`CORRECTFITID` with `CORRECTACTION`, or `REVERSALFITID` — checked before
+(`CORRECTFITID` or `CORRECTACTION`, either alone even if the other is
+missing, or `REVERSALFITID` — checked before
 deduplication, so a repeated bank ID that gains such a marker counts too)
 is **rejected whole**, its reason recorded, and checked again when handed
 over again: v1 and S1 do not support corrections (how a resolved `DELETE`
 or `REPLACE` changes the lines a balance is checked against is undesigned,
 so it is refused, not guessed). The user books the correction by hand; a
 later specification may admit them. The rejection also **holds the
-source** ("correction pending", recorded in staging): every line of that
+source** ("correction pending", recorded in staging against the
+qualified OFX identity even when no ledger account is mapped to it yet,
+and checked when a mapping is added): every line of that
 source, staged before or after (a target may arrive after its correction),
 gets a new revision and is held out of booking, **and so is every create
 from another source with a posting into the held account** (a transfer
@@ -2859,7 +2862,9 @@ user clears it.
   (§10.3 step 7) with units in place of cents. A position is deferred and
   reported while an event that affects its commodity (by name, or through
   effects not known: then every position in that investment account) and
-  is not yet booked or verified is dated on or before it — whatever its review status (`s` or `x` does not end it) —
+  is not yet booked or verified is dated on or before it, **or has a
+  candidate entry dated on or before it** (a July 1 purchase booked by hand
+  on June 30, until its match is validated) — whatever its review status (`s` or `x` does not end it) —
   and while that account has a lot-history gap (a rejected statement or an
   unresolved reversal, above), until it is reconciled.
 
