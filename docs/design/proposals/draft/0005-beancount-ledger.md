@@ -530,8 +530,10 @@ accounts appears in two statements. Booking both sides double-books.
     one** currency, on either side, is `out_of_scope` in v1: the currencies
     alone do not say which one this transfer settled in, two conversions can
     look like two same-currency pairs, and the review file cannot express a
-    conversion, so approving it with `a` cannot make it right. It resolves
-    only by matching an entry the user wrote (below), or as the FX proposal
+    conversion, so approving it with `a` cannot make it right. The gate
+    restricts new bookings and pairing only: such a row still resolves by
+    matching an entry that exists (one the user wrote, below, or the entry
+    Autobook created for its first side, §8.2), or as the FX proposal
     decides (it must settle these too, §18.3), never by ordinary pairing;
   - a posting into an asset or liability account that is **not** a
     configured source and has no admitted statements in staging (where the row also touches a multi-currency account,
@@ -1344,7 +1346,7 @@ review can book it. Step 2 of apply never drops an `unverified` row on its
 ID's presence; `autobook resolve` run again checks it against the ledger as it
 stands and marks it `applied` once it passes (after the user fixed the entry);
 for a row the trade screens of §18.1 govern, the approval evidence the journal
-held (candidate baseline, settlement evidence and its claim cutoff, the
+held (candidate baseline, settlement evidence, the
 entries the original batch created, which every retry leaves out of its
 counts, reviewed content hash, trade-screen inputs) is kept
 in staging with the row until it is applied or rejected, so that check is
@@ -2068,6 +2070,12 @@ itself moves (below), which must be open on the line's date; the user may
 also choose a candidate as the match, since a match writes no clearing
 posting.
 
+Rule mining (proposal 0004) never proposes an ordinary rule whose
+destination is a clearing account, and the backtest does not score clearing
+destinations as ordinary rules: such history is mined as `kind: trade`
+candidates for the source, or not at all, so the backtest never credits a
+rule production would refuse.
+
 A settlement line no trade rule matches is an ordinary line, decided by the
 user like any other. The other settlement lines (dividends, tax, fees,
 interest) are classified like every line, mostly by memo rules mined from
@@ -2129,14 +2137,10 @@ to the review-file specification (below).
 - **The settlement screen.** For **every** row of a settlement account,
   trade line or not, its **settlement evidence** is the set of entries in
   that account within the match window that are trade evidence, at any
-  amount, except those claimed by an **applied** row of that settlement
-  account. A claim from another source account (the funding leg of a
-  transfer) does not remove an entry, and neither does a pending or
-  approved claim, so decisions recorded from the same review never change
-  each other's set; and the rows of one batch never remove evidence from
-  each other's set either, at apply, in the read-back, in recovery and in
-  `autobook resolve` (the cutoff is the applied claims from before the
-  batch). This set is part of what its review showed and what its
+  amount, **claim-blind**: a claim makes an entry exclusive for matching,
+  but it stays evidence for every other line (a fee or rebate may be inside
+  a trade entry another line matched), and no decision, in the same review,
+  the same batch or a later one, removes it from a set. This set is part of what its review showed and what its
   approval is bound to, for a match as for a create. While there are any, the row is
   never pre-marked (a fee may be inside a trade booked by hand as one entry);
   a trade line's sole exact candidate is still proposed as its match for
@@ -2271,9 +2275,9 @@ the units the broker states as positions.
   change the lots any surviving reduction selects (a purchase whose lot a
   later sale took, or a sale whose removal frees a lot a later sale would
   then take) is refused, and recovery and `autobook resolve` check the same.
-  `resolve` treats a trade and the cash row it is reconciled with as one
-  group: it marks them applied, pending or unverified together, never one
-  side alone. Likewise, repairing a
+  `resolve` treats a trade and **every** settlement row it is reconciled
+  with (a purchase debit and a separate fee alike) as one group: it marks
+  them applied, pending or unverified together, never part of it alone. Likewise, repairing a
   settlement match an applied trade depends on (§8.2's `x` or rebind on an
   orphaned row) is refused until that trade is undone.
 - **Positions are asserted** after the read-back, like the closing balance
