@@ -1951,8 +1951,9 @@ full. The classification, privacy and review-file rules there are unchanged.
 - **`match_existing` searches the source account** and never guesses between
   candidates. The search is run at proposal, again at apply and again in the
   read-back; exactly one candidate must remain each time, except for an
-  entry the user chose (an orphan rebind, §8.2, or a match under a row the
-  trade screens queued, §18.1), which must pass the predicate, unclaimed. An orphaned claim
+  entry the user chose — a **chosen match** as §8.2 defines it (an orphan
+  rebind, a trade-screen choice, a §7 FX confirmation) — which must meet the
+  chosen-match conditions there. An orphaned claim
   pauses matching for its whole source account until the user rebinds the row
   to an entry the predicate still matches, or rejects it. Claims are per source account, so the second side of a transfer
   can match the entry the first side created.
@@ -2118,7 +2119,9 @@ Rule mining (proposal 0004) never proposes an ordinary rule whose
 destination is a clearing account, and the backtest does not score clearing
 destinations as ordinary rules: such history is mined as `kind: trade`
 candidates for the source, or not at all, so the backtest never credits a
-rule production would refuse.
+rule production would refuse. Likewise, a kNN or LLM prediction of a
+clearing account counts as an abstention in the backtest, never as a
+correct prediction, since production refuses it.
 
 A settlement line no trade rule matches is an ordinary line, decided by the
 user like any other. The other settlement lines (dividends, tax, fees,
@@ -2318,6 +2321,11 @@ the units the broker states as positions.
 
 **What it must guarantee**, beyond the rules above:
 
+- **Units are booked only against a validated cash side.** Each cash-side
+  row a trade depends on must have a validated entry: applied in an earlier
+  batch and still unchanged (`applied_hash`), or validated in the same
+  batch. A cash row that is pending, skipped or fails validation queues the
+  trade.
 - **Each trade is reconciled one to one** with its cash side: the S1 line or
   lines it settles, and every fee, tax and charge in it is booked exactly
   once, either on the cash side or in the trade, never both. A clearing
