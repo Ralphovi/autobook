@@ -234,7 +234,7 @@ starts an editor or another program.
 | `autobook apply --from FILE` | `decide`, then book the approved rows: write, read back, assert | **write** |
 | `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` | **write** |
 | `autobook resolve BATCH --keep-current` | Clear an interrupted batch's journal while keeping the user's version of the owned file; check each row against the ledger as it stands (§10.4); `--dry-run` lists only | writes staging and the journal directory, never the ledger |
-| `autobook attribute HOLD ACCOUNT` | Record the attended attribution of a correction hold (§5): `autobook status` lists each hold with its ID and bindings; this names the one ledger account the correction belongs to and releases the other, provisional bindings; the attributed account stays held | writes staging (under the writer lock) |
+| `autobook attribute HOLD ACCOUNT` | Record the attended attribution of a correction hold (§5): `autobook status` lists each hold with its ID and bindings; this names the one ledger account the correction belongs to (refused unless it agrees with every qualifier the correction carries) and releases the other, provisional bindings; the attributed account stays held | writes staging (under the writer lock) |
 | `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |
 | `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed. | read |
 | `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |
@@ -335,7 +335,10 @@ reason recorded and no line staged, if:
 
 **One statement per file.** A file holding more than one statement (a
 `STMTRS` and an `INVSTMTRS` together, or two accounts) is rejected whole,
-so a checksum's admission always covers exactly one statement.
+so a checksum's admission always covers exactly one statement. Every
+rejection, this one included, still scans **every** readable statement of
+the file for cash correction markers and records their holds (§5, below)
+before stopping; no line is staged.
 Every decision is recorded in `statements` with the file's checksum. Handing
 over a file that was already **admitted** changes nothing. A file that was
 **rejected** is checked again from the start, so a statement rejected for a
@@ -421,8 +424,10 @@ optional or unestablished qualifier — `BRANCHID`, or a card statement's
 issuer (sign-on `ORG`/`FID`) — or with **no readable account ID at all**
 (which holds every configured bank, card and settlement source) holds **every** configured source
 compatible with its remaining fields until its identity is established —
-the user's **attended attribution** names the one account it belongs to
-and releases only the other, provisional bindings — recorded in staging as
+the user's **attended attribution** names the one account it belongs to —
+which must agree with every qualifier the correction does carry (an account
+at another bank is refused, every hold left as it was) — and releases only
+the other, provisional bindings — recorded in staging as
 the correction's resolved identity, and honoured when the rejected file is
 handed over again (still rejected) and when a compatible mapping is added,
 so neither puts a released source back on hold; the attributed
@@ -2811,8 +2816,10 @@ restores the hold.
 - **Units are booked only against a validated cash side — the one the
   review showed.** The approval binds the specific cash rows and their
   validated entries the review showed — or, for a cash side created in the
-  same batch, the reviewed cash row and its expected rendered entry, which
-  must pass read-back exactly before either side is marked applied; apply never substitutes another
+  same batch, the reviewed cash row and its expected rendered entry, and,
+  for a cash side **matched** in the same batch, the reviewed matched
+  entry's canonical identity and fingerprint; either must pass read-back
+  exactly before either side is marked applied; apply never substitutes another
   validated row with the same clearing movement (two same-total purchases
   of different securities), and any change of those rows or entries
   returns the trade to review. Each cash-side
