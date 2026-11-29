@@ -493,9 +493,12 @@ accounts appears in two statements. Booking both sides double-books.
   account is never also a source (exit 2). A clearing account that is
   replaced is kept in the configuration as **retired**: never a destination
   again, but still trade evidence (§18.1), so older trades booked to it stay
-  recognisable. Retiring one is refused (exit 2) while it has a non-zero
-  balance or staged rows that still name it, so no trade is left with its
-  cash side in an account its units can no longer reach.
+  recognisable. Retiring one is refused (exit 2) while anything still depends
+  on it: a non-zero balance, a row still `pending` or `approved` that names
+  it, and from S2 on a trade on it that is not yet reconciled (§18.2).
+  Applied rows that name it are history and do not block. A row that names
+  a retired account and becomes pending again (an undo) is proposed afresh;
+  the retired account is never its destination, so it is queued for the user.
   Configured **clearing accounts** (§18.1) are not transfer destinations: the
   gate does not apply to them, and each must have an `open` directive that
   declares exactly one currency (checked at every run: a missing directive
@@ -1893,7 +1896,9 @@ both into scope in three phases. **S1** is v1 and fully specified here. **S2**
 and **FX** each get a proposal of their own before their build step (§16): this
 section fixes what they must guarantee and what they must settle, not how.
 Until a phase's proposal is accepted and its step lands, the lines it would
-book keep the disposition `out_of_scope` (§1): the scope grows only with the
+book are held back as §7 and §18.1 say — for FX, the FX-leg gate decides which
+are `out_of_scope` and which are queued for review (a model's guess); every
+other such line keeps the disposition `out_of_scope` (§1): the scope grows only with the
 code that books it, and an undesigned case is refused, not guessed.
 
 **S1 lands before anything is written** (order 7, before the writer at order
@@ -2024,12 +2029,16 @@ to the review-file specification (below).
   an equal and opposite net movement in the same currency in that settlement
   account's clearing account (the **trade predicate**), and that clearing
   account is open on the line's date — all rechecked at apply, in the
-  read-back and in recovery. An entry with the
+  read-back and in recovery. Such a match is proposed but **never
+  pre-marked**: the cash amount does not say which trade it is (a BUY of one
+  security can match a hand-written BUY of another for the same amount), so
+  the user confirms it in the review file. An entry with the
   right cash amount and no such movement — a trade written in full from the
   settlement account included — is not evidence of this trade.
 - **With no candidate**, claimed or not, an unconflicted trade line is the
   clearing-account create (pre-marked only when its trade rule has
-  `auto: true`) — unless matching is paused in the settlement account for
+  `auto: true`, and queued instead when the clearing account does not allow
+  the line's currency; a match the user chooses stays possible) — unless matching is paused in the settlement account for
   an orphaned claim (§8.2), which takes precedence over both automatic
   branches: every trade line there is queued, and the orphaned row itself is
   only rebound or rejected.
