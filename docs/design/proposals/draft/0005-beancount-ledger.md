@@ -2115,7 +2115,11 @@ to the review-file specification (below).
   statements in (the same history the FX-leg gate keeps, §7). A priced posting in any other
   commodity is treated as evidence of a trade. A line that is not a trade line and finds such a candidate is queued
   ("candidate is a trade"), so a fee of the same amount cannot take a
-  trade's entry. The reader computes this per candidate (§4.4), and it is
+  trade's entry. A line on a settlement account that is not a trade line is
+  also never pre-marked while that account holds, within the match window,
+  an entry with trade evidence that no row has claimed: a fee may already
+  be inside a trade booked by hand as one entry, so the row is queued with
+  that entry shown, never matched to it automatically. The reader computes this per candidate (§4.4), and it is
   checked afresh for every ordinary automatic match at apply, in the
   read-back and in recovery (a commodity given `isin:` since the review makes
   its entries trade evidence).
@@ -2140,7 +2144,9 @@ to the review-file specification (below).
   create of a trade line, and a create the user approved over shown
   candidates, is bound to the claim-blind candidates its review showed, per
   searched account (source and, for a transfer, each destination leg), with
-  how many entries share each content hash —
+  how many entries share each content hash, **and** to the entries with
+  trade evidence at another amount in that settlement account within the
+  match window (the screen of the no-candidate rule above) —
   an empty set included, for a trade line proposed with no candidate. If the
   set is not exactly the same at apply, the row is queued again and the rest
   of the batch goes on; a mismatch in the read-back or in recovery, after the
