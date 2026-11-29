@@ -580,7 +580,10 @@ accounts appears in two statements. Booking both sides double-books.
   FX leg is caught by the gate only through its own postings): the other side of the
   transfer is queued ("counterpart not bookable") rather than booked alone,
   since it may not represent both movements. A held-back FX leg that
-  identifies another imported account also holds every opposite-signed line
+  identifies another imported account — by its postings, or by a proposed
+  destination that currency validation discarded (a classifier's GBP-only
+  account for a EUR debit is kept as screening evidence, never as a booking
+  destination) — also holds every opposite-signed line
   of that account in its match window, in any currency, out of pre-marking:
   they are queued for the user, never paired and never given a rate. Such
   newly found counterpart evidence gives each held line a new revision, so
@@ -2490,7 +2493,8 @@ verbatim copy fails it, and the dependent row is queued.
   queued with it; the sale is queued ("earlier trade pending"). A rejected
   investment statement of the same account is a gap in lot history
   **whatever its dates** (it may hold a reversal of any earlier trade, or
-  records whose dates cannot be trusted): every sale in that account is
+  records whose dates cannot be trusted, and may cancel a purchase still
+  awaiting approval): every trade in that account, purchase or sale, is
   queued until the user clears the gap — an explicit, attended decision
   (that an admitted replacement covers it, or that it held nothing for the
   account), never cleared automatically by a later admission. A rejected
