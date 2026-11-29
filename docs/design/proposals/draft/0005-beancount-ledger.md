@@ -2318,7 +2318,11 @@ yet applied, in that statement's `balance_currency`, faces settlement
 evidence with a movement in that currency, dated on or before the closing
 date (a combined trade-and-fee entry that no exact candidate represents;
 not an S1 trade entry Autobook created that is still as written):
-reported, never failed and never satisfied by marking a line applied.
+reported, never failed and never satisfied by marking a line applied. A line
+the user has decided with that evidence shown (`s`, `x`, or a create over
+it) no longer defers on it: the user judged the entry unrelated, so the line
+counts in the balance like any line not yet applied, while the entry stays
+evidence for duplicate screening.
 
 **What the review-file specification must settle** for these rows. Its
 review-file part — the syntax and the decision semantics below — is written
