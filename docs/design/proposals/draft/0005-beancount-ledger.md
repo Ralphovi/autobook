@@ -589,9 +589,12 @@ accounts appears in two statements. Booking both sides double-books.
   Only a **rule that decides the row** — `auto: true` and not overridden by
   an ambiguity flag (§6) — can put a row out of scope through its postings;
   a rule that only proposes is treated like a model guess below. A user who
-  sees that a row is really an FX leg marks it `s` and books it by hand; a
-  skipped row returns as `?` on the next run, whose `match_existing` search
-  then offers that entry as its match (`x` rejects the line for good). A kNN or LLM proposal that its own validation
+  sees that a row queued as a possible FX leg is really one marks it `s` and
+  books it by hand; a skipped row returns as `?` on the next run, whose
+  `match_existing` search then offers that entry as its match (`x` rejects
+  the line for good). A row a deciding rule put `out_of_scope` is not in the
+  review; the user books it by hand and the next `propose` finds the entry
+  (below). A kNN or LLM proposal that its own validation
   keeps (an account whose `open` allows the line's currency, §6.3) and that
   the gate would exclude is queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
   the destination stays in review for the user to correct; `a` on it with the
@@ -1211,7 +1214,7 @@ the errors the first load reported, the first load's balance of every
 account, and the owned file's mode, owner and group as last checked before
 the exchange, and the candidate baseline of every trade-screen create and
 the settlement evidence of every settlement-account row, matched rows
-included (§18.1: the shown sets, an empty set distinct from none), the content hash
+included (§18.1: the shown sets, an empty set distinct from none), the review fingerprint
 of every trade-screen match the user confirmed, and the trade-screen inputs
 in force (the clearing accounts, retired ones included, and the full set of known currencies used at apply: statement currencies, admitted history and `known_currencies`), so recovery checks against what apply checked, not
 against a configuration changed since. It is removed only after staging is
@@ -1349,8 +1352,8 @@ ID's presence; `autobook resolve` run again checks it against the ledger as it
 stands and marks it `applied` once it passes (after the user fixed the entry);
 for a row the trade screens of §18.1 govern, the approval evidence the journal
 held (candidate baseline, settlement evidence, the entries the original
-batch created with their content hashes as written — a retry leaves one out
-of its counts only while it still has that hash — reviewed content hash,
+batch created with their review fingerprints as written — a retry leaves one
+out of its counts only while it still has that fingerprint — reviewed fingerprint,
 trade-screen inputs) is kept
 in staging with the row until it is applied or rejected, so that check is
 the original one,
@@ -1590,7 +1593,7 @@ proposals(
                                                -- row's claim, and the row returns as `?` next time
   applied_entry,                               -- set only after read-back and assertions pass:
                                                -- created: the row's proposal ID; matched: = matched_entry
-  applied_hash,                                -- the entry's content hash as validated; later checks
+  applied_hash,                                -- the entry's review fingerprint as validated; later checks
                                                -- tell an unchanged S1 entry from an edited one (§18.1)
   batch, human_correction,
   classifier_version, normaliser_version, ts
@@ -2169,7 +2172,7 @@ to the review-file specification (below).
   automatically.
   The screen runs at proposal and again at apply, in the read-back and in
   recovery, comparing the whole set with what the review showed, counts per
-  content hash included: an entry added or removed, or a changed count,
+  review fingerprint included: an entry added or removed, or a changed count,
   queues the row (at apply) or fails the batch (after the write), for a
   match as for a create, like any change in a bound candidate set below. A combined entry that no line can match (one €105
   debit in the ledger for a €100 trade and a €5 fee on the statement) is
@@ -2193,7 +2196,7 @@ to the review-file specification (below).
   recorded as `match_source = chosen` and validated like a rebind (§8.2),
   without a rebind's orphan restore on withdrawal, at apply, in the read-back and in
   recovery: the chosen entry must pass the ordinary predicate, be unclaimed
-  by another row, still have the content hash the review showed, and be the
+  by another row, still have the review fingerprint the review showed, and be the
   only entry with that identity (an identical second entry makes the choice
   ambiguous and queues the row). `decide` runs the same check under the writer
   lock before it records the choice, so a candidate edited since the review
@@ -2203,7 +2206,7 @@ to the review-file specification (below).
   create of a trade line, and a create the user approved over shown
   candidates, is bound to the claim-blind candidates its review showed, per
   searched account (source and, for a transfer, each destination leg), with
-  how many entries share each content hash, **and** to its settlement
+  how many entries share each review fingerprint, **and** to its settlement
   evidence (the settlement screen below) —
   an empty set included, for a trade line proposed with no candidate. If the
   set is not exactly the same at apply, the row is queued again and the rest
@@ -2240,7 +2243,7 @@ with the review file and its parser (step 6), since `decide` records these
 decisions; its writer part — what `apply-in` and the batch journal carry —
 with the writer (step 5, order 8, §10.2): how candidate lines are shown and
 identified, and which fields the parser checks as read-only; how
-indistinguishable candidates (equal content hashes) and candidates found
+indistinguishable candidates (equal review fingerprints) and candidates found
 only in a transfer's destination account are shown and decided; how the
 candidate set the user approved is stored with the review and referenced by
 the batch journal for recovery; how `apply-in` carries a match's mode and a
