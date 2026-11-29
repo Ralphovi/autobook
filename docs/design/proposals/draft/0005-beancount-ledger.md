@@ -2379,7 +2379,9 @@ entry first, keeping its `autobook-id`; the fresh review then shows the
 repaired entry as the row's own write and builds the baseline without it,
 copies still counted. An `m` on an `unverified` create is refused while
 its write is in the ledger: the write is undone or removed first, so a
-row never ends up both matched and created.
+row never ends up both matched and created — and `resolve` rechecks, on
+its own snapshot before validating the replacement match, that the
+original proposal ID is still absent.
 
 A trade line whose **active** clearing account (the create destination) is
 not open on the line's date is queued ("clearing account not open") and
@@ -2558,7 +2560,9 @@ to the review-file specification (below).
   compared with every saved baseline, rows being **selected in the fixed
   order** used for settlement splits (date, then proposal ID): a row is
   selected only if no already selected row's projected write changes its
-  baselines and its own write changes no already selected row's — so of
+  baselines or breaks its ordinary match predicate, and its own write does
+  neither to an already selected row (an ordinary match has no baseline but
+  must stay unique) — so of
   two conflicting rows (two A→B transfers in each other's transfer screen)
   the first is written and the second queued, to be reviewed against the
   resulting ledger; a
