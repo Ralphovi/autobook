@@ -2129,21 +2129,19 @@ to the review-file specification (below).
 - **What queues it.** Any other situation with candidates: a candidate
   without a clearing movement, a second candidate (claimed or not); and a
   conflict (above), with or without candidates. Such a row is never pre-marked and never booked automatically.
-- **What other lines may not take.** An entry with a movement in a clearing
-  account, with a posting held at cost (`{…}`), or with a priced posting
-  whose units are a commodity the ledger declares with `isin:` (or
-  `security: TRUE`, §14) metadata (a
-  security converted without cost, §14) is evidence of a trade. A priced
-  posting counts as a currency conversion (§18.3), and not as evidence, only
-  when **both** its commodity and its price's commodity are positively
-  currencies (a security on either side — `-125.00 EUR @@ 10 ACME` — makes it
-  evidence): one of the statement
-  currencies the configuration lists (§4.5), or one staging holds admitted
-  statements in (the same history the FX-leg gate keeps, §7), or the single
-  currency the `open` directive of an unimported cash account declares (an
-  account not held at cost), so a hand-written transfer to such an account
-  is recognised as a conversion. A priced posting in any other
-  commodity is treated as evidence of a trade. A line that is not a trade line and finds such a candidate is queued
+- **What other lines may not take.** An entry is **trade evidence** if any
+  of these holds: it moves a clearing account (§7, active or retired); it
+  has a posting held at cost (`{…}`); it has a posting, of any kind and with
+  or without cost or price, in a commodity the ledger declares as a security
+  (`isin:`, `ofx-secid:` or `security: TRUE` metadata, §14) — so a trade
+  booked through trading accounts, with no cost or price, still counts; or
+  it has a priced posting that is not between two **known currencies**. The
+  security declaration always wins over currency inference. A known currency
+  is one the configuration lists as a statement currency (§4.5), one staging
+  holds admitted statements in (§7), or the single currency the `open`
+  directive of an unimported cash account declares (an account not held at
+  cost and not holding a declared security), so a hand-written transfer to
+  such an account is recognised as a conversion (§18.3). A line that is not a trade line and finds such a candidate is queued
   ("candidate is a trade"), so a fee of the same amount cannot take a
   trade's entry.
 - **The settlement screen.** For **every** row of a settlement account,
@@ -2310,8 +2308,11 @@ the units the broker states as positions.
   later sale took, or a sale whose removal frees a lot a later sale would
   then take) is refused, and recovery and `autobook resolve` check the same.
   `resolve` treats a trade and **every** settlement row it is reconciled
-  with (a purchase debit and a separate fee alike) as one group: it marks
-  them applied, pending or unverified together, never part of it alone. Likewise, repairing a
+  with (a purchase debit and a separate fee alike) as one group: the rows of
+  the operation being resolved are marked applied, pending or unverified
+  together, never part of them alone; rows of that group applied in an
+  earlier batch are checked as dependencies and keep their status (a
+  failure there leaves the resolved rows unverified). Likewise, repairing a
   settlement match an applied trade depends on (§8.2's `x` or rebind on an
   orphaned row) is refused until that trade is undone.
 - **Positions are asserted** after the read-back, like the closing balance
