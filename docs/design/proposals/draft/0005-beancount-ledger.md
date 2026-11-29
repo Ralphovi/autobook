@@ -627,7 +627,11 @@ accounts appears in two statements. Booking both sides double-books.
   governs: it is a chosen match, confirmed with `m`. Nothing is written, so this is not
   booking FX before its step lands. A conversion **within one account**
   (a EUR debit and a GBP credit on the same statement) cannot be resolved
-  leg by leg under one claim: in v1 both lines are held back
+  leg by leg under one claim. v1 recognises one from the statement alone,
+  before classification: two lines of the same account, in different
+  currencies, with opposite signs and the same date (or a bank ID the
+  statement marks as a pair); without that evidence the lines are ordinary.
+  Recognised legs are held back
   (`out_of_scope`, reported) and that account's closing-balance assertion is
   deferred while they are; the FX proposal settles it (§18.3).
   The create checks of §10.3 step 3
@@ -2280,7 +2284,9 @@ to the review-file specification (below).
 - **One decision per row.** A row takes one decision; an applied row's decision changes only
   through `autobook undo` (except §8.2's orphan repair); and while matching
   is paused in a source account for an orphaned claim (§8.2), no other row
-  of that account can be matched there. A destination the user typed over
+  of that account can be matched there, nor created over shown candidates:
+  a row that would match is queued, whatever its saved decision, until the
+  orphan is rebound or rejected. A destination the user typed over
   that changes the row's candidates queues it, and the next review is
   proposed with that destination and its candidates (§7, "a user's edit
   survives"); the approval is not carried forward.
