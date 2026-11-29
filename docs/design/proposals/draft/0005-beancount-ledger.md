@@ -435,7 +435,9 @@ compatible with its remaining fields — configured now **or known from
 admitted statements' durable identities** (a source since removed from the
 configuration, whose ledger account §7 still treats as a source) — until
 its identity is established —
-the user's **attended attribution** names the one account it belongs to
+the user's **attended attribution** — once per hold: repeating it with the
+same identity is a no-op, and a **different** identity is refused once the
+hold is resolved — names the one account it belongs to
 (or, for a source not in this ledger, its fully qualified OFX identity: the
 correction is then kept against that identity and takes effect if it is
 mapped later) —
@@ -1745,7 +1747,10 @@ or `--reject ID` records it `rejected` and leaves the entry as the user's
 like the review file's `x`, so a saved reapproval can never become a write
 approval),
 never creating a second one. **For an undo**, the check is
-undo's, and only for **created** rows — an entry counts as gone only when
+undo's, and only for **created** rows — for an S1 trade create, §18.1's
+attended dependency check is repeated against the **current** ledger
+snapshot before the removal is accepted (a units leg booked since must not
+be left without its cash side) — an entry counts as gone only when
 its removal is **verified** (neither its ID nor its rendered fingerprint
 is present, and, where an edited copy cannot be ruled out, the user
 confirms attended; otherwise the journal stays open) — §18.2's S2 group check runs
@@ -2665,7 +2670,10 @@ to the review-file specification (below).
   undone.
 - **The settlement screen.** For **every** row of a settlement account,
   trade line or not, its **settlement evidence** is the set of entries in
-  that account within the match window that are trade evidence — together
+  that account within the match window that are trade evidence **or that
+  no validated claim accounts for** (a hand-booked net settlement — a €95
+  credit for a €100 sale and a €5 fee, booked as an ordinary two-posting
+  entry — is evidence for both lines though it is neither's exact match) — together
   with every **trade-evidence** entry found **directly** in the match window of another staged
   line of that account dated within this row's match window (one hop only:
   a neighbour's inherited entries are not passed on; a fee a day after the
@@ -3051,7 +3059,11 @@ restores the hold.
   in that same namespace; where the source's IDs are synthesised, no
   target identity is stable, so the outcome is never applied
   automatically: the account stays a lot-history gap until the user
-  decides each arriving candidate — so a target that arrives **after** its
+  decides each arriving candidate — and a correction carrying **no target**
+  at all (`CORRECTACTION` alone) is decided attended: the user names its
+  target's bank ID, recorded in the outcome, or records that it has none,
+  which clears the gap and keeps the correction on record so a later
+  record it could concern is shown with it, never booked silently — so a target that arrives **after** its
   correction was decided is never booked as a new trade against it.
 - **A correction is never dropped.** Dedup and the overlap rule compare
   every fact that affects booking (type, security, units, price, each
