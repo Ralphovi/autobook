@@ -620,6 +620,10 @@ accounts appears in two statements. Booking both sides double-books.
   confirms it with `m` (a chosen match, held to §18.1's chosen-match rules:
   bound to the review fingerprint of the entry, whose movements the
   review shows, and rechecked at apply, in the read-back and in recovery).
+  The user may instead decline it: `a` on the line is then a create bound
+  to exactly the candidates shown (§18.1's create-over-shown-candidates,
+  for a create the FX gate passes), so an unrelated transfer of the same
+  amount does not block the line for good.
   An early `match_existing` result is **provisional** until this gate has
   run: the gate is applied both to the matched entry's postings and to the
   postings the row's rule or classifier proposes, and if either would hold
@@ -2343,8 +2347,10 @@ to the review-file specification (below).
   whose settlement window would hold such a split is queued again, never
   rolled back after it; rows are selected in a fixed order — date, then
   proposal ID — and a row is selected only if no already selected row
-  writes a split into its window **and** its own write, if a split, enters
-  no already selected row's window; otherwise it is queued. So a conflict
+  writes a split into its settlement-evidence windows **and** its own
+  write, if a split, enters no already selected row's settlement-evidence
+  windows (the same direct and one-hop windows the screen and the
+  read-back use); otherwise it is queued. So a conflict
   between two rows, in either order, writes the first and queues the
   second, and the written set never changes a selected row's evidence): an entry
   the batch created for another row never becomes a second candidate, but
@@ -2466,15 +2472,10 @@ verbatim copy fails it, and the dependent row is queued.
   validation and stay in that replay: if an earlier row of the batch is
   queued at apply, every later sale of that commodity in the account is
   queued with it; the sale is queued ("earlier trade pending"). A rejected
-  investment statement of the same account whose period could contain an
-  event before the sale in ledger order (the earlier of its stated period's
-  start and any lot-affecting record's date on or before the sale's date,
-  the same day included; a lot-affecting record without a reliable date,
-  or with one contradicting the period, makes it count always, as does a
-  rejected statement of the account with neither a readable period nor
-  readable records) is a gap
-  in lot history: later sales in that account are queued until it is
-  admitted or the user reconciles the gap. The gain is an explicit posting.
+  investment statement of the same account is a gap in lot history
+  **whatever its dates** (it may hold a reversal of any earlier trade, or
+  records whose dates cannot be trusted): every sale in that account is
+  queued until it is admitted or the user reconciles the gap. The gain is an explicit posting.
   A booking that a later or backdated change would make select differently
   is detected, not trusted.
 - **A match is on the whole trade.** A hand-written entry resolves a line
@@ -2579,8 +2580,8 @@ verbatim copy fails it, and the dependent row is queued.
   reported while an event that affects its commodity (by name, or through
   effects not known: then every position in that investment account) and
   is not yet booked or verified is dated on or before it — whatever its review status (`s` or `x` does not end it) —
-  and while a rejected-statement gap of that account (the sale guard
-  above) could precede it, until the gap is reconciled.
+  and while that account has a rejected-statement gap (the sale guard
+  above), until the gap is reconciled.
 
 **What its proposal must settle:** how a verified hand booking of a queued
 event (a split the user books and then rejects in review) clears the
