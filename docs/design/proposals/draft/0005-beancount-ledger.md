@@ -1457,7 +1457,7 @@ validated, the difference is listed, and its revision is incremented so no old
 review can book it. Step 2 of apply never drops an `unverified` row on its
 ID's presence; `autobook resolve` run again checks it against the ledger as it
 stands and marks it `applied` once it passes (after the user fixed the entry);
-for a row the trade screens of §18.1 govern, for every match (the FX gate's inputs, §7, for an ordinary one too) and for every create bound to shown candidates (a multi-currency source, §7), the approval evidence the journal
+for **every** row the read-back checked — trade-screen rows, every match, every create subject to the FX gate (an ordinary transfer create included) and every create bound to shown candidates — the approval evidence and check inputs the journal
 held (candidate baseline, settlement evidence, the entries the original
 batch created with their review fingerprints as written — a retry leaves one
 out of its counts only while its `autobook-id` resolves to exactly one entry
@@ -2533,7 +2533,10 @@ verbatim copy fails it, and the dependent row is queued.
   that source's clearing accounts. A statement matching none or several is
   rejected whole (and is an unattributed gap, above).
 - **An explicit reversal is a correction, not a trade.** A transaction the
-  OFX marks as reversing another (`REVERSALFITID`) is held out of ordinary
+  OFX marks as reversing or correcting another (`REVERSALFITID`, or
+  `CORRECTFITID` with `CORRECTACTION` `REPLACE` or `DELETE`, a cash record
+  in an investment statement included; such a record and its target are
+  never left to cash-only reconciliation) is held out of ordinary
   booking and queued with the transaction it reverses shown, never booked as
   a fresh purchase or sale; the original it reverses, if not yet applied, is
   held out of ordinary booking with it until the user decides both. Any
