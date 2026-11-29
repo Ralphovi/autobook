@@ -260,7 +260,7 @@ Account paths are lists of components.
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates per source account in a date window, each with its content hash (§8.2). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag (§18.1: a movement in a clearing account, a posting held at cost, or a priced posting in a commodity with `isin:` metadata), so the pipeline needs no commodity directives. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a match how it was decided, and for a create approved over shown candidates the candidates it covers (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a match how it was decided, and for every trade-screen create its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN of every declared commodity. |
 
 #### 4.5 Configuration
@@ -487,8 +487,10 @@ accounts appears in two statements. Booking both sides double-books.
   qualified OFX identity is never remapped to another (exit 2). A clearing
   account is never also a source (exit 2).
   Configured **clearing accounts** (§18.1) are not transfer destinations: the
-  gate does not apply to them, and each must declare exactly one currency in
-  its `open` directive (checked at every run, exit 2). Every posting of a row into another of the user's source
+  gate does not apply to them, and each must have an `open` directive that
+  declares exactly one currency (checked at every run: a missing directive
+  or another currency list is exit 2). One that is open but not on a line's
+  date queues that line (§18.1). Every posting of a row into another of the user's source
   accounts counts — the destination and every split posting, as proposed and
   as saved, by net movement per account and currency — and is checked at
   proposal and again at apply:
@@ -910,7 +912,9 @@ check, changes nothing, staging included.
    user's own accounts (a transfer with a fee, for example): the row's split
    postings are **summed per account and currency** first (+60 and +40 to B
    are one +100 movement), that net movement is searched for in its account,
-   and a candidate queues the whole row. A counterpart the FX-leg gate
+   and a candidate queues the whole row — for a create approved over shown
+   candidates (§18.1), a candidate of any leg's search that it was not
+   approved over. A counterpart the FX-leg gate
    excludes queues the other side ("counterpart not bookable", §7) before
    any side is chosen. **Ambiguity first:** before any
    side is chosen, every created row's eligible transfer counterparts are
@@ -1141,8 +1145,9 @@ the owned file after the replace, the owned file's previous content, the path
 of the temporary file (which holds the swapped-out content after the exchange),
 the errors the first load reported, the first load's balance of every
 account, and the owned file's mode, owner and group as last checked before
-the exchange, and what recovery needs to check a create approved over shown
-candidates (§18.1). It is removed only after staging is updated.
+the exchange, and the candidate baseline of every trade-screen create
+(§18.1: the shown set, an empty set distinct from none) for recovery to
+check. It is removed only after staging is updated.
 
 **Durability.** A journal that can be lost while the exchange survives is no
 journal, and a half-written journal blocks every command without telling
@@ -1824,7 +1829,9 @@ full. The classification, privacy and review-file rules there are unchanged.
   source-account `match_existing` search before classification.
 - **`match_existing` searches the source account** and never guesses between
   candidates. The search is run at proposal, again at apply and again in the
-  read-back; exactly one candidate must remain each time. An orphaned claim
+  read-back; exactly one candidate must remain each time, except for an
+  entry the user chose (an orphan rebind, §8.2, or a match under a row the
+  trade screens queued, §18.1), which must pass the predicate, unclaimed. An orphaned claim
   pauses matching for its whole source account until the user rebinds the row
   to an entry the predicate still matches, or rejects it. Claims are per source account, so the second side of a transfer
   can match the entry the first side created.
@@ -2009,8 +2016,9 @@ to the review-file specification (below).
   candidates, is bound to the claim-blind candidates its review showed, with
   how many entries share each content hash —
   an empty set included, for a trade line proposed with no candidate. If the
-  set is not exactly the same at apply, in the read-back or in recovery, the
-  row is queued again, never booked. Every count of this section in the
+  set is not exactly the same at apply, the row is queued again and the rest
+  of the batch goes on; a mismatch in the read-back or in recovery, after the
+  write, fails the batch, which is rolled back whole (exit 6, §10.3 step 8). Every count of this section in the
   read-back and in recovery, for an automatic match too, covers only entries
   that existed before the batch: an entry the batch created for another row
   never becomes a second candidate.
@@ -2024,8 +2032,11 @@ These screens decide only whether a row may be created or matched. The
 line, trade or not: it uses the ordinary predicate with its claim and cutoff
 filters.
 
-**What the review-file specification must settle** for these rows (§10.2:
-it is written with the writer, step 8): how candidate lines are shown and
+**What the review-file specification must settle** for these rows. Its
+review-file part — the syntax and the decision semantics below — is written
+with the review file and its parser (step 6), since `decide` records these
+decisions; its writer part — what `apply-in` and the batch journal carry —
+with the writer (step 8, §10.2): how candidate lines are shown and
 identified, and which fields the parser checks as read-only; how
 indistinguishable candidates (equal content hashes) and candidates found
 only in a transfer's destination account are shown and decided; how the
