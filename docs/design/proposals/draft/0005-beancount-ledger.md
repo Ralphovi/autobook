@@ -485,7 +485,10 @@ accounts appears in two statements. Booking both sides double-books.
   error, exit 2), because dedup keys bank IDs by source account (§5); for the
   same reason a ledger account whose staging holds statements of one
   qualified OFX identity is never remapped to another (exit 2). A clearing
-  account is never also a source (exit 2).
+  account is never also a source (exit 2). A clearing account that is
+  replaced is kept in the configuration as **retired**: never a destination
+  again, but still trade evidence (§18.1), so older trades booked to it stay
+  recognisable.
   Configured **clearing accounts** (§18.1) are not transfer destinations: the
   gate does not apply to them, and each must have an `open` directive that
   declares exactly one currency (checked at every run: a missing directive
@@ -531,8 +534,8 @@ accounts appears in two statements. Booking both sides double-books.
   accepted. A change of the source configuration changes the version tuple,
   so a review written before it is refused whole (exit 3, §10.3). Under a
   still-valid tuple, a row none of whose postings was typed over and that the
-  gate now excludes (a newly admitted statement widened the account's
-  currencies) is left out and reported, and the rest of the batch goes on:
+  gate now excludes (for example, the `open` directive of an unimported
+  destination changed) is left out and reported, and the rest of the batch goes on:
   for such a row the gate is decided before §12's currency check, so it does
   not abort the file. A row with any typed-over posting that the gate
   excludes — whichever posting causes it — aborts the parse.
@@ -1988,7 +1991,9 @@ to the review-file specification (below).
   settlement account included — is not evidence of this trade.
 - **With no candidate**, claimed or not, an unconflicted trade line is the
   clearing-account create (pre-marked only when its trade rule has
-  `auto: true`).
+  `auto: true`) — unless the row holds an orphaned claim (§8.2), which takes
+  precedence over both automatic branches: such a row is only rebound or
+  rejected.
 - **What queues it.** Any other situation with candidates: a candidate
   without a clearing movement, a second candidate (claimed or not); and a
   conflict (above), with or without candidates. Such a row is never pre-marked and never booked automatically.
@@ -2098,7 +2103,9 @@ the units the broker states as positions.
   undone together),
   and recovery treats the pair the same way, like a transfer another batch
   matched (§10.5). Undoing the settlement row of a cash-only event left to the
-  cash statement returns that event to the queue.
+  cash statement returns that event to the queue. Undoing a purchase whose
+  lot a later reduction in the ledger took (by Autobook or by hand) is
+  refused, since the booking method would pick another lot for it.
 - **Positions are asserted** after the read-back, like the closing balance
   (§10.3 step 7) with units in place of cents.
 
