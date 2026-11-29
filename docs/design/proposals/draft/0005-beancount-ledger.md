@@ -423,7 +423,10 @@ and checked when a mapping is added; a correction whose identity lacks an
 optional or unestablished qualifier — `BRANCHID`, or a card statement's
 issuer (sign-on `ORG`/`FID`) — or with **no readable account ID at all**
 (which holds every configured bank, card and settlement source) holds **every** configured source
-compatible with its remaining fields until its identity is established —
+compatible with its remaining fields — configured now **or known from
+admitted statements' durable identities** (a source since removed from the
+configuration, whose ledger account §7 still treats as a source) — until
+its identity is established —
 the user's **attended attribution** names the one account it belongs to —
 which must agree with every qualifier the correction does carry (an account
 at another bank is refused, every hold left as it was) — and releases only
@@ -1101,7 +1104,10 @@ statement currency declared on the source account, the source posting
 carrying the statement amount, raw amounts summing to zero — an S2 or FX
 entry is checked instead by §18's rules (units at cost in the investment
 account against the clearing posting, per-posting currencies, exact
-weights); every other check of these steps applies to it unchanged.
+weights), and an S2 **match** by §18.2's whole-trade predicate and its
+conflicting-evidence screen, which replace the cash-amount match and
+duplicate searches at apply, read-back and recovery; every other check
+of these steps applies to it unchanged.
 
 `apply` first takes the writer lock (§10.6), then recovers any journal and
 checks the kept pre-images (§10.4, §10.6), and only then parses the review file
