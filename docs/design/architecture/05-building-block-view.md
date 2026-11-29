@@ -718,7 +718,7 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
           approved_splits,                -- create_split only: the postings as saved; what apply books
           matched_entry,                  -- match_existing: the candidate found at proposal
           released_entry,                 -- the matched_entry an undo released; audit only
-          match_source,                   -- search | rebound (the user chose it for an orphaned row)
+          match_source,                   -- search | rebound (orphaned row) | chosen (trade-screen choice, proposal 0005 §18.1)
           status,                         -- pending|approved|skipped|rejected|applied
                                           -- skipped releases the row's claim; it returns as `?` next time
           applied_entry,                  -- set only after validation: created: the proposal ID;
@@ -726,6 +726,8 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
           batch, human_correction,
           doc_id, doc_match, doc_candidates,  -- proposal 0002: linked bill, linked|weak|ambiguous|none, count
           classifier_version, normaliser_version, ts)
+
+clearing_accounts(account PK, source_account, state)  -- every clearing account ever configured; active | retired (proposal 0005 §7)
 
 transfers_pending(counterpart_account, amount, currency, window_start, window_end,
                   proposal_id)            -- first side of a cross-batch transfer

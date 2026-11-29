@@ -512,6 +512,9 @@ accounts appears in two statements. Booking both sides double-books.
   Applied rows that name it are history and do not block. A row that names
   a retired account and becomes pending again (an undo) is proposed afresh;
   the retired account is never its destination, so it is queued for the user.
+  It stays a trade line: without an active clearing account for its source
+  it cannot be created at all (only matched or rejected), and it never falls
+  back to ordinary classification.
   Configured **clearing accounts** (§18.1) are not transfer destinations: the
   gate does not apply to them, and each must have an `open` directive that
   declares exactly one currency (checked at every run: a missing directive
@@ -1332,7 +1335,11 @@ that does not becomes **`unverified`**: its entry is present but not
 validated, the difference is listed, and its revision is incremented so no old
 review can book it. Step 2 of apply never drops an `unverified` row on its
 ID's presence; `autobook resolve` run again checks it against the ledger as it
-stands and marks it `applied` once it passes (after the user fixed the entry),
+stands and marks it `applied` once it passes (after the user fixed the entry);
+for a row the trade screens of §18.1 govern, the approval evidence the journal
+held (candidate baseline, reviewed content hash, trade-screen inputs) is kept
+in staging with the row until it is applied or rejected, so that check is
+the original one,
 or `--reject ID` records it `rejected` and leaves the entry as the user's,
 never creating a second one. **For an undo**, the check is
 undo's, and only for **created** rows: one whose entry is absent is returned
@@ -1559,7 +1566,8 @@ proposals(
   rule_id,
   matched_entry,                               -- match_existing: the candidate found at proposal, its
                                                -- autobook-id if it has one, else its content hash
-  match_source,                                -- search | rebound (the user chose it, §8.2)
+  match_source,                                -- search | rebound (orphan rebind, §8.2) | chosen (a
+                                               -- trade-screen choice, §18.1: withdrawing it restores no orphan)
   revision,                                    -- incremented on every re-proposal of the row
   released_entry,                              -- the matched_entry an undo released; audit only, claims nothing
   status,                                      -- pending|approved|skipped|rejected|applied|unverified
@@ -1570,6 +1578,11 @@ proposals(
                                                -- created: the row's proposal ID; matched: = matched_entry
   batch, human_correction,
   classifier_version, normaliser_version, ts
+)
+
+clearing_accounts(
+  account,                                     -- PK; every clearing account ever configured (§7)
+  source_account, state                        -- its settlement source; active | retired
 )
 
 transfers_pending(
@@ -2099,7 +2112,8 @@ to the review-file specification (below).
   (also a trade written without a clearing posting), create it over the
   candidates shown (to the clearing account for a trade line, to its own
   destination otherwise), skip or reject it. A match the user **chose** is
-  validated like a rebind (§8.2) at apply, in the read-back and in
+  recorded as `match_source = chosen` and validated like a rebind (§8.2),
+  without a rebind's orphan restore on withdrawal, at apply, in the read-back and in
   recovery: the chosen entry must pass the ordinary predicate, be unclaimed
   by another row, still have the content hash the review showed, and be the
   only entry with that identity (an identical second entry makes the choice
