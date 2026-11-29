@@ -2381,7 +2381,10 @@ copies still counted. An `m` on an `unverified` create is refused while
 its write is in the ledger: the write is undone or removed first, so a
 row never ends up both matched and created — and `resolve` rechecks, on
 its own snapshot before validating the replacement match, that the
-original proposal ID is still absent.
+original write is still gone — neither its proposal ID nor an entry with
+its recorded rendered fingerprint is present (an editor may strip the
+`autobook-id` and leave the postings); if its removal cannot be
+established, the row stays `unverified`.
 
 A trade line whose **active** clearing account (the create destination) is
 not open on the line's date is queued ("clearing account not open") and
