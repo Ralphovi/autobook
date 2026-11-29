@@ -1758,7 +1758,7 @@ does not guess.
 | Account names | Beancount allows letters (umlauts included), digits and dashes, and each component must start with a capital or a digit. Spaces and punctuation must go. The converter proposes a rename table; it must be one-to-one. |
 | Top-level accounts outside the five roots | Opening-balance and Imbalance accounts sit at the top level in GnuCash and must move under a root. |
 | Transactions on the Imbalance account | Carry them to an explicit account, resolve them in GnuCash first, or hand them to Autobook as pending lines (see *Open questions*). |
-| Securities | Every security commodity carries its ISIN as `isin:` metadata or, where it has none (privately issued shares), `security: TRUE`; S1's trade screen (§18.1) relies on either, and S2 on the ISIN. Hold at cost with lots, which needs a booking method and gain postings GnuCash never recorded; or hold without cost and convert at each transaction's total price, which reproduces GnuCash's values exactly where the loaded weight equals the total (§18: a total price that does not divide exactly loads slightly off without an error); a transaction where it does not is listed in the decision file and needs another representation, or the conversion fails. S2 (§18.2) reduces lots that exist in the ledger, so an account whose units S2 is to book must be held at cost, with each commodity's ISIN as `isin:` metadata. |
+| Securities | Every security commodity carries its ISIN as `isin:` metadata or, where it has none (privately issued shares), `security: TRUE`; S1's trade screen (§18.1) relies on either; S2 identifies it by the ISIN or by a declared `ofx-secid:` (§18), so a security without an ISIN carries one of those for S2. Hold at cost with lots, which needs a booking method and gain postings GnuCash never recorded; or hold without cost and convert at each transaction's total price, which reproduces GnuCash's values exactly where the loaded weight equals the total (§18: a total price that does not divide exactly loads slightly off without an error); a transaction where it does not is listed in the decision file and needs another representation, or the conversion fails. S2 (§18.2) reduces lots that exist in the ledger, so an account whose units S2 is to book must be held at cost, with each commodity's ISIN as `isin:` metadata. |
 | Splits with a value but a zero amount | GnuCash allows a split worth an amount in the transaction currency with zero units of the account's own commodity. Beancount cannot express it; each pattern needs a target. |
 | Reconcile state, `online_id`, memo | Drop, or keep as posting metadata. `online_id` should be kept: it is the bank's ID for lines already booked, and dedup can use it. |
 | Placeholder and unused accounts | Open them, or leave them out. Open dates come from first use. |
@@ -2158,10 +2158,12 @@ to the review-file specification (below).
   apply) or fails the batch (after the write), like any change in a bound
   candidate set below. A combined entry that no line can match (one €105
   debit in the ledger for a €100 trade and a €5 fee on the statement) is
-  resolved by the user, never by Autobook, which does not edit the entry:
-  the user splits it by hand into entries the lines match, and the next run
-  offers those as matches; until then both rows stay queued and the
-  closing-balance check stays deferred. The reader computes this per candidate (§4.4), and it is
+  resolved by the user, never by Autobook, which does not edit the entry.
+  Both rows stay queued, and the closing-balance check deferred, until the
+  user decides: if the entry does represent both lines, the user splits it
+  by hand into entries the lines match and the next run offers those as
+  matches; if the user judges it unrelated, `a` over the shown evidence
+  books the line like any create over shown candidates (below). The reader computes this per candidate (§4.4), and it is
   checked afresh for every ordinary automatic match at apply, in the
   read-back and in recovery (a commodity given `isin:` since the review makes
   its entries trade evidence).
