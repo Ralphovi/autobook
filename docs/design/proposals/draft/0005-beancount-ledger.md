@@ -1609,7 +1609,10 @@ in staging with the row until it is applied or rejected, so that check is
 the original one (settlement windows, and the FX gate from the current
 configuration and staging, are derived again, as at apply, and compared
 with the saved evidence and per-leg results),
-or `--reject ID` records it `rejected` and leaves the entry as the user's,
+or `--reject ID` records it `rejected` and leaves the entry as the user's
+(giving every row it rejects, the whole S2 group included, a new revision,
+like the review file's `x`, so a saved reapproval can never become a write
+approval),
 never creating a second one. **For an undo**, the check is
 undo's, and only for **created** rows: one whose entry is absent is returned
 to `pending` exactly as a successful undo would (`applied_entry` cleared,
@@ -1849,6 +1852,15 @@ proposals(
                                                -- tell an unchanged S1 entry from an edited one (§18.1)
   batch, human_correction,
   classifier_version, normaliser_version, ts
+)
+
+correction_holds(
+  ofx_identity,                                -- PK part; the qualified OFX identity (§4.5), kept
+                                               -- even when no ledger account is mapped yet
+  ledger_account,                              -- NULL until mapped; set when a mapping is added
+  checksum, ts                                 -- the rejected file that raised it; the hold
+                                               -- survives any later rejection of that file and has
+                                               -- no clearing path in v1 and S1 (§5)
 )
 
 clearing_accounts(
