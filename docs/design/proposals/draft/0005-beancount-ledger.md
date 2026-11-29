@@ -599,9 +599,12 @@ accounts appears in two statements. Booking both sides double-books.
   the gate would exclude is queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
   the destination stays in review for the user to correct; `a` on it with the
   account unchanged aborts the parse (exit 5).
-  A leg the user has already booked by hand (with a price) resolves through
-  `match_existing` like any hand-written entry. Nothing is written, so this
-  is not booking FX before its step lands. The create checks of §10.3 step 3
+  A leg the user has already booked by hand (with a price) is offered as a
+  match to that entry, but **never matched automatically**: one account's
+  movement does not show which conversion it is (two crossed transfers each
+  look valid), so the review shows both movements of the entry and the user
+  confirms it (a chosen match, §18.1). Nothing is written, so this is not
+  booking FX before its step lands. The create checks of §10.3 step 3
   (the other account's currency, the raw sum) do not apply to a matched row,
   which writes nothing; it is validated, like every matched row, by running
   its match predicate again. Every `propose` run repeats the
@@ -2295,8 +2298,10 @@ the units the broker states as positions.
   on the same commodity in that account is staged but not applied and not
   earlier in the same batch (a queued sale or purchase), since it could
   change which lots the sale takes — earlier rows of the batch are accounted
-  for by the batch's own ledger-order replay (§18); the
-  sale is queued ("earlier trade pending"). The gain is an explicit posting.
+  for by the batch's own ledger-order replay (§18), but only rows that pass
+  validation and stay in that replay: if an earlier row of the batch is
+  queued at apply, every later sale of that commodity in the account is
+  queued with it; the sale is queued ("earlier trade pending"). The gain is an explicit posting.
   A booking that a later or backdated change would make select differently
   is detected, not trusted.
 - **A match is on the whole trade.** A hand-written entry resolves a line
