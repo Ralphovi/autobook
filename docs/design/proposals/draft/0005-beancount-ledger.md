@@ -618,9 +618,11 @@ accounts appears in two statements. Booking both sides double-books.
   transfer into a multi-currency account the user booked by hand): it is
   confirmed with `m` as a chosen match, never matched automatically. The
   restriction is checked again for every **ordinary** match too, at apply,
-  in the read-back and in recovery: one whose entry has become
-  multi-currency since the review (an edit that keeps its `autobook-id` and
-  its source movement) queues the row. Where a candidate both passes the
+  in the read-back and in recovery, by running the full gate again on the
+  candidate's postings and on the row's proposed postings: a match the gate
+  would now hold back (its entry gained a currency, or its counterpart was
+  moved into a multi-currency account, by an edit that keeps its
+  `autobook-id` and source movement) queues the row. Where a candidate both passes the
   trade predicate (§18.1) and moves more than one currency, this rule
   governs: it is a chosen match, confirmed with `m`. Nothing is written, so this is not
   booking FX before its step lands. The create checks of §10.3 step 3
@@ -1077,7 +1079,9 @@ check, changes nothing, staging included.
    - Every **created** row's proposal ID appears exactly once, with the
      approved date, accounts, and amounts with their currencies (each posting's
      amount and currency compared together), and with exactly one posting in its
-     source account: the source posting, carrying the statement amount.
+     source account: the source posting, carrying the statement amount. In
+     v1 no created posting may load with a cost or a price (a plugin that
+     adds one, even an equal one on both sides, rolls the batch back).
    - A **matched** row wrote nothing, so its ID is not looked for. Its
      search, run again on the reloaded ledger, must still find exactly one
      candidate, and it must be the row's `matched_entry` (for a chosen
