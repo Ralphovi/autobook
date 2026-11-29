@@ -1059,10 +1059,13 @@ check, changes nothing, staging included.
    account, or a split posting other than `.0` in it, would net the account
    to zero and hide the bank movement. For a matched row, the **search is run again**
    against the ledger as loaded in step 1: exactly one candidate must remain,
-   and it must be the row's `matched_entry`, whose canonical identity
-   resolves to exactly one entry in the whole ledger (not just the window;
-   part of the shared match predicate, §8.2, so at proposal, apply,
-   read-back and recovery alike); the account must have no orphaned
+   and it must be the row's `matched_entry`; to **accept** the match, its
+   canonical identity must also resolve to exactly one entry in the whole
+   ledger (not just the window), at proposal, apply, read-back and recovery
+   alike. This is a condition on accepting a match, **not** part of the
+   candidate predicate: entries sharing an identity stay candidates, so
+   they still queue a create as duplicate evidence and can never let it
+   through; the account must have no orphaned
    claim. For a **chosen match** (§8.2), the recorded entry must
    pass the match predicate and be unclaimed by another row; it need not be
    the only candidate. **Every created row**
