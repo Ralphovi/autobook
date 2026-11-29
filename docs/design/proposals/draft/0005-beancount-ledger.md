@@ -1225,7 +1225,9 @@ account, and the owned file's mode, owner and group as last checked before
 the exchange, and the candidate baseline of every trade-screen create and
 the settlement evidence of every settlement-account row, matched rows
 included (§18.1: the shown sets, an empty set distinct from none), the review fingerprint
-of every chosen match and confirmed trade match, and the trade-screen inputs
+of every chosen match and confirmed trade match, the review fingerprint of
+every entry the batch creates as written (so recovery and `resolve` can
+tell which created entry an editor changed), and the trade-screen inputs
 in force (the clearing accounts, retired ones included, and the full set of known currencies used at apply: statement currencies, admitted history and `known_currencies`), so recovery checks against what apply checked, not
 against a configuration changed since. It is removed only after staging is
 updated.
