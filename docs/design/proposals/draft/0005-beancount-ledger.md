@@ -236,7 +236,6 @@ starts an editor or another program.
 | `autobook apply --from FILE` | `decide`, then book the approved rows: write, read back, assert | **write** |
 | `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` — except a batch holding an S1 trade create, whose confirmation `--yes` cannot bypass (§18.1): non-interactively it refuses without writing | **write** |
 | `autobook resolve BATCH --keep-current` | Clear an interrupted batch's journal while keeping the user's version of the owned file; check each row against the ledger as it stands (§10.4); `--dry-run` lists only | writes staging and the journal directory, never the ledger |
-| `autobook attribute HOLD ACCOUNT` | Record the attended attribution of a correction hold (§5): `autobook status` lists each hold with its ID and bindings; this names the one ledger account — or, for a source outside this ledger, the fully qualified OFX identity — the correction belongs to (refused unless it agrees with every qualifier the correction carries) and releases the other, provisional bindings; the attributed account stays held | writes staging (under the writer lock) |
 | `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |
 | `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed. | read |
 | `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |
@@ -271,7 +270,7 @@ Account paths are lists of components.
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates in a date window for every searched account (a source account and, for a transfer, each destination leg), each with its **claim key** (§8.2: the entry's `autobook-id` if it has one, else its content hash), its content hash and its review fingerprint (§18.1, what approvals bind to), **claim-blind**: the pipeline applies claims for ordinary matching, and the trade screens of §18.1 see claimed entries too. For every source account **and every searched destination leg into one of the user's accounts** (an unimported one included), also the raw material of §7's **amount-independent transfer screen** in each line's window: every movement **in each searched account's own sign and currency** (the row's net movement in that account: a credit in the destination of a debit line) at any amount, in an entry carrying an `autobook-id`, as a **list of occurrences** (each
 with its `autobook-id`, review fingerprint and the ID's ledger-wide count,
 so a copied entry is never collapsed into one) — raw and claim-blind; the reader does not decide an entry's origin: the pipeline joins the IDs to staging (which source line's row created it) and applies the account-and-currency claims, "not yet matched there", before it captures the review baseline and when it rebuilds it, so the review shows and binds the same set apply checks. For every settlement account, also its **settlement-window evidence**: every entry in the window that moves the settlement account — trade evidence or ordinary — at any amount, claim-blind, independent of the exact-match filter (§18.1's settlement screen). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag, exactly as §18.1 defines it ("What other lines may not take"), evaluated on typed inputs the pipeline passes in (the clearing accounts recorded for each source, active and retired, and the known currencies), never by reading staging itself, so the pipeline needs no commodity directives. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for every `unverified` write whose hard hold applies (§8.2), its ID, rendered fingerprint, original postings and match windows, also journaled, and every `unverified` **match** claim by its canonical entry identity **with the matched entry's original postings and match windows** (a hand-written entry an `unverified` row matched: its hold covers every account and leg, §8.2), also journaled and kept on the row for retries, so the writer enforces both its original and current footprints without reading staging; for every claim a duplicate or closing-balance screen relies on, the claiming row's last validated fingerprint of the claimed entry (§8.2: a claim hides evidence only while the entry is unchanged), also journaled; for §7's amount-independent screen, each candidate entry's **origin** (the staged source account and line whose row created it, by `autobook-id`) and the current claims on it per account and currency, typed inputs from staging, also journaled, so read-back and recovery rebuild the screen without inferring provenance from postings; for the closing-balance check, the current correction holds (§5), the direct and one-hop settlement-evidence windows of **every** unapplied line the assertion examines (rejected lines included, not only the rows being applied), also journaled, and every recorded "unrelated" judgement of the account's unapplied lines, rejected rows included (§18.1), also journaled; the claim key and `applied_hash` of every earlier S1 entry the settlement screen exempted; for every row subject to §7's amount-independent transfer screen, that screen's reviewed (canonical identity, review fingerprint) multiset, an empty one included; the per-leg FX gate results the review showed (`reviews.gate_results`, §7), kept in the journal and on `unverified` rows, so `resolve` tells an approved warning from a new one; for every settlement-account row the search windows its settlement screen used at review (its own and each neighbouring staged line's, §18.1); apply derives the windows again from **current** staging under the writer lock (a newly admitted neighbour adds its window), compares the evidence found with the saved review, and journals those apply-time windows for recovery; the clearing-account registry (every clearing account per source, active and retired, §7), so apply, read-back and recovery run the same trade-evidence screen, persisted in the journal; the FX gate's inputs (§7: the row's proposed postings, the source mappings and each account's statement-currency union and known currencies), so the writer reruns the gate on its snapshot and at read-back; for a match how it was decided, its canonical identity and, for a chosen match or a confirmed trade match, separately the review fingerprint the review showed; for every settlement-account row, match or create, the settlement evidence its review showed (an empty set distinct from none), and for every trade-screen create and every create on a multi-currency source account its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity (with the original typed identifier it was resolved from, ISIN or `ofx-secid`, also journaled, so apply and recovery re-resolve the binding, §18.2), cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a match how it was decided and its canonical identity; for a trade create its expected clearing account; and **every check input** apply, read-back and recovery need, so the writer never reads staging: the approval baselines the review showed (§18.1, an empty set distinct from none), the per-leg FX gate results and the gate's inputs (§7), the clearing-account registry (§7), the claims and claim fingerprints the screens rely on (§8.2), the holds in force (§5, §8.2) and the closing-balance inputs of step 7 (§10.3). All of them are journaled. The field-by-field list is fixed by the `apply-in` specification before the writer is built (§16). From S2 and FX also units, commodity with its original typed identifier, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN and any declared `ofx-secid:` of every declared commodity. |
 
 #### 4.5 Configuration
@@ -343,9 +342,7 @@ so a checksum's admission always covers exactly one statement. Every
 rejection, this one included, still scans **every** readable statement of
 the file — and every intact transaction record of a statement that is
 itself incomplete or truncated — for cash correction markers and records
-their holds (§5, below; with the account qualifiers it can recover, or
-under the unattributed-hold rule when it cannot) before stopping; no line
-is staged.
+their holds (§5, below) before stopping; no line is staged.
 Every decision is recorded in `statements` with the file's checksum. Handing
 over a file that was already **admitted** changes nothing. A file that was
 **rejected** is checked again from the start, so a statement rejected for a
@@ -357,115 +354,51 @@ when the configuration says the IDs are bank-supplied. A bank ID that occurs
 twice **within one statement** rejects the statement whole ("duplicate bank ID
 in the statement"): the two lines would collide on one staging key. A later statement that
 repeats a bank ID reuses its proposal only if the date, amount and currency
-agree — and, for an investment record (S2), **every booking fact** §18.2's
-correction rule lists (type, security, units, price, each charge) **and
-its correction or reversal marker, action and target** — a repeat that adds
-or changes one is a conflict that rejects the statement whole and records a
-lot-history gap for the account, never reused under the original's key, so
-an approval of the original cannot survive — so a
-reissued purchase keeping its FITID and total but changing units or
-security is a conflict, never a reuse; a different memo is recorded but is
-not a conflict. A line's **currency** is the statement's `CURDEF` unless
-the line's own `CURRENCY` aggregate overrides it; `ORIGCURRENCY` is
-metadata about the original charge and never changes the posted amount's
-currency (fixtures cover both forms). If any of the three
-differs, the bank changed a fact, and the whole statement is rejected
-("conflicting line for a known bank ID") for the user to resolve; a
-correction is never silently dropped. Otherwise the ID is
-synthesised by the converter (a hash of date, memo and amount, so two
-identical card payments on one day collide) and is not trusted as an identity:
-the line takes the key `(statement checksum, ordinal)` and the overlap rule
-decides whether a later statement repeats it. The overlap rule compares lines
-count-aware on `(post_date, amount, currency, raw_memo)`: proposal 0002 §3.4's
-tuple plus the **currency**, since an account may hold several and the same
-number in another currency is a different line. Overlap is likewise
-judged **per currency**: two statements overlap only in a currency both
-**cover** — a statement covers its declared currency (`CURDEF`) and every
-currency it states a balance in, so an empty EUR statement still covers
-EUR; a currency only **observed** on a line is not covered: such lines are
-still checked as possible repeats (count-aware, as above), and, in
-**either arrival order** — after the bank-ID rule has matched what it can
-(with bank-supplied IDs the covering statement must contain the observed
-line's FITID — the same ID with the same date, amount and currency is the
-same line, a memo change only recorded; tuple matching is used only for
-synthesised IDs, so two lines with different FITIDs are never collapsed)
-and only for the lines it leaves — a statement that **covers** that currency over
-the same dates must account for each of them — a later covering statement
-for the observed lines already staged, and a later observing statement's
-lines against the covering statement already staged (count-aware: an observed GBP line with no counterpart in
-the covering GBP statement — £10 against £11 — rejects the incoming statement
-whole), but its other lines in that currency are not required to have
-been staged; and where two overlapping statements both only **observe** a
-currency (neither covers it) and the source's line IDs are **synthesised**,
-neither can show whether their lines in it are the same or distinct (two
-£10 fees on one day, or one fee reported twice), so **any** observed line
-in that currency in the overlapping period rejects the incoming statement
-whole (with **bank-supplied** IDs the bank-ID rule decides first: the same
-ID with the same date, amount and currency is a repeat, distinct IDs are
-distinct lines) — so
-separate EUR and GBP statements for one month are both admitted. Unit-only investment events (S2), which carry no
-cash currency, are compared separately, count-aware on **every fact that
-affects booking** (§18.2's correction rule governs: type, date, security,
-units, ratio or before-and-after units of a split, cost-basis effect, and
-any reversal or correction link with its action and target), across every
-overlapping statement of the account whatever its cash currencies; a
-repeat differing in any of them is not reused, and an unresolved overlap
-rejects the statement whole. A **cash-bearing** investment record is
-compared on the same full facts in addition to the cash tuple above, and,
-like a unit-only event, across every overlapping statement of the account
-**whatever its cash currency** (a reissue that changes a trade's cash
-currency is still a possible repeat, and an unresolved one rejects the
-statement), so a corrected purchase with the same total and memo but other
-units or security is never reused as a repeat, and never staged twice.
+agree (an investment record must agree on every booking fact, its
+correction marker included, §18.2); a different memo is recorded but is not
+a conflict. If any differs, the bank changed a fact, and the whole statement
+is rejected ("conflicting line for a known bank ID") for the user to
+resolve; a correction is never silently dropped. A line's **currency** is
+the statement's `CURDEF` unless the line's own `CURRENCY` aggregate
+overrides it; `ORIGCURRENCY` describes the original charge and never
+changes it. Otherwise the ID is synthesised by the converter (a hash of
+date, memo and amount, so two identical card payments on one day collide)
+and is not trusted as an identity: the line takes the key `(statement
+checksum, ordinal)` and the overlap rule decides whether a later statement
+repeats it. The overlap rule compares lines count-aware on `(post_date,
+amount, currency, raw_memo)`: proposal 0002 §3.4's tuple plus the
+**currency**, since an account may hold several and the same number in
+another currency is a different line.
+
+**Overlap is judged per currency.** Two statements overlap only in a
+currency both **cover** — a statement's `CURDEF` and every currency it
+states a balance in — so separate EUR and GBP statements for one month are
+both admitted. A currency merely **observed** on a line is not covered, and
+fails closed: in either arrival order, a statement that covers it over the
+same dates must contain each observed line (by bank ID where the IDs are
+bank-supplied, count-aware by the tuple otherwise), and where two
+overlapping statements only observe a currency and the IDs are
+synthesised, any observed line in it rejects the incoming statement, since
+neither can show whether two such lines are one. Investment records are
+compared across every overlapping statement of the account, whatever their
+cash currency, on every booking fact (§18.2).
 
 **Cash-statement corrections are rejected.** A bank, card or settlement
 statement holding a line the OFX marks as correcting or reversing another
-(`CORRECTFITID` or `CORRECTACTION`, either alone even if the other is
-missing, or `REVERSALFITID` — checked before
-deduplication, so a repeated bank ID that gains such a marker counts too)
-is **rejected whole**, its reason recorded, and checked again when handed
-over again: v1 and S1 do not support corrections (how a resolved `DELETE`
-or `REPLACE` changes the lines a balance is checked against is undesigned,
-so it is refused, not guessed). The user books the correction by hand; a
-later specification may admit them. The rejection also **holds the
-source** ("correction pending", recorded in staging against the
-qualified OFX identity even when no ledger account is mapped to it yet,
-and checked when a mapping is added; a correction whose identity lacks an
-optional or unestablished qualifier — `BRANCHID`, or a card statement's
-issuer (sign-on `ORG`/`FID`) — or with **no readable account ID at all**
-(which holds every configured bank, card and settlement source) holds **every** configured source
-compatible with its remaining fields — configured now **or known from
-admitted statements' durable identities** (a source since removed from the
-configuration, whose ledger account §7 still treats as a source) — until
-its identity is established —
-the user's **attended attribution** — once per hold: repeating it with the
-same identity is a no-op, and a **different** identity is refused once the
-hold is resolved — names the one account it belongs to
-(or, for a source not in this ledger, its fully qualified OFX identity: the
-correction is then kept against that identity and takes effect if it is
-mapped later) —
-which must agree with every qualifier the correction does carry (an account
-at another bank is refused, every hold left as it was) — and releases only
-the other, provisional bindings — recorded in staging as
-the correction's resolved identity, and honoured when the rejected file is
-handed over again (still rejected) and when a compatible mapping is added,
-so neither puts a released source back on hold; the attributed
-account's hold itself is the correction's and stays, with no clearing
-path): every line of that
-source, staged before or after (a target may arrive after its correction),
-gets a new revision and is held out of booking, **and so is every create
-from another source with a posting into the held account** (a transfer
-credit or a split leg, at proposal and at apply), and the source's
-closing-balance assertions are deferred and reported. In v1 and S1 the
-hold has **no clearing path** — a later admission does not lift it, and
-neither does any review decision — because what a resolved `DELETE` or
-`REPLACE` does to the lines and balances is exactly what is undesigned; a
-source whose bank issues corrections is booked by hand until the
-specification that admits corrections (an open question, below) defines
-how the hold is cleared. For S2, a rejected statement of a
-settlement source whose clearing account an investment account uses is a
-lot-history gap for that account (§18.2). Investment statements follow
-§18.2's reversal and correction rule instead.
+(`CORRECTFITID` or `CORRECTACTION`, either alone, or `REVERSALFITID`;
+checked before deduplication, and in every intact record of a file
+rejected for another reason) is **rejected whole** and checked again when
+handed over again: how a `DELETE` or `REPLACE` changes the staged lines
+and the balances is undesigned, so it is refused, not guessed, and the
+user books the correction by hand. The rejection also **holds the
+source** in staging: its lines, and creates from other sources into its
+account, are held out of booking and its closing-balance assertions are
+deferred, with **no clearing path in v1 and S1**. A correction whose
+source cannot be fully identified holds every source it could belong to.
+How such holds are recorded, attributed and cleared is an open question
+(below). For S2, such a rejected settlement statement is a lot-history gap
+for the investment account its clearing account serves (§18.2);
+investment statements follow §18.2 instead.
 
 **Membership.** A line repeated by a later statement keeps its one proposal,
 but belongs to both statements. `statement_lines` records every admitted
@@ -924,20 +857,11 @@ claimed by an `unverified` row is a **hard hold**: it queues every create
 whose screen it enters, **and every match to it** (a transfer's second side
 matching an `unverified` first-side write waits), and no approval over shown
 candidates — however exactly the baseline matches — overrides it, until its
-conflict is resolved. The hold follows the write, not just its ID: an
-entry with the write's recorded rendered fingerprint is held even if its
-`autobook-id` was removed, and while the write cannot be located at all,
-every match and create that could be its counterpart waits for an attended
-resolution — in **every** account its journaled postings touch (the source,
-each destination and split leg), within the journaled match windows, at
-any amount (an edit may have changed it). An `unverified` write that is
-still locatable but **edited** holds both footprints — its journaled
-postings and windows and its current ones — so an edit moving it out of
-the other side's window does not release that side. The same holds for an
-`unverified` **match** to a hand-written entry: its original postings and
-windows are kept, and if its identity stops resolving (an edited narration
-or date), the hold stays on every account those postings touch until an
-attended resolution.
+conflict is resolved. The hold follows the write or the matched entry, not
+just its ID: an edit, a removed `autobook-id` or a lost identity never
+releases it — while it cannot be located, every possible counterpart waits
+for an attended resolution (the footprints it covers: the recovery
+specification, §10.4).
 
 **Claims are per source account** — and, on a source account whose
 statements carry more than one currency, per account **and currency** of the
@@ -1565,20 +1489,10 @@ the owned file after the replace, the owned file's previous content, the path
 of the temporary file (which holds the swapped-out content after the exchange),
 the errors the first load reported, the first load's balance of every
 account, and the owned file's mode, owner and group as last checked before
-the exchange, and the candidate baseline of every trade-screen create and
-of every create on a multi-currency source account (§7), and
-the settlement evidence of every settlement-account row, matched rows
-included (§18.1: the shown sets, an empty set distinct from none), with the
-claim key and `applied_hash` of every earlier S1 entry the screen exempted
-(also passed in `apply-in`), so an exempt entry edited since is told apart, the review fingerprint
-of every chosen match and confirmed trade match, the review fingerprint of
-every entry the batch creates as written (so recovery and `resolve` can
-tell which created entry an editor changed), and the trade-screen inputs
-in force (the clearing accounts, retired ones included; the full set of known currencies used at apply: statement currencies, admitted history and `known_currencies`; and the per-account inputs of the FX-leg gate: each ledger account's source mapping and the currency union §7 used for it), so recovery checks against what apply checked, not
-against a configuration changed since. As a rule, the journal holds a copy
-of **every check input `apply-in` carries** (§4.4), the lists above being
-examples: among them each row's original proposed postings and the
-settlement screen's search windows, neighbours' included. It is removed only after staging is
+the exchange, and a copy of **every check input `apply-in` carries** (§4.4:
+approval baselines, claims, holds, gate and trade-screen inputs), so
+recovery checks against what apply checked, not against a configuration
+changed since. It is removed only after staging is
 updated.
 
 **Durability.** A journal that can be lost while the exchange survives is no
@@ -1698,87 +1612,42 @@ attended and under the writer lock, is the one way to clear a journal while
 keeping the user's version of the owned file. It records every version it
 holds as a pre-image (`kind = conflict`), leaves the owned file as it is, and
 treats nothing as validated because its proposal ID is present. It branches
-on the journal's operation. **For an apply**, each of the
-batch's rows is checked against the current ledger as the read-back would,
-on the **first** `resolve` as on every retry also rerunning trade
-recognition under the current rules (a changed result invalidates the
-approval, below) (its ID exactly once, the approved date, accounts, amounts and currencies;
-for a matched row, the predicate). Rows are marked `applied` only if, in
-addition, the batch assertions hold against the ledger as it stands: no load
-error that the journal's first load did not report, every kept pre-image
-unchanged, and, from S2, the applicable position assertions (§18.2, with
-its deferral rules, evaluated against the **proposed** result: rows of the
-atomic resolve group that pass their read-back checks count as verified and
-reconciled for them, as §10.3 step 7 does for cash balances). If the assertions fail, every row of the batch becomes
-`unverified`, whatever its own check said. A row
-that does not becomes **`unverified`**: its entry is present but not
-validated, the difference is listed, and its revision is incremented so no old
-review can book it. Step 2 of apply never drops an `unverified` row on its
-ID's presence; `autobook resolve` run again checks it against the ledger as it
-stands and marks it `applied` once it passes (after the user fixed the entry)
-— and never while a current correction hold (§5) covers its source or an
-account it posts into, which `resolve` checks first on every run;
-for **every** row the read-back checked — trade-screen rows, every match, every create subject to the FX gate (an ordinary transfer create included) and every create bound to shown candidates — the approval evidence and check inputs the journal
-held (candidate baseline, settlement evidence, the entries the original
-batch created with their review fingerprints as written — a retry leaves one
-out of its counts only while its `autobook-id` resolves to exactly one entry
-with that fingerprint — or, after a reapproval (§18.1), with the repaired
-entry's fingerprint the reapproval recorded, the journaled one kept for
-audit — (a verbatim copy counts as evidence) **and** its own
-row is still unresolved or applied: the exemptions are recomputed from the
-current row statuses and claims on every retry, so a sibling the user
-rejected with its entry left counts again, and a sibling still
-`unverified` is **never** left out: its write is a hard hold (§8.2), applied
-before any exclusion, so the row being resolved stays `unverified` while it
-lasts — unless both are resolved **jointly**: the atomic commit set is the
-smallest set of rows that hold each other — built before **any** row is
-finalized, on the first `resolve` as on every retry, from the batch's rows
-whether yet `unverified` or not (siblings whose
-writes **or matched entries** are each other's hard hold — both legs of a
-hand-written FX transfer claiming one entry included, together with §18.2's S2 reconciliation
-groups they belong to); `resolve` checks that set together, which lifts only the `unverified` hard hold
-between them — every screen keeps its own exclusions exactly as at
-read-back (§18.1: a sibling's write is left out only where it is claimed,
-and a sibling's split stays settlement evidence for other rows) — and
-commits that set only if every read-back check and assertion passes for
-all of its rows, while a row outside it fails or passes on its own (a
-changed baseline is a row failure, §18.1), so two valid same-amount trades never
-block each other for good — reviewed fingerprint,
-trade-screen inputs) is kept
-in staging with the row until it is applied or rejected, so that check is
-the original one (trade recognition under the current rules — a changed
-result, such as a trade rule added since that now requires the clearing
-account, invalidates the approval and gives the row a new revision, so it
-needs the staging-only reapproval of §18.1 —; settlement windows, the FX gate from the current
-configuration and staging, and §7's amount-independent screen from the
-current staging origins and claims, are derived again, as at apply, and
-compared with the saved evidence, per-leg results and baselines),
-or `--reject ID` records it `rejected` and leaves the entry as the user's
-(giving every row it rejects, the whole S2 group included, a new revision,
-like the review file's `x`, so a saved reapproval can never become a write
-approval),
-never creating a second one. **For an undo**, the check is
-undo's, and only for **created** rows — for an S1 trade create, §18.1's
-attended dependency check is repeated against the **current** ledger
-snapshot before the removal is accepted (a units leg booked since must not
-be left without its cash side) — an entry counts as gone only when
-its removal is **verified** (neither its ID nor its rendered fingerprint
-is present, and, where an edited copy cannot be ruled out, the user
-confirms attended; otherwise the journal stays open) — §18.2's S2 group check runs
-first, before any row of a reconciliation group changes: a group whose
-entries the undo removes are partly gone and partly present stays in
-conflict as a whole, none of its rows finalized, and `resolve` then reports
-the conflict and leaves the operation **uncommitted with its journal
-intact** (the cleanup below does not run) until every affected group can be
-finalized — one whose entry is absent is returned
-to `pending` exactly as a successful undo would (`applied_entry` cleared,
-revision incremented); one whose entry is still present keeps its
-**pre-undo** status and claim (`applied` if it was, `unverified` if its
-write was never validated — the undo a reapproval asked for, §18.1), and
-is listed. A **matched** row's entry was never Autobook's to remove and stays
-in the ledger: it goes through the staging-only undo path (returned to
-`pending`, its claim released to `released_entry`) whenever the created part
-of the undo is accepted.
+on the journal's operation. **For an apply**, each of the batch's rows is
+checked against the ledger as it stands as the read-back would, with the
+approval evidence and check inputs the journal held, which staging keeps
+with the row until it is applied or rejected, and under the current rules
+(a changed trade recognition, a correction hold or a changed gate result
+invalidates the approval). Rows are marked `applied` only if, in addition,
+the batch assertions hold against the ledger as it stands: no load error
+that the journal's first load did not report, every kept pre-image
+unchanged, and, from S2, the position assertions. If they fail, every row of
+the batch becomes `unverified`. A row that does not pass becomes
+**`unverified`**: its entry is present but not validated, the difference is
+listed, and its revision is incremented so no old review can book it. Step 2
+of apply never drops an `unverified` row on its ID's presence. It keeps its
+claim and is a hard hold (§8.2) until a later `resolve` validates it, or
+`--reject ID` records it `rejected` (a new revision; the entry is left as
+the user's and never removed by a later undo), never creating a second
+entry. Rows that hold each other, and a trade with its settlement rows, are
+resolved together, never one alone. **For an undo**, only **created** rows
+are checked: one whose removal is verified (its ID and its rendered
+fingerprint both absent; where an edited copy cannot be ruled out, the user
+confirms) returns to `pending` as a successful undo would, one still present
+keeps its pre-undo status and claim, and is listed; an S1 trade create's
+undo repeats its attended dependency check (§18.1) on the current ledger. A
+**matched** row's entry was never Autobook's to remove: it goes through the
+staging-only undo path whenever the created part of the undo is accepted. A
+result that would split rows that must move together leaves the operation
+uncommitted, with its journal intact.
+
+**What the recovery specification must settle** (with the writer, §16): the
+field list of the journal and of the evidence kept on `unverified` rows; how
+retries leave out the batch's own and sibling writes (unique resolution,
+the fingerprint after a reapproval, rejected siblings counting again); the
+commit set of a joint resolution; how a staging-only reapproval of an
+`unverified` row (§18.1) replaces its evidence and which destination then
+governs; the footprints a hard hold covers when a write or a match is
+edited or can no longer be located; and the graduation tests for each.
 
 `resolve` is crash-safe like a write: its row updates, the pre-image records
 and the journal's operation marked committed (`operations.committed_ts`) are
@@ -2019,40 +1888,11 @@ proposals(
 )
 
 correction_holds(
-  hold_id,                                     -- PK
-  ofx_identity,                                -- the identity as the correction carries it (§4.5),
-                                               -- possibly unmapped or unresolved (no BRANCHID, no
-                                               -- card issuer): the lookup key on re-admission
-  resolved_identity,                           -- NULL until attended attribution (§4.2 attribute);
-                                               -- then the fully qualified identity, kept beside
-                                               -- the original, never overwriting it
-  checksum, statement_ordinal,                 -- the rejected file and the statement's position in
-                                               -- it: with ofx_identity, the key for audit and exact
-                                               -- retries, one per corrective statement of a
-                                               -- multi-statement file
-  ts                                           -- the hold
-                                               -- survives any later rejection of that file and has
-                                               -- no clearing path in v1 and S1 (§5)
-)
-
-correction_hold_keys(
-  hold_id, correction_key,                     -- PK; one row per correction in the held statement:
-                                               -- its stable fields (bank ID, action, target). A later
-                                               -- export with another checksum repeating a correction
-                                               -- reuses that correction's attribution only when the
-                                               -- incoming identity proves the same source (fully
-                                               -- qualified, or equal to the resolved identity);
-                                               -- otherwise its provisional holds stay and a fresh
-                                               -- attribution is required
-)
-
-correction_hold_accounts(
-  hold_id, ledger_account,                     -- PK, both non-null: one durable row per affected
-                                               -- ledger account; an unresolved identity binds every
-                                               -- compatible mapping, new ones bound when added,
-                                               -- none dropped when a mapping is removed
-  provisional                                  -- true for a binding made only because the identity
-                                               -- is unresolved; released by attended attribution (§5)
+  hold_id,                                     -- PK; a rejected cash correction's source hold (§5)
+  ofx_identity, checksum, ts                   -- the identity as carried and the file that raised it;
+                                               -- no clearing path in v1 and S1. The full shape
+                                               -- (bindings, attribution, re-exports) is the
+                                               -- corrections specification's (open question)
 )
 
 clearing_accounts(
@@ -2316,7 +2156,7 @@ survives, because issues refer to them.
 | 5 | 3 | OFX input, admission, staging, dedup. | Statements become staged lines with stable keys; a bad statement is rejected whole. |
 | 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine, candidate file for mined rules. S1 waits for step 4 (order 7), whose `match_existing` search and claims it needs. | **The loop closes**: statements in, proposals shown, decisions recorded. Nothing is written yet, so shadow mode is the default state. |
 | 7 | 4 | Correlation: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (§18.1). | No transfer booked twice. |
-| 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo, the entry-format specification. | Writes are exact, whole or nothing, idempotent and reversible. |
+| 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo; the entry-format, `apply-in` and recovery specifications written first (§4.4, §10.4). | Writes are exact, whole or nothing, idempotent and reversible. |
 | 9 | D3 | Bill linking; `autobook-doc` on created entries. | Links are right and change nothing else. |
 | 10 | S2 | Its own proposal first (§18.2), then investment statements: `INVSTMTRS` input and admission, the `positions` contract, purchases and sales at cost, lots named through the ledger's booking, the positions assertion (§18.2). | Units are booked exactly, lots are reduced as the ledger's booking method reduces them, and a wrong statement is rejected whole. |
 | 11 | FX | Its own proposal first (§18.3), then priced postings and FX pairing in correlation. | A cross-currency transfer is booked once, at the two stated amounts, never at a rate Autobook did not read. |
@@ -2551,33 +2391,12 @@ for it — and in **every** state, any "unrelated" judgement recorded on the row
 (§18.1, bound to the memo it was made under) is invalidated and offered
 for review again, since the memo may now identify that entry;
 an applied row is reported by `autobook status`, never rebooked; an
-`unverified` row keeps its entry, but its old approval is invalidated and
-it gets a new revision in the same transaction: it needs a fresh review before `resolve` may mark it applied. That review
-shows the row with its existing entry separately; an `a` there is a
-**staging-only reapproval**: it replaces the row's approval evidence with
-the evidence the new review showed — built with the same own-entry
-exclusion `resolve` uses (the row's uniquely verified write is not its own
-candidate or evidence; copies and edits of it still count) — writes no entry, and `resolve` then validates the
-existing entry against it, read-back checks included. The **new**
-approval governs the retry: its destination and its create checks (a
-memo that now makes the line a trade requires the clearing account), so
-an existing entry that does not match it — an expense booking where the
-new review shows clearing — stays `unverified` until the user undoes or
-edits it. The repair comes **before** the reapproval: the user edits the
-entry first, keeping its `autobook-id`; the fresh review then shows the
-repaired entry as the row's own write and builds the baseline without it,
-copies still counted. An `m` on an `unverified` create is refused while
-its write is in the ledger: the write is undone or removed first, so a
-row never ends up both matched and created — and `resolve` rechecks, on
-its own snapshot before validating the replacement match, that the
-original write is still gone. Two failed lookups (no proposal ID, no
-entry with its rendered fingerprint) are **not** proof — an editor may
-strip the `autobook-id` and change the date or narration — so the switch
-also needs the user's **attended confirmation** that the original was
-removed (`autobook resolve`, recorded with the ledger snapshot it was
-made on); without it the row stays `unverified`. The confirmation holds
-only for that snapshot: if the ledger has changed when `resolve` runs, it
-is void and the user confirms again.
+`unverified` row keeps its entry, but its old approval is invalidated and it
+gets a new revision: it needs a fresh, **staging-only** reapproval that
+writes no entry, after which `resolve` validates the existing entry against
+the new approval (§10.4; the details are the recovery specification's). A
+row is never both matched and created: an `m` on an `unverified` create
+waits until its write is verifiably gone.
 
 A trade line whose **active** clearing account (the create destination) is
 not open on the line's date is queued ("clearing account not open") and
@@ -2901,319 +2720,85 @@ the units the broker states as positions.
   Einnahmen:Kapital:Kursgewinne   -52.00 EUR
 ```
 
-**What it must guarantee**, beyond the rules above. One rule covers every
-check below that relies on an earlier entry being **unchanged** (a cash
-dependency, a cash-only event, a prior trade in lot history): the entry
-must still have its recorded fingerprint (`applied_hash`) **and** its
-canonical claim key (§8.2) must resolve to exactly one ledger entry — a
-verbatim copy fails it, and the dependent row is queued. And one
-definition covers every **lot-history gap** below (a rejected statement,
-an unresolved reversal or correction, a queued trade from a producer that
-does not mark reversals, and an earlier **settlement trade line** — staged
-or applied by S1 — not yet reconciled with an investment record, whose
-units effect is therefore unknown; **except for the trade that settles
-it**: a trade's own cash rows, in the same batch or an earlier one, are
-its cash side, not a gap for it, and they stop being a gap for any other
-trade once that trade is reconciled with them): it holds **every trade in the account, purchase
-or sale, and every position assertion**, whatever its dates, until the
-user clears it — except that an unreconciled settlement trade line that
-is **unambiguously paired** with a staged investment trade, whose ledger
-order is therefore known, holds only trades later in ledger order than
-that trade, so of two such pairs the earlier reconciles first and releases
-the later (position assertions stay deferred until it is reconciled, at
-every cutoff: a known order does not establish the units); an unpaired settlement trade line (its investment record not
-yet arrived) blocks every trade and defers every position assertion in
-the account, since its order cannot be established; the other gaps stay
-date-independent. A trade counts as **reconciled** only while **both**
-sides hold — its cash dependency and its units-side entry, each unchanged
-and uniquely resolving (§ above); a broken one — the user edited or removed
-its settlement entry or its units entry — reopens the reconciliation and
-restores the hold.
+**What it must guarantee**, beyond the rules above:
 
-
-- **The security binding is rechecked at apply.** Apply resolves each
-  row's original typed identifier (ISIN or `ofx-secid`) on the writer's
-  snapshot; if it no longer resolves to the commodity the review showed —
-  renamed, gone or ambiguous — the row is queued for fresh review. The
-  same binding is used to validate the write and in recovery.
-- **Units are booked only against a validated cash side — the one the
-  review showed.** The approval binds the specific cash rows and their
-  validated entries the review showed — or, for a cash side created in the
-  same batch, the reviewed cash row and its expected rendered entry, and,
-  for a cash side **matched** in the same batch, the reviewed matched
-  entry's canonical identity and fingerprint; either must pass read-back
-  exactly before either side is marked applied; apply never substitutes another
-  validated row with the same clearing movement (two same-total purchases
-  of different securities), and any change of those rows or entries
-  returns the trade to review. Each cash-side
-  row a trade depends on must have a validated entry: applied in an earlier
-  batch and still unchanged (`applied_hash`, its canonical claim key, §8.2 —
-  the `autobook-id`, or the content hash of a matched hand-written entry —
-  resolving to exactly one ledger entry; a verbatim copy fails it), or validated in the same
-  batch — and, for an S2 create, the rows that contribute to the clearing
-  offset must together provide the clearing movement the trade's entry
-  offsets (a separately booked fee validated to its expense account
-  contributes none and is not required to) (a cash side matched to a trade booked directly from
-  the settlement account has none: the trade is then resolved by a
-  whole-trade match, or queued). A **whole-trade match** is likewise tied
-  to that cash side: if the cash rows were booked through clearing, the
-  matched entry must offset exactly their clearing movements; if they were
-  matched to an entry booked directly from the settlement account, it must
-  be that same entry. A cash row that is pending, skipped or fails validation queues the
-  trade.
-- **Each trade is reconciled one to one** with its cash side: the S1 line or
-  lines it settles, and every fee, tax and charge in it is booked exactly
-  once, either on the cash side or in the trade, never both. A clearing
-  account that nets to zero in aggregate is not evidence; an unpaired or
-  disagreeing trade is reported individually. Before an S2 **create**, any
-  existing entry **within the match window** that moves the trade's
-  clearing account in the same direction **by any amount** not already
-  explained by a reconciled trade (an amount mismatch included — a €99
-  hand booking of a €100 purchase), or posts in the security to the
-  investment account **in an entry not already a reconciled trade's**
-  (unchanged and uniquely resolving; an edited or copied one stays
-  visible), is conflicting units-side evidence even when it fails the
-  whole-trade predicate (9 units where the statement says 10): it is shown,
-  and the create is queued until the user decides, never booked beside it.
-  A create the user approves over that shown evidence is bound to it as an
-  approval baseline (§18.1's rule: identities and fingerprints, with
-  counts), and apply, read-back and recovery all rerun the screen: new or
-  changed evidence — a 9-unit entry added after a 10-unit purchase was
-  approved — returns the trade to review. At read-back and in recovery the
-  screen leaves out the row's **own** write once it is uniquely verified
-  against its rendered fingerprint (an edited entry or a copy still
-  counts), so a purchase never becomes its own conflicting evidence.
+- **Units only against a validated cash side, one to one.** A trade is
+  booked only against the cash rows the review showed for it, each with a
+  validated entry that is still unchanged and resolves to exactly one
+  ledger entry; every fee, tax and charge is booked exactly once, on the
+  cash side or in the trade. A clearing account that nets to zero in
+  aggregate is no evidence; an unpaired or disagreeing trade is queued and
+  reported. A trade counts as reconciled only while both its cash side and
+  its units entry are unchanged.
 - **Lots are the ledger's.** A sale names every lot it reduces, as the
-  ledger's own booking method selects them in ledger order, through the
-  reader; an ambiguous reduction is queued. A purchase or sale that is
-  **created** so that it falls before a reduction of the same commodity already in that account in
-  **ledger order** (the same date included, whichever file holds it) would change
-  what the booking method selects for that later reduction, so it is queued
-  ("backdated trade"); a whole-trade match to an entry already in the ledger
-  changes no lot selection and is not held by this guard. Equally, a sale is not booked while an earlier event
-  that could affect that commodity in that account — on the same commodity,
-  or one whose effect on the account's commodities is not known (a merger
-  or spin-off delivering units of another security blocks every sale in the
-  account) — and that can affect lot selection **or cost basis** (a
-  basis-adjusting return of capital, `RETOFCAP`, included: it leaves the
-  lot in place but changes its gain; a
-  purchase, a sale, a transfer of units, a split, or an event whose effect
-  is unknown; not a cash-only event left to the cash statement) is staged
-  but not applied, or is applied but its entry is no longer in the ledger
-  unchanged (`applied_hash`; the sale is queued, the missing entry never
-  recreated), and not
-  earlier in the same batch (a queued sale or purchase), since it could
-  change which lots the sale takes — earlier rows of the batch are accounted
-  for by the batch's own ledger-order replay (§18), but only rows that pass
-  validation and stay in that replay: if an earlier row of the batch is
-  queued at apply, every later sale of that commodity in the account is
-  queued with it; the sale is queued ("earlier trade pending"). A rejected
-  investment statement of the same account is a gap in lot history
-  **whatever its dates** (it may hold a reversal of any earlier trade, or
-  records whose dates cannot be trusted, and may cancel a purchase still
-  awaiting approval): every trade in that account, purchase or sale, is
-  queued until the user clears the gap — an explicit, attended decision
-  (that an admitted replacement covers it, or that it held nothing for the
-  account), never cleared automatically by a later admission. A rejected
-  investment input that cannot be attributed to an account (unparseable,
-  unknown or ambiguous identity), and any rejected input whose statement
-  type cannot be established (a file truncated before its statement-type
-  tag may be an investment statement), is such a gap for **every**
-  investment account until the user attributes or clears it. The gain is an explicit posting.
-  A booking that a later or backdated change would make select differently
-  is detected, not trusted.
-- **A match is on the whole trade.** A hand-written entry resolves a line
-  only if its units and its money (cost, proceeds) agree; units alone never
-  identify a trade.
-- **A security is identified by its ISIN** or by an identifier the user
-  declares on the commodity for it as `ofx-secid:` metadata — the OFX
-  identifier **type and value together** (`CUSIP:037833100`, or a ticker
-  qualified by its type and the issuer the OFX names), matched as a pair,
-  never as a bare value from another namespace), resolving to exactly one commodity. A security the statement
-  names by neither, or by an identifier that resolves to no commodity or to
-  several, is an admission failure for the whole statement, re-checked when it is handed
-  over again.
-- **Trades only from a producer that marks reversals.** A broker can reverse
-  a purchase with an ordinary sell that carries no marker, which would book
-  as a plausible sale with a wrong gain. S2 therefore books trades only from
-  an input whose producer the configuration declares to mark reversals
-  (`REVERSALFITID`); trades from any other producer are queued, and each
-  such queued trade is a lot-history gap for its account **whatever its
-  dates** (it may be an unmarked reversal of an earlier purchase), until
-  the user decides it.
-- **One investment ledger account per investment identity.** Two
-  configured sources never share an investment ledger account (exit 2), so
-  each broker's positions are asserted, and its lots selected, against its
-  own holdings only; and a source's investment ledger account is never its
-  settlement ledger account either (exit 2), since bank IDs are deduplicated
-  per ledger account and a purchase and its cash debit may share a FITID.
-- **The investment statement is bound to its source explicitly.** The
-  configuration names, for a source with an investment account, the
-  qualified investment identity (`INVACCTFROM`: `BROKERID` and `ACCTID`);
-  admission maps a statement by it to exactly one source, and through it to
-  that source's clearing accounts. A statement matching none or several is
-  rejected whole (and is an unattributed gap, above).
-- **An explicit reversal is a correction, not a trade.** A transaction the
-  OFX marks as reversing or correcting another (`REVERSALFITID`, or
-  `CORRECTFITID` or `CORRECTACTION` — either alone, before deduplication;
-  an incomplete or unsupported pair, a missing target or an action other
-  than `REPLACE` or `DELETE`, is a recorded lot-history gap for the account
-  — a cash record in an investment statement included; such a record and its target are
-  never left to cash-only reconciliation) is held out of ordinary
-  booking and queued with the transaction it reverses shown, never booked as
-  a fresh purchase or sale; the original it reverses, if not yet applied, is
-  held out of ordinary booking with it until the user decides both. Any
-  unresolved reversal in an account — of an applied trade, of one booked by
-  hand, or of one whose target or date cannot be established — is, like a
-  rejected statement, a lot-history gap as defined above: every trade in
-  that account, purchase or sale, and every position assertion waits until
-  the user decides it.
-  Admitting a reversal gives the original's row a new revision, so a saved
-  approval of it fails at apply; apply rechecks the reversal link, and the
-  two rows are reviewed together. The user's decision on a reversal or
-  correction is recorded as a durable **correction outcome** — and an
-  original it **cancels** (or a `REPLACE` supersedes) is ineffective from
-  then on: it no longer counts as an earlier unresolved event for the sale
-  guard or the position deferral, while staying on record for audit —
-  keyed by the
-  qualified investment source, its target's **bank-supplied** ID **and the
-  reviewed correction itself** (its identity, action and booking facts: a
-  different or changed correction for the same target — a `DELETE` after a
-  reviewed `REPLACE` — finds no outcome and keeps the hold)
-  (cancelled, superseded, or stands), consulted at admission and at apply
-  in that same namespace; where the source's IDs are synthesised, no
-  target identity is stable, so the outcome is never applied
-  automatically: the account stays a lot-history gap until the user
-  decides each arriving candidate — and a correction carrying **no target**
-  at all (`CORRECTACTION` alone) is decided attended: the user names its
-  target's bank ID, recorded in the outcome, or records that it has none,
-  which clears the gap and keeps the correction on record so a later
-  record it could concern is shown with it, never booked silently — so a target that arrives **after** its
-  correction was decided is never booked as a new trade against it.
-- **A correction is never dropped.** Dedup and the overlap rule compare
-  every fact that affects booking (type, security, units, price, each
-  charge), not only date, amount and currency.
-- **The cash currency of an investment statement** (`CURDEF`, and every
-  cash record's currency, and every stated cash balance's) is checked against the clearing accounts
-  recorded for the source, active or retired (§7), not the investment
-  account, which holds securities: it must be one of their currencies, so a
-  historical statement in the currency of a retired clearing account is
-  admitted; a statement with no cash records is checked the same way. The
-  stated cash balances of an investment statement are used for its
-  admission reconciliation only, and only where it states its cash
-  balances in a **single** currency (balances in several currencies are
-  rejected by §5 until the S2 proposal widens §11; several balances in one
-  currency — `AVAILCASH` and `MARGINBALANCE` — make the reconciliation
-  reported as unavailable, not failed, until the S2 proposal settles which
-  movements belong to which): the writer asserts no closing balance from
-  them (the clearing account nets trades, it does not hold that cash); the
-  cash balance is asserted from the settlement account's own statement.
-- **Unit-only events are admitted.** §5's requirement of a dated amount in
-  a currency applies to records that carry cash; a valid event that moves
-  units only (a `TRANSFER` of units between brokers, a split) is admitted
-  with its units and queued for review, so it never rejects the statement
-  it arrives in.
-- **Nothing disappears from review.** Only an event the cash booking fully
-  represents (income with no effect on units or cost basis, and never an
-  explicit reversal or correction or the target of one — resolved or not,
-  as the reversal rule says) is left to the cash
-  statement, and only once a settlement line is **applied** that it is
-  reconciled with **exclusively**, and only while that line's entry is still
-  in the ledger with its `applied_hash` and its canonical claim key
-  resolves to exactly one entry (a deleted, edited or copied entry returns
-  the event to the queue; nothing is recreated silently) (one cash line for one event; two
-  same-amount events and one credit leave both queued); until then it is
-  queued. A purchase or sale is never left to the cash side. Every
-  transaction type the proposal does not support is queued.
-- **The reconciliation survives undo.** Undoing a batch whose settlement row
-  — a created clearing entry or a matched entry — an applied trade **of
-  another batch**, or any other trade whose entry is still in the ledger
-  (`unverified`, or `rejected` by `resolve --reject` with the entry left),
-  is reconciled with is refused until
-  that trade's entry is gone from the ledger — a staging-only undo of a
-  matched units entry releases the match but leaves the entry, so it still
-  blocks removal of its cash entry, and the dependency is kept for that —
-  unless the cash row is itself a **match** to the same hand-written entry
-  (a trade booked directly from the settlement account, matched by both
-  rows in separate batches): then undoing the cash batch removes nothing
-  the surviving entry depends on, and once the investment claim is
-  released it is a staging-only undo too (a trade and its cash entry in the same batch are
-  undone together, unless one of them is a matched entry the undo leaves in
-  place: the dependency is checked on the entries that survive the undo, at
-  undo, in recovery and in `resolve`; when both sides were matched, the
-  undo removes no entry and releases both claims together, staging-only),
-  and recovery treats the pair the same way, like a transfer another batch
-  matched (§10.5). A cash-only event is left to the cash statement only
-  while its settlement row is validated `applied`; whenever it stops being
-  so (an undo, a rebind that clears `applied_entry`, a rejection), the event
-  returns to the queue. An undo that would
-  change the lots any surviving reduction selects (a purchase whose lot a
-  later sale took, or a sale whose removal frees a lot a later sale would
-  then take) is refused, and recovery and `autobook resolve` check the same.
-  `resolve` treats a trade and **every** settlement row it is reconciled
-  with (a purchase debit and a separate fee alike) as one group: the rows of
-  the operation being resolved are marked applied, pending or unverified
-  together, never part of them alone — in an undo too: a conflicted undo
-  that finds one of the group's entries the undo removes gone and another
-  it removes still present is never finalized as a mixed result, and stays
-  in conflict until all are present or all are gone (a matched entry the
-  undo leaves in place is not checked; accepting the removal releases the
-  group's claims in the same staging transaction); rows of that group applied in an
-  earlier batch are checked as dependencies and keep their status (a
-  failure there leaves the resolved rows unverified). A later `resolve`
-  retry, and `resolve --reject`, act on the group's unresolved rows
-  together, never on one of them alone. Likewise, repairing a
-  settlement match an applied trade, or any trade whose entry is still in
-  the ledger, depends on (§8.2's `x` or rebind on an
-  orphaned row) is refused until that trade is undone **and its entry is
-  gone** — after a staging-only undo of a matched units row whose entry
-  stays in the ledger, the surviving-entry guard still refuses the `x` or
-  rebind; if that entry's recorded identity no longer resolves (edited or
-  removed), the dependency stays blocked until an attended resolution
-  establishes which. A **matched** trade
-  whose entry the user removed is undone as usual, staging-only (its claim
-  released, the ledger untouched). A **created** trade whose entry
-  the user removed by hand cannot be undone: it is first repaired as an
-  orphan itself, by an attended, staging-only repair: the user confirms
-  the created trade entry is verified absent, its row returns to `pending`
-  with a new revision in the same transaction (never recreated silently: an
-  earlier saved review of it fails, and the next review proposes it
-  afresh), and the
-  guard no longer holds.
+  ledger's own booking method selects them in ledger order; an ambiguous
+  reduction is queued, and the gain is an explicit posting. Nothing is
+  booked while the account's lot history is incomplete: any earlier event
+  that could change lot selection or cost basis and is not booked and
+  verified — a corporate action whose effect is unknown, a return of
+  capital, an unresolved reversal or correction, a rejected investment
+  statement of the account (or one that cannot be attributed), an
+  unreconciled settlement trade line, a trade from a producer that does
+  not mark reversals — holds the account's trades and position assertions
+  until the user resolves it. A create that would fall before an existing
+  reduction in ledger order is queued. A booking that a later change would
+  make select differently is detected, not trusted.
+- **A match is on the whole trade.** A hand-written entry resolves a trade
+  only if its units and its money agree; units alone never identify one.
+  Before a create, existing entries that may already book the trade —
+  through its clearing account or in its security, in the window, at any
+  amount — are shown and the create waits for the user.
+- **A security is identified by its ISIN** or by a typed identifier the
+  user declares on the commodity (`ofx-secid:`, type and value together),
+  resolving to exactly one commodity, rechecked at apply; a security named
+  by neither, or resolving to none or several, rejects the statement
+  whole.
+- **Reversals and corrections are never fresh trades.** Trades are booked
+  only from a producer the configuration declares to mark reversals. A
+  record marked as reversing or correcting another is held with its target
+  and queued; the user's decision on it is durable, so a target that
+  arrives later is never booked as a new trade. Dedup and the overlap rule
+  compare every fact that affects booking, so a correction is never dropped
+  as a repeat.
+- **The investment statement is bound to its source.** The configuration
+  names its qualified investment identity; two sources never share an
+  investment ledger account, and it is never the settlement account. Its
+  cash currency is checked against the source's clearing accounts, active
+  or retired; its stated cash balances serve admission only, and the cash
+  balance is asserted from the settlement statement.
+- **Unit-only events are admitted** (a transfer of units, a split) with
+  their date and units, and queued for review.
+- **Nothing disappears from review.** Only an income event with no effect
+  on units or cost basis is left to the cash statement, and only while one
+  unchanged settlement entry represents it exclusively; never a reversal,
+  a correction or the target of one. Every unsupported transaction type is
+  queued.
+- **The reconciliation survives undo and recovery.** An undo, a repair or
+  a `resolve` that would leave a trade without its cash side, or change the
+  lots a surviving reduction selects, is refused; a trade and its
+  settlement rows are resolved together, never one alone.
 - **Positions are asserted** after the read-back, like the closing balance
-  (§10.3 step 7) with units in place of cents. A position is deferred and
-  reported while an event that affects its commodity (by name, or through
-  effects not known: then every position in that investment account) and
-  is not yet booked or verified is dated on or before it, **or has a
-  candidate entry dated on or before it** (a July 1 purchase booked by hand
-  on June 30, until its match is validated; once validated, the expected
-  position is adjusted for the crossing in both directions — the expected
-  ledger position is the broker's units **plus** the signed movements that
-  appear only on the ledger side of the cutoff (a July 1 purchase booked on
-  June 30 adds its units), **minus** those that appear only on the broker
-  side, as the cash balance does for counterpart postings) — whatever its review status (`s` or `x` does not end it) —
-  and while that account has a lot-history gap (a rejected statement or an
-  unresolved reversal, above), until it is reconciled.
+  with units in place of cents, and deferred while the account's lot
+  history is incomplete or an unverified event precedes them.
 
-**What its proposal must settle:** what evidence establishes that a cash
-row and an investment record are the same trade (a unique amount and date
-is not enough: a €100 debit may belong to another security whose record
-arrives later) — until it is settled, a trade whose pairing the evidence
-cannot establish stays queued; which stated cash balance an
-investment statement's movements reconcile to when it states several in
-one currency (subaccounts, margin); how a verified hand booking of a queued
-event (a split the user books and then rejects in review) clears the
-"earlier trade pending" block for later sales, without a bare rejection
-bypassing the ledger-order check; when lot selections of applied sales are
-checked again after later ledger edits (an older purchase added after a FIFO
-sale changes what the booking method would select, while the sale's named
-lot still loads) and what a difference leads to; the signed equation for each supported
-trade shape (OFX signs units and totals per type, and bonds and options
-quote differently); trade date versus settlement date, for lot order,
-positions and matching; where fees go; the source-posting rule for a sale
-that reduces several lots; a gain that is a fraction of a cent (four units
-bought for 1.01 EUR, one sold for 1.00 EUR: the gain is 0.7475 EUR), exact or
-queued; sales whose lot cost and proceeds are in different
+**What its proposal must settle:** what evidence pairs a cash row with an
+investment record (a unique amount and date is not enough), and how a known
+pairing orders reconciliation; the full set of lot-history gaps, how each
+is recorded and cleared, and which hold only later trades; the correction
+outcome — its key (source, target's bank ID, the correction itself), what
+synthesised IDs and targetless corrections allow, and what a cancelled or
+superseded original no longer blocks; the conflicting-evidence screen
+before a create, and how an approval over it is bound and rechecked; the
+undo, repair and `resolve` rules for trade groups (staging-only cases,
+entries the user removed or edited, conflicted undos and their journal);
+position cutoffs, and how a match across a cutoff adjusts the expected
+position; which stated cash balance an investment statement reconciles to
+when it states several; how a verified hand booking of a queued event
+clears a hold; when lot selections of applied sales are checked again
+after later ledger edits; the signed equation for each supported trade
+shape; trade date versus settlement date; where fees go; the
+source-posting rule for a sale that reduces several lots; a gain that is a
+fraction of a cent; sales whose lot cost and proceeds are in different
 currencies; the review-file rows; the staging columns; the `positions`
 contract; and its graduation tests.
 
@@ -3504,9 +3089,14 @@ What misreports silently if this is subtly wrong:
   `REVERSALFITID` on bank, card and settlement statements are rejected and
   hold their source with no clearing path (§5). A later specification must
   define how a `DELETE` or `REPLACE` changes the staged lines and the
-  balance calculation, how a target that arrives after its correction is
-  handled, and how the hold is cleared; until then such a source is booked
-  by hand.
+  balance calculation; how a hold is recorded (by qualified identity, also
+  before a source is mapped, and per corrective statement and correction);
+  how a correction whose identity is incomplete — no `BRANCHID`, no card
+  issuer, no readable account ID — is attributed to one source and the
+  others released, including for sources only known from admitted history;
+  how a re-export of the same correction is recognised; how a target that
+  arrives after its correction is handled; and how the hold is cleared.
+  Until then such a source is booked by hand.
 - **Corrections made in the ledger.** Whether an Autobook entry whose account
   the user changed counts as a `corrected` corpus row.
 - **Payee.** Whether the payee field carries the normalised merchant token,
