@@ -1333,7 +1333,10 @@ check, changes nothing, staging included.
      identical copy added later — defers again.) So before subtracting, the writer runs each
      such line's match predicate — ignoring only a claim by the line itself,
      but **excluding entries already accounted for** by another line of this
-     account (claimed by it, or created and just verified in this read-back),
+     account (claimed by it, or created and just verified in this read-back;
+     but an entry whose canonical identity resolves to more than one ledger
+     entry — a copy with its `autobook-id` intact — is a candidate whatever
+     its claim, as in step 3, so the copy defers the assertion),
      since such an entry cannot also represent this line — only for lines in
      `balance_currency`, since a posting in another currency cannot affect
      this balance — counting only candidates
@@ -2381,10 +2384,12 @@ copies still counted. An `m` on an `unverified` create is refused while
 its write is in the ledger: the write is undone or removed first, so a
 row never ends up both matched and created — and `resolve` rechecks, on
 its own snapshot before validating the replacement match, that the
-original write is still gone — neither its proposal ID nor an entry with
-its recorded rendered fingerprint is present (an editor may strip the
-`autobook-id` and leave the postings); if its removal cannot be
-established, the row stays `unverified`.
+original write is still gone. Two failed lookups (no proposal ID, no
+entry with its rendered fingerprint) are **not** proof — an editor may
+strip the `autobook-id` and change the date or narration — so the switch
+also needs the user's **attended confirmation** that the original was
+removed (`autobook resolve`, recorded with the ledger snapshot it was
+made on); without it the row stays `unverified`.
 
 A trade line whose **active** clearing account (the create destination) is
 not open on the line's date is queued ("clearing account not open") and
