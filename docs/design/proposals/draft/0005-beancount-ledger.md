@@ -1434,7 +1434,7 @@ validated, the difference is listed, and its revision is incremented so no old
 review can book it. Step 2 of apply never drops an `unverified` row on its
 ID's presence; `autobook resolve` run again checks it against the ledger as it
 stands and marks it `applied` once it passes (after the user fixed the entry);
-for a row the trade screens of §18.1 govern, for a chosen match and for every create bound to shown candidates (a multi-currency source, §7), the approval evidence the journal
+for a row the trade screens of §18.1 govern, for every match (the FX gate's inputs, §7, for an ordinary one too) and for every create bound to shown candidates (a multi-currency source, §7), the approval evidence the journal
 held (candidate baseline, settlement evidence, the entries the original
 batch created with their review fingerprints as written — a retry leaves one
 out of its counts only while its `autobook-id` resolves to exactly one entry
@@ -2534,7 +2534,9 @@ the units the broker states as positions.
   the user removed by hand cannot be undone: it is first repaired as an
   orphan itself, by an attended, staging-only repair: the user confirms
   the created trade entry is verified absent, its row returns to `pending`
-  (never recreated silently: the next review proposes it afresh), and the
+  with a new revision in the same transaction (never recreated silently: an
+  earlier saved review of it fails, and the next review proposes it
+  afresh), and the
   guard no longer holds.
 - **Positions are asserted** after the read-back, like the closing balance
   (§10.3 step 7) with units in place of cents. A position is deferred and
