@@ -1304,6 +1304,9 @@ check, changes nothing, staging included.
    - The balance of every account the batch wrote postings to moved by exactly
      the sum of those postings, and no other account's balance moved. A
      matched row writes no posting and moves nothing.
+   - First, if a correction hold (§5, passed in `apply-in`) covers the
+     account, its closing-balance assertions are **deferred** and reported,
+     in apply and in recovery alike, before any calculation below.
    - Where the statement states a closing balance: the ledger's balance in
      `balance_currency` at the end of `closing_balance_date` (as staged; the
      OFX file is not needed at apply) equals it, minus the lines not yet applied
@@ -2759,8 +2762,10 @@ user clears it.
   rejected whole (and is an unattributed gap, above).
 - **An explicit reversal is a correction, not a trade.** A transaction the
   OFX marks as reversing or correcting another (`REVERSALFITID`, or
-  `CORRECTFITID` with `CORRECTACTION` `REPLACE` or `DELETE`, a cash record
-  in an investment statement included; such a record and its target are
+  `CORRECTFITID` or `CORRECTACTION` — either alone, before deduplication;
+  an incomplete or unsupported pair, a missing target or an action other
+  than `REPLACE` or `DELETE`, is a recorded lot-history gap for the account
+  — a cash record in an investment statement included; such a record and its target are
   never left to cash-only reconciliation) is held out of ordinary
   booking and queued with the transaction it reverses shown, never booked as
   a fresh purchase or sale; the original it reverses, if not yet applied, is
