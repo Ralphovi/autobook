@@ -1408,7 +1408,7 @@ validated, the difference is listed, and its revision is incremented so no old
 review can book it. Step 2 of apply never drops an `unverified` row on its
 ID's presence; `autobook resolve` run again checks it against the ledger as it
 stands and marks it `applied` once it passes (after the user fixed the entry);
-for a row the trade screens of §18.1 govern and for a chosen match, the approval evidence the journal
+for a row the trade screens of §18.1 govern, for a chosen match and for every create bound to shown candidates (a multi-currency source, §7), the approval evidence the journal
 held (candidate baseline, settlement evidence, the entries the original
 batch created with their review fingerprints as written — a retry leaves one
 out of its counts only while it still has that fingerprint — reviewed fingerprint,
@@ -2130,8 +2130,9 @@ queued without taking a match. A line a trade rule matches is a
 Recognition is part of the row's proposal. A later statement that repeats a
 bank ID with a changed memo (§5) re-runs it: if the result changes — whether
 the line is a trade line, a conflict, or whether it may be pre-marked — or
-the row is a trade-screen row at all (the memo is what tells the user which
-trade it is), a row still `pending` or `approved` is proposed again with a
+the row's approval is bound to review evidence at all — a trade-screen row,
+a chosen match, a §7 FX confirmation, a row of a multi-currency source (the
+memo is what tells the user which trade or transfer it is) — a row still `pending` or `approved` is proposed again with a
 new revision; a row
 the user rejected (`x`) keeps its decision, and the change is only reported;
 an applied row is reported by `autobook status`, never rebooked.
@@ -2374,7 +2375,10 @@ the units the broker states as positions.
   **ledger order** (the same date included, whichever file holds it) would change
   what the booking method selects for that later reduction, so it is queued
   ("backdated trade"). Equally, a sale is not booked while an earlier event
-  on the same commodity in that account that can affect lot selection (a
+  that could affect that commodity in that account — on the same commodity,
+  or one whose effect on the account's commodities is not known (a merger
+  or spin-off delivering units of another security blocks every sale in the
+  account) — and that can affect lot selection (a
   purchase, a sale, a transfer of units, a split, or an event whose effect
   is unknown; not a cash-only event left to the cash statement) is staged
   but not applied, or is applied but its entry is no longer in the ledger
