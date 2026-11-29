@@ -295,8 +295,9 @@ reason recorded and no line staged, if:
 - the statement's currency, or **any line's** effective currency (a line may
   carry its own), or the currency of a stated balance, is not one the ledger
   account's `open` directive declares (for an investment statement, from S2,
-  §18.2's check against the source's clearing accounts replaces both this
-  check and the next),
+  §18.2's check against the source's clearing accounts replaces this
+  `open`-directive check and the configured-currency check; the balance
+  reconciliation below still applies wherever cash balances are stated),
   or not one the configuration lists as that source's statement currencies
   (§4.5), so an admitted statement never contradicts the list the FX-leg gate
   relies on (§7);
