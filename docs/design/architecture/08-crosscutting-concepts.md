@@ -46,9 +46,10 @@ are off by half a cent load without error (`10.00` against `-9.995` passes).
 A path that skipped Autobook's check would let such an entry into the ledger.
 
 Currency is read, never assumed, and never hard-coded. It comes **from the
-statement** and is checked against both accounts' `open` directives: it must be
-declared on the source account and allowed on the other account (an `open`
-directive that names no currency allows any). A statement whose currency the
+statement** and is checked against the accounts' `open` directives: it must be
+declared on the source account and, for a created row, allowed on the other
+account (an `open` directive that names no currency allows any); a matched row
+writes nothing and is checked by its match predicate (proposal 0005 §7). A statement whose currency the
 ledger account's `open` directive does not declare, or that the configuration
 does not list as that source's statement currency, is rejected at admission; a
 row that fails the check at apply is queued and not written. A **transfer

@@ -542,7 +542,8 @@ accounts appears in two statements. Booking both sides double-books.
   The gate runs once the row's postings are known, after classification and
   again on the saved review, under the configuration in force when the file
   is parsed, and once more at apply on the step 1 snapshot (§10.3), the
-  ledger the batch is written against. An account the user typed over that the gate would put out of
+  ledger the batch is written against — before any decision of the file is
+  recorded, so a refusal there (exit 5) changes nothing in staging. An account the user typed over that the gate would put out of
   scope aborts the parse (exit 5), like an account whose currency is not
   allowed — also when `apply` parses a file that an earlier `decide`
   accepted. A change of the source configuration changes the version tuple,
@@ -558,8 +559,9 @@ accounts appears in two statements. Booking both sides double-books.
   a rule that only proposes is treated like a model guess below. A user who
   sees that a row is really an FX leg marks it `s` and books it by hand; a
   skipped row returns as `?` on the next run, whose `match_existing` search
-  then offers that entry as its match (`x` rejects the line for good). A kNN or LLM proposal the gate would exclude is
-  queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
+  then offers that entry as its match (`x` rejects the line for good). A kNN or LLM proposal that its own validation
+  keeps (an account whose `open` allows the line's currency, §6.3) and that
+  the gate would exclude is queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
   the destination stays in review for the user to correct; `a` on it with the
   account unchanged aborts the parse (exit 5).
   A leg the user has already booked by hand (with a price) resolves through
@@ -1827,7 +1829,9 @@ full. The classification, privacy and review-file rules there are unchanged.
   the ledger's own booking method selects them, and queues an ambiguous
   reduction; it never chooses a booking method.
 - **The currency is read, never assumed.** From the statement, checked against
-  both accounts' `open` directives (from S2 and FX, per posting, §18).
+  the source account's `open` directive and, for a created row, the other
+  account's; a matched row writes nothing and is checked by its match
+  predicate (§7). From S2 and FX, per posting (§18).
 - **Every posting has an explicit amount, and postings sum to exactly zero.**
   Autobook's own check; Beancount's is tolerant. In v1 the raw amounts sum to
   zero; from S2 and FX the weights, per currency (§18).
@@ -2022,7 +2026,10 @@ to the review-file specification (below).
   posting in any other commodity is a currency conversion (§18.3) and is
   not. A line that is not a trade line and finds such a candidate is queued
   ("candidate is a trade"), so a fee of the same amount cannot take a
-  trade's entry. The reader computes this per candidate (§4.4).
+  trade's entry. The reader computes this per candidate (§4.4), and it is
+  checked afresh for every ordinary automatic match at apply, in the
+  read-back and in recovery (a commodity given `isin:` since the review makes
+  its entries trade evidence).
 - **How a queued row is decided.** By the user in the review file, which
   shows the row's candidates. The user can match the row to one candidate
   (also a trade written without a clearing posting), create it over the
@@ -2049,7 +2056,10 @@ to the review-file specification (below).
 - **One decision per row.** A row takes one decision; an applied row's decision changes only
   through `autobook undo` (except §8.2's orphan repair); and while matching
   is paused in a source account for an orphaned claim (§8.2), no other row
-  of that account can be matched there.
+  of that account can be matched there. A destination the user typed over
+  that changes the row's candidates queues it, and the next review is
+  proposed with that destination and its candidates (§7, "a user's edit
+  survives"); the approval is not carried forward.
 
 These screens decide only whether a row may be created or matched. The
 **closing-balance candidate check** (§10.3 step 7) is unchanged for every
