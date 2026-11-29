@@ -499,8 +499,13 @@ accounts appears in two statements. Booking both sides double-books.
   (§18.1), and still the account the units side of its own trades is booked
   against (S2, or the user by hand), so a trade whose cash side it holds
   can always be reconciled there. A retired clearing account stays retired:
-  a configuration that removes it or makes it active again is refused
-  (exit 2), so its trade evidence is never lost. Retiring one is refused (exit 2) while anything still depends
+  staging records every clearing account ever configured and its state
+  (active or retired), each run compares the configuration with that
+  record, and a configuration that removes a recorded clearing account or
+  makes a retired one active again is refused (exit 2), so its trade
+  evidence is never lost. Dropping an active clearing account without a
+  replacement, also by removing its settlement source, is a retirement and
+  passes the same checks. Retiring one is refused (exit 2) while anything still depends
   on it: a non-zero balance, a row still `pending` or `approved` that names
   it, and from S2 on a trade on it that is not yet reconciled (§18.2).
   Applied rows that name it are history and do not block. A row that names
@@ -2090,8 +2095,8 @@ to the review-file specification (below).
   candidates shown (to the clearing account for a trade line, to its own
   destination otherwise), skip or reject it. A match the user **chose** is
   validated like a rebind (§8.2) at apply, in the read-back and in
-  recovery: the chosen entry must pass the ordinary predicate and be
-  unclaimed by another row. `decide` runs the same check under the writer
+  recovery: the chosen entry must pass the ordinary predicate, be unclaimed
+  by another row, and still have the content hash the review showed. `decide` runs the same check under the writer
   lock before it records the choice, so a candidate edited since the review
   aborts the parse instead of leaving an orphaned claim. Uniqueness and the
   trade predicate apply only to automatic matches.
@@ -2239,7 +2244,9 @@ row. FX books it once, from the canonical side, with both observed amounts:
   `ORIGCURRENCY` is not turned into a priced posting.
 
 **What its proposal must settle:** the pairing predicate and how the approval
-is bound to both lines; whether same-currency transfers touching a
+is bound to both lines; whether spending from a foreign-currency balance to
+an account in another currency, with both amounts observed, is in scope (it
+stays held back until then); whether same-currency transfers touching a
 multi-currency account (out of scope in v1, §7) can be paired, and how; the currency checks per posting (a posting's own
 currency on its account; a price's currency on the cash posting that balances
 it); fees inside a conversion; the review-file rows; and its graduation tests.
@@ -2397,9 +2404,10 @@ like any other group and mostly become creditor-ID rules.
    EUR-to-GBP transfer resolve to that one entry; a second source mapped to
    the same ledger account is refused; a trade line whose only candidate has no
    clearing movement is queued, not created; a fee line whose candidate has a
-   clearing movement is queued; a line of a kind S2 or FX would book is `out_of_scope`,
-   kept out of the metrics, and is proposed again with a new revision when
-   its phase lands. S2 and FX bring their own criteria in their proposals.
+   clearing movement is queued; an FX leg the gate puts `out_of_scope` is kept
+   out of the metrics and is proposed again with a new revision when FX
+   lands; an investment statement handed over before S2 is rejected whole,
+   stages nothing, and is admitted when handed over again after S2 lands. S2 and FX bring their own criteria in their proposals.
 7. **Reversal.** Any batch is reversed by `autobook undo`.
 
 ## Risks
