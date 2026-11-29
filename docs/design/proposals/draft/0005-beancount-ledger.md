@@ -2553,8 +2553,13 @@ to the review-file specification (below).
   also run through every **ordinary match predicate** of the batch (an
   ordinary match needs no saved baseline, but must stay unique: a projected
   write that would add a second candidate queues the matched row), and
-  compared with every saved baseline: a row whose baseline they would
-  change is queued; a
+  compared with every saved baseline, rows being **selected in the fixed
+  order** used for settlement splits (date, then proposal ID): a row is
+  selected only if no already selected row's projected write changes its
+  baselines and its own write changes no already selected row's — so of
+  two conflicting rows (two A→B transfers in each other's transfer screen)
+  the first is written and the second queued, to be reviewed against the
+  resulting ledger; a
   difference before the write queues the row; after it, in the automatic
   read-back and in recovery, it fails the batch, while in an attended
   `resolve` it is a **row** failure (the row stays `unverified`, §10.4).
@@ -2772,7 +2777,9 @@ user clears it.
 - **One investment ledger account per investment identity.** Two
   configured sources never share an investment ledger account (exit 2), so
   each broker's positions are asserted, and its lots selected, against its
-  own holdings only.
+  own holdings only; and a source's investment ledger account is never its
+  settlement ledger account either (exit 2), since bank IDs are deduplicated
+  per ledger account and a purchase and its cash debit may share a FITID.
 - **The investment statement is bound to its source explicitly.** The
   configuration names, for a source with an investment account, the
   qualified investment identity (`INVACCTFROM`: `BROKERID` and `ACCTID`);
