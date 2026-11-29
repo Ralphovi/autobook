@@ -263,7 +263,7 @@ Account paths are lists of components.
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates in a date window for every searched account (a source account and, for a transfer, each destination leg), each with its content hash (§8.2, the claim identity) and its review fingerprint (§18.1, what approvals bind to), **claim-blind**: the pipeline applies claims for ordinary matching, and the trade screens of §18.1 see claimed entries too. For every settlement account, also its **settlement-window evidence**: every entry in the window that is trade evidence, at any amount, independent of the exact-match filter (§18.1's settlement screen). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag, exactly as §18.1 defines it ("What other lines may not take"), so the pipeline needs no commodity directives. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided, its canonical identity and, for a confirmed trade-screen match, separately the review fingerprint the review showed; for every settlement-account row, match or create, the settlement evidence its review showed (an empty set distinct from none), and for every trade-screen create its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided, its canonical identity and, for a chosen match or a confirmed trade match, separately the review fingerprint the review showed; for every settlement-account row, match or create, the settlement evidence its review showed (an empty set distinct from none), and for every trade-screen create its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN and any declared `ofx-secid:` of every declared commodity. |
 
 #### 4.5 Configuration
@@ -754,7 +754,13 @@ an orphaned row, and the strict parser aborts on anything else (exit 5):
   user chose there earlier: the same choice seen again is a no-op or that
   row's approval, as for a rebind below; a different one on an applied row
   needs `autobook undo`), where the user's choice of a candidate is that
-  row's match decision, and under a row already rebound (`match_source = rebound`) where the
+  row's match decision. Each of these — an orphan rebind, a trade-screen
+  choice (§18.1) and a §7 FX confirmation — is a **chosen match**: its
+  recorded identity must resolve to exactly one entry that passes the match
+  predicate, is unclaimed by another row and still has the review
+  fingerprint the review showed, at `decide`, at apply, in the read-back,
+  in recovery and in `autobook resolve`; other candidates may remain. And
+  under a row already rebound (`match_source = rebound`) where the
   marked candidate's hash prefix is the recorded entry: that is the same
   rebind seen again. If the row is not yet applied (`apply --from` on the file
   `decide` already recorded), it counts as that row's approval; if it is
@@ -954,9 +960,7 @@ check, changes nothing, staging included.
    to zero and hide the bank movement. For a matched row, the **search is run again**
    against the ledger as loaded in step 1: exactly one candidate must remain,
    and it must be the row's `matched_entry`; the account must have no orphaned
-   claim. For a row rebound by the user (§8.2), or a match the user chose
-   under a row the trade screens queued (§18.1) or a §7 FX confirmation, the
-   recorded entry must
+   claim. For a **chosen match** (§8.2), the recorded entry must
    pass the match predicate and be unclaimed by another row; it need not be
    the only candidate. **Every created row**
    is searched again in its source account, against the ledger as loaded in
@@ -1057,10 +1061,9 @@ check, changes nothing, staging included.
      source account: the source posting, carrying the statement amount.
    - A **matched** row wrote nothing, so its ID is not looked for. Its
      search, run again on the reloaded ledger, must still find exactly one
-     candidate, and it must be the row's `matched_entry` (for a rebound row,
-     or a match the user chose under a row the trade screens queued, §18.1:
-     the recorded entry still passes the predicate, unclaimed by another row;
-     other candidates may remain). For a row the trade screens of §18.1
+     candidate, and it must be the row's `matched_entry` (for a chosen
+     match, §8.2: the chosen-match conditions instead; other candidates may
+     remain). For a row the trade screens of §18.1
      govern, the counts of §18.1 apply: the ledger as it stands, leaving
      out only the entries this batch created.
      In this search, and in recovery's, **every entry the batch just
@@ -1222,7 +1225,7 @@ account, and the owned file's mode, owner and group as last checked before
 the exchange, and the candidate baseline of every trade-screen create and
 the settlement evidence of every settlement-account row, matched rows
 included (§18.1: the shown sets, an empty set distinct from none), the review fingerprint
-of every trade-screen match the user confirmed, and the trade-screen inputs
+of every chosen match and confirmed trade match, and the trade-screen inputs
 in force (the clearing accounts, retired ones included, and the full set of known currencies used at apply: statement currencies, admitted history and `known_currencies`), so recovery checks against what apply checked, not
 against a configuration changed since. It is removed only after staging is
 updated.
@@ -1357,7 +1360,7 @@ validated, the difference is listed, and its revision is incremented so no old
 review can book it. Step 2 of apply never drops an `unverified` row on its
 ID's presence; `autobook resolve` run again checks it against the ledger as it
 stands and marks it `applied` once it passes (after the user fixed the entry);
-for a row the trade screens of §18.1 govern, the approval evidence the journal
+for a row the trade screens of §18.1 govern and for a chosen match, the approval evidence the journal
 held (candidate baseline, settlement evidence, the entries the original
 batch created with their review fingerprints as written — a retry leaves one
 out of its counts only while it still has that fingerprint — reviewed fingerprint,
@@ -2216,8 +2219,12 @@ to the review-file specification (below).
   when `decide` records it and at apply, in the read-back and in recovery;
   the hash prefix only selects the line. `decide` runs the same check under the writer
   lock before it records the choice, so a candidate edited since the review
-  aborts the parse instead of leaving an orphaned claim. Uniqueness and the
-  trade predicate apply only to automatic matches.
+  aborts the parse instead of leaving an orphaned claim. Uniqueness among
+  candidates and the trade predicate apply only to automatic matches; a
+  chosen identity must still resolve to exactly one entry (§8.2). On a row
+  whose proposal is an automatic trade match, `a` confirms that match;
+  creating instead is the separate create-over-the-shown-candidate decision
+  above, so a saved review always says which one the user approved.
 - **Every trade-screen create is bound to what the review showed.** The
   create of a trade line, and a create the user approved over shown
   candidates, is bound to the claim-blind candidates its review showed, per
@@ -2300,7 +2307,10 @@ the units the broker states as positions.
   **ledger order** (the same date included, whichever file holds it) would change
   what the booking method selects for that later reduction, so it is queued
   ("backdated trade"). Equally, a sale is not booked while an earlier event
-  on the same commodity in that account is staged but not applied and not
+  on the same commodity in that account that can affect lot selection (a
+  purchase, a sale, a transfer of units, a split, or an event whose effect
+  is unknown; not a cash-only event left to the cash statement) is staged
+  but not applied and not
   earlier in the same batch (a queued sale or purchase), since it could
   change which lots the sale takes — earlier rows of the batch are accounted
   for by the batch's own ledger-order replay (§18), but only rows that pass
