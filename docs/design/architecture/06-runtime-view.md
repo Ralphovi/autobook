@@ -97,7 +97,11 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    that account's `open` directive declares and the configuration lists as
    that source's statement currencies (proposal 0005 §5, which the FX-leg gate
    of §7 relies on). An investment statement is rejected until S2 lands
-   (§18).
+   (§18). A bank, card or settlement statement holding an OFX correction
+   or reversal record is rejected and, unlike an ordinary admission
+   failure, **holds its source** (proposal 0005 §5: its rows and creates
+   into it are held, its closing balances deferred, with no clearing path
+   in v1).
 4. Balance check where the statement states balances: the lines **in the
    balance currency** and within the balance interval sum exactly to
    closing minus opening, in cents (proposal 0005 §5).

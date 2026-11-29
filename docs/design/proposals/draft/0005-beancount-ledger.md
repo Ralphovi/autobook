@@ -563,7 +563,9 @@ accounts appears in two statements. Booking both sides double-books.
   of at most one configured source (a second mapping is a configuration
   error, exit 2), because dedup keys bank IDs by source account (§5); for the
   same reason a ledger account whose staging holds statements of one
-  qualified OFX identity is never remapped to another, nor that identity
+  qualified OFX identity — or a correction hold for it (§5), which is keyed
+  by the qualified identity and the ledger account both — is never
+  remapped to another, nor that identity
   to another ledger account (exit 2), so an account's currency history
   stays with it. A clearing
   account is never also a source, nor the clearing account of two sources
@@ -1063,7 +1065,9 @@ re-proposed row can therefore never pass as an account edit.
 **The batch is exactly the rows marked `a` in this file** — except an `a`
 — or any decision (`a`, `m`, `x`) — on an `unverified` row, which is
 staging-only (an `a` is a reapproval, §18.1; an `x` is the same
-staging-only rejection as `resolve --reject`, **group-aware**: for an S2
+staging-only rejection as `resolve --reject`, **group-aware**, and every
+row it rejects gets a new revision, so a staging-only `a` saved for it in
+another review can never become a write approval: for an S2
 trade group, §18.2, it rejects the group's unresolved rows together, never
 one alone; the rows become `rejected`, their claims released, the entries
 left as the user's), recorded before batch
@@ -2319,8 +2323,9 @@ the row's approval is bound to review evidence at all — a trade-screen row,
 a chosen match, a §7 FX confirmation, a row of a multi-currency source (the
 memo is what tells the user which trade or transfer it is) — a row still `pending`, `approved` or `skipped` is proposed again with a
 new revision; a row
-the user rejected (`x`) keeps its decision, and the change is only reported
-— and in **every** state, any "unrelated" judgement recorded on the row
+the user rejected (`x`) keeps its decision but gets a new revision, so a
+review saved under the old memo cannot record an evidence-only decision
+for it — and in **every** state, any "unrelated" judgement recorded on the row
 (§18.1, bound to the memo it was made under) is invalidated and offered
 for review again, since the memo may now identify that entry;
 an applied row is reported by `autobook status`, never rebooked; an
