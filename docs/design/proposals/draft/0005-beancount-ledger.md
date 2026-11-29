@@ -263,7 +263,7 @@ Account paths are lists of components.
 | `corpus` | One row per historical transaction with exactly two postings, one in a configured source account, both in the same currency, neither with a cost or price: raw memo, amount in integer cents, sign, source account, destination account, date, provenance. Unchanged from the implemented version, and unchanged by S2 and FX (§18): a booking to a clearing account is an ordinary row; an entry with a cost or a price is not a row. |
 | `coa` | Per account: path; root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, independent of renamed root names); `open` date; `close` date or null; the currencies its `open` directive allows (empty means any). |
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates in a date window for every searched account (a source account and, for a transfer, each destination leg), each with its **claim key** (§8.2: the entry's `autobook-id` if it has one, else its content hash), its content hash and its review fingerprint (§18.1, what approvals bind to), **claim-blind**: the pipeline applies claims for ordinary matching, and the trade screens of §18.1 see claimed entries too. For every settlement account, also its **settlement-window evidence**: every entry in the window that is trade evidence, at any amount, independent of the exact-match filter (§18.1's settlement screen). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag, exactly as §18.1 defines it ("What other lines may not take"), evaluated on typed inputs the pipeline passes in (the clearing accounts recorded for each source, active and retired, and the known currencies), never by reading staging itself, so the pipeline needs no commodity directives. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; the clearing-account registry (every clearing account per source, active and retired, §7), so apply, read-back and recovery run the same trade-evidence screen, persisted in the journal; the FX gate's inputs (§7: the row's proposed postings, the source mappings and each account's statement-currency union and known currencies), so the writer reruns the gate on its snapshot and at read-back; for a match how it was decided, its canonical identity and, for a chosen match or a confirmed trade match, separately the review fingerprint the review showed; for every settlement-account row, match or create, the settlement evidence its review showed (an empty set distinct from none), and for every trade-screen create and every create on a multi-currency source account its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for every settlement-account row the search windows its settlement screen used (its own and each neighbouring staged line's, §18.1), so apply and recovery recompute the complete evidence set; the clearing-account registry (every clearing account per source, active and retired, §7), so apply, read-back and recovery run the same trade-evidence screen, persisted in the journal; the FX gate's inputs (§7: the row's proposed postings, the source mappings and each account's statement-currency union and known currencies), so the writer reruns the gate on its snapshot and at read-back; for a match how it was decided, its canonical identity and, for a chosen match or a confirmed trade match, separately the review fingerprint the review showed; for every settlement-account row, match or create, the settlement evidence its review showed (an empty set distinct from none), and for every trade-screen create and every create on a multi-currency source account its candidate baseline (the shown set; an empty set distinct from none) (§18.1; encoded as the review-file specification says); from S2 and FX also units, commodity, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN and any declared `ofx-secid:` of every declared commodity. |
 
 #### 4.5 Configuration
@@ -2394,7 +2394,13 @@ the units the broker states as positions.
   Einnahmen:Kapital:Kursgewinne   -52.00 EUR
 ```
 
-**What it must guarantee**, beyond the rules above:
+**What it must guarantee**, beyond the rules above. One rule covers every
+check below that relies on an earlier entry being **unchanged** (a cash
+dependency, a cash-only event, a prior trade in lot history): the entry
+must still have its recorded fingerprint (`applied_hash`) **and** its
+canonical claim key (§8.2) must resolve to exactly one ledger entry — a
+verbatim copy fails it, and the dependent row is queued.
+
 
 - **Units are booked only against a validated cash side.** Each cash-side
   row a trade depends on must have a validated entry: applied in an earlier
@@ -2437,10 +2443,10 @@ the units the broker states as positions.
   queued at apply, every later sale of that commodity in the account is
   queued with it; the sale is queued ("earlier trade pending"). A rejected
   investment statement of the same account whose period could contain an
-  event before the sale in ledger order (its start on or before the sale's
-  date, the same day included; a statement without a stated period counts
-  from its earliest record date only when every record that could affect
-  lot selection carries a reliable date, and otherwise always) is a gap
+  event before the sale in ledger order (the earlier of its stated period's
+  start and any lot-affecting record's date on or before the sale's date,
+  the same day included; a lot-affecting record without a reliable date,
+  or with one contradicting the period, makes it count always) is a gap
   in lot history: later sales in that account are queued until it is
   admitted or the user reconciles the gap. The gain is an explicit posting.
   A booking that a later or backdated change would make select differently
