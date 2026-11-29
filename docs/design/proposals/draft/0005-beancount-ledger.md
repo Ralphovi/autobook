@@ -234,6 +234,7 @@ starts an editor or another program.
 | `autobook apply --from FILE` | `decide`, then book the approved rows: write, read back, assert | **write** |
 | `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` | **write** |
 | `autobook resolve BATCH --keep-current` | Clear an interrupted batch's journal while keeping the user's version of the owned file; check each row against the ledger as it stands (§10.4); `--dry-run` lists only | writes staging and the journal directory, never the ledger |
+| `autobook attribute HOLD ACCOUNT` | Record the attended attribution of a correction hold (§5): `autobook status` lists each hold with its ID and bindings; this names the one ledger account the correction belongs to and releases the other, provisional bindings; the attributed account stays held | writes staging (under the writer lock) |
 | `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |
 | `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed. | read |
 | `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |
@@ -815,8 +816,10 @@ accounts appears in two statements. Booking both sides double-books.
   — so a new entry, even one with the same fingerprint, or a changed one
   queues the line again. Every row subject to this screen carries its
   result as a baseline, an **empty** result included, so the pre-write
-  projection (§18.1) queues a row into whose account another selected row
-  would write a first candidate.
+  projection (§18.1) catches a row into whose account another selected row
+  would write a first candidate; **which** of the two is queued is decided
+  by §18.1's fixed selection order (date, then proposal ID), the
+  authoritative rule for every projected conflict.
 - **PayPal** follows `paypal_mode`. `account` (default): PayPal is its own
   ledger account and its statement is imported; bank lines to PayPal are
   transfers, not expenses. `pass_through`: PayPal statements are never
@@ -2461,7 +2464,11 @@ made on); without it the row stays `unverified`.
 A trade line whose **active** clearing account (the create destination) is
 not open on the line's date is queued ("clearing account not open") and
 shows `(none)`, like any row without a usable destination (§8.1): it may be
-saved unchanged, and `a` on it aborts the parse. That concerns the create
+saved unchanged, and `a` on it aborts the parse. A saved `a` on a trade row
+whose fixed clearing destination the user did **not** edit, but whose
+account stopped being open on the line's date since the review (its `open`
+or `close` changed), is a stale proposal: that row alone is queued, never
+the whole file aborted (an edit of the destination still aborts it). That concerns the create
 only. An automatic match is judged by the clearing account the candidate
 itself moves (below), which must be open on the line's date; the user may
 also choose a candidate as the match, since a match writes no clearing
@@ -2792,7 +2799,9 @@ restores the hold.
   same binding is used to validate the write and in recovery.
 - **Units are booked only against a validated cash side — the one the
   review showed.** The approval binds the specific cash rows and their
-  validated entries the review showed; apply never substitutes another
+  validated entries the review showed — or, for a cash side created in the
+  same batch, the reviewed cash row and its expected rendered entry, which
+  must pass read-back exactly before either side is marked applied; apply never substitutes another
   validated row with the same clearing movement (two same-total purchases
   of different securities), and any change of those rows or entries
   returns the trade to review. Each cash-side
