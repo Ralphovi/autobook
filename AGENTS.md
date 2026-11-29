@@ -152,7 +152,8 @@ one does not produce an error — it produces a wrong ledger.
 - **Only an admitted statement is skipped on its checksum.** A rejected one is
   checked again when handed over again.
 - **A statement is admitted whole or not at all.** A statement that fails any
-  admission check (parse, a line without date, amount or currency — from S2,
+  admission check (parse, a correction or reversal record on a bank, card or
+  settlement statement — proposal 0005 §5 — a line without date, amount or currency — from S2,
   amount and currency are required of a cash record only; a valid
   unit-only investment record still needs its date, and is admitted and
   queued, proposal 0005 §18.2 — an unknown

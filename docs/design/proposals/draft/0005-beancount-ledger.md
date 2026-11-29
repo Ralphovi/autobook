@@ -298,6 +298,7 @@ A statement is **admitted whole or not at all**. It is rejected, with the
 reason recorded and no line staged, if:
 
 - the file does not parse as OFX;
+- a cash statement holds a correction or reversal record (below);
 - a line lacks a date, an amount or a currency (from S2, a valid unit-only
   investment record needs no cash amount or currency, §18.2), or an amount is not a whole
   number of cents;
@@ -375,17 +376,18 @@ currency is still a possible repeat, and an unresolved one rejects the
 statement), so a corrected purchase with the same total and memo but other
 units or security is never reused as a repeat, and never staged twice.
 
-**Corrections are never fresh lines.** A line the OFX marks as correcting
-or reversing another (`CORRECTFITID` with `CORRECTACTION`, or
-`REVERSALFITID`), on any statement — a bank or settlement statement too —
-is never booked or pre-marked as an ordinary line: it is queued with its
-target shown, and its target, if not yet applied, is held with it.
-Admitting a correction gives its target's row a new revision, so a review
-saved before it fails at apply, and apply and recovery recheck the link.
-While a correction is undecided, the closing-balance assertion of its
-account and currency is deferred and reported (the corrected balance may
-no longer contain the target), and an S2 trade that depends on its target
-as cash side has a failed cash dependency (§18.2) and is queued.
+**Cash-statement corrections are rejected.** A bank, card or settlement
+statement holding a line the OFX marks as correcting or reversing another
+(`CORRECTFITID` with `CORRECTACTION`, or `REVERSALFITID` — checked before
+deduplication, so a repeated bank ID that gains such a marker counts too)
+is **rejected whole**, its reason recorded, and checked again when handed
+over again: v1 and S1 do not support corrections (how a resolved `DELETE`
+or `REPLACE` changes the lines a balance is checked against is undesigned,
+so it is refused, not guessed). The user books the correction by hand; a
+later specification may admit them. For S2, a rejected statement of a
+settlement source whose clearing account an investment account uses is a
+lot-history gap for that account (§18.2). Investment statements follow
+§18.2's reversal and correction rule instead.
 
 **Membership.** A line repeated by a later statement keeps its one proposal,
 but belongs to both statements. `statement_lines` records every admitted
