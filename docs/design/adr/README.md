@@ -54,6 +54,7 @@ frontmatter, and both sides of every supersession agree. Run
 | [0004](0004-proposal-and-spec-process.md) | Proposal and specification process, lifecycle, and immutability | Proposed | Supersession is recorded in each class index; frozen files are never edited |
 | [0005](0005-relicense-gpl-2-or-later.md) | Relicense as GPL-2.0-or-later; the DCO stays | Accepted | Supersedes 0002. Beancount is GPL-2.0-only; Apache-2.0 dependencies become unavailable |
 | [0006](0006-securities-and-foreign-currency-in-scope.md) | Securities and foreign-currency postings come into scope | Proposed | Ends the permanent exclusion of proposals 0001 and 0005 §1. Phases S1 (cash side), S2 (units at cost), FX (priced postings); no fetched rate or quote, no booking method chosen by Autobook |
+| [0007](0007-dependency-licence-check.md) | The dependency-licence check covers the whole runtime closure, with reviewed exceptions | Proposed | `nox -s licences`; ADR-0005's rule for what Autobook imports; pinned exceptions for what only a dependency requires (Beancount's `regex` and `tzdata`); no LGPL-3.0 |
 
 ## Decisions not yet recorded here
 

@@ -1,0 +1,377 @@
+"""Check that every installed distribution has a licence compatible with GPLv2.
+
+Run by `nox -s licences` inside a fresh virtual environment that holds Autobook and
+its runtime dependencies only (ADR-0005, ADR-0007). Standard library only.
+
+For each distribution the checker reads, in this order:
+
+1. the `License-Expression` field (PEP 639);
+2. the `License` field, when it is a well-formed SPDX expression;
+3. the trove classifiers under `License ::`, when they map to SPDX identifiers.
+   Several classifiers are read as AND: a classifier gives no OR.
+
+An expression passes when it evaluates true over the allowlist below: OR takes any
+side, AND needs both, and `X WITH exception` is judged on `X`, since an exception only
+adds permissions. An identifier outside the allowlist is false. A distribution whose
+licence cannot be read, or reads false, fails, unless the `[tool.autobook]`
+`licence-exceptions` table in `pyproject.toml` names it, pinned to the declaration
+observed. An exception that matches nothing installed, that no longer matches the
+declaration, or that covers a distribution which passes on its own, fails too: the
+table only ever holds entries someone has reviewed against what is installed.
+
+This is the project's reading of the licences, not legal advice.
+
+Exit status: 0 = every distribution passes, 1 = problems (listed on stdout),
+2 = the exceptions table is malformed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.metadata
+import re
+import sys
+import tomllib
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol, cast
+
+# SPDX identifiers whose terms are compatible with GPL-2.0 on the FSF's reading.
+# Deliberately absent: Apache-2.0, GPL-3.0-*, LGPL-3.0-* (convertible to GPLv3 only),
+# MPL-2.0 (compatible only without its "Incompatible With Secondary Licenses" notice,
+# which metadata does not say), BSD-4-Clause, and every LicenseRef-*.
+ALLOWED = frozenset(
+    s.lower()
+    for s in (
+        "0BSD",
+        "BSD-2-Clause",
+        "BSD-3-Clause",
+        "CC0-1.0",
+        "GPL-2.0",
+        "GPL-2.0+",
+        "GPL-2.0-only",
+        "GPL-2.0-or-later",
+        "ISC",
+        "LGPL-2.0",
+        "LGPL-2.0+",
+        "LGPL-2.0-only",
+        "LGPL-2.0-or-later",
+        "LGPL-2.1",
+        "LGPL-2.1+",
+        "LGPL-2.1-only",
+        "LGPL-2.1-or-later",
+        "MIT",
+        "PSF-2.0",
+        "Python-2.0",
+        "Unlicense",
+        "Zlib",
+    )
+)
+
+# Trove classifiers that name exactly one SPDX licence. "BSD License" is not here: it
+# does not say which BSD, and BSD-4-Clause is incompatible.
+CLASSIFIERS = {
+    "License :: OSI Approved :: MIT License": "MIT",
+    "License :: OSI Approved :: ISC License (ISCL)": "ISC",
+    "License :: OSI Approved :: Python Software Foundation License": "PSF-2.0",
+    "License :: OSI Approved :: zlib/libpng License": "Zlib",
+    "License :: OSI Approved :: The Unlicense (Unlicense)": "Unlicense",
+    "License :: CC0 1.0 Universal (CC0 1.0) Public Domain Dedication": "CC0-1.0",
+    "License :: OSI Approved :: GNU General Public License v2 (GPLv2)": "GPL-2.0-only",
+    "License :: OSI Approved :: GNU General Public License v2 or later (GPLv2+)": (
+        "GPL-2.0-or-later"
+    ),
+    "License :: OSI Approved :: GNU Lesser General Public License v2 (LGPLv2)": (
+        "LGPL-2.0-only"
+    ),
+    "License :: OSI Approved :: GNU Lesser General Public License v2 or later (LGPLv2+)": (
+        "LGPL-2.0-or-later"
+    ),
+    "License :: OSI Approved :: Apache Software License": "Apache-2.0",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)": "GPL-3.0-only",
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)": (
+        "GPL-3.0-or-later"
+    ),
+}
+
+_TOKEN = re.compile(r"\s*(\(|\)|[A-Za-z0-9.+:-]+)")
+_ID = re.compile(r"(?:LicenseRef-|DocumentRef-[A-Za-z0-9.-]+:LicenseRef-)?[A-Za-z0-9.+-]+")
+_OPERATORS = {"and", "or", "with"}
+# A declaration longer than this is shown by length and hash, not quoted.
+_SHOWN = 120
+
+
+class ExpressionError(ValueError):
+    """Text that is not a well-formed SPDX license expression."""
+
+
+def _tokens(text: str) -> list[str]:
+    tokens: list[str] = []
+    pos = 0
+    text = text.strip()
+    while pos < len(text):
+        match = _TOKEN.match(text, pos)
+        if match is None or match.end() == pos:
+            raise ExpressionError(f"unexpected text at {pos}: {text[pos : pos + 20]!r}")
+        tokens.append(match.group(1))
+        pos = match.end()
+    if not tokens:
+        raise ExpressionError("empty expression")
+    return tokens
+
+
+def evaluate(expression: str, allowed: frozenset[str] = ALLOWED) -> bool:
+    """True when the SPDX `expression` is satisfiable from `allowed` alone.
+
+    Raises ExpressionError when it is not well formed.
+    """
+    tokens = _tokens(expression)
+    pos = 0
+
+    def peek() -> str | None:
+        return tokens[pos].lower() if pos < len(tokens) else None
+
+    def take() -> str:
+        nonlocal pos
+        if pos >= len(tokens):
+            raise ExpressionError("expression ends early")
+        pos += 1
+        return tokens[pos - 1]
+
+    def licence() -> bool:
+        word = take()
+        if word == "(":
+            value = disjunction()
+            if take() != ")":
+                raise ExpressionError("unbalanced parenthesis")
+            return value
+        if word == ")" or word.lower() in _OPERATORS or not _ID.fullmatch(word):
+            raise ExpressionError(f"expected a licence identifier, got {word!r}")
+        if peek() == "with":
+            take()
+            exception = take()
+            if exception in "()" or exception.lower() in _OPERATORS:
+                raise ExpressionError(f"expected a licence exception, got {exception!r}")
+        return word.lower() in allowed
+
+    def conjunction() -> bool:
+        value = licence()
+        while peek() == "and":
+            take()
+            value = licence() and value
+        return value
+
+    def disjunction() -> bool:
+        value = conjunction()
+        while peek() == "or":
+            take()
+            value = conjunction() or value
+        return value
+
+    result = disjunction()
+    if pos != len(tokens):
+        raise ExpressionError(f"unexpected {tokens[pos]!r}")
+    return result
+
+
+@dataclass(frozen=True)
+class Declaration:
+    """What one distribution says about its licence, and how it was read."""
+
+    source: str  # "License-Expression", "License", "classifiers", or "none"
+    text: str  # exactly as the metadata states it ("" for none)
+    expression: str | None  # the SPDX expression judged, or None if unreadable
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.text.encode("utf-8")).hexdigest()
+
+
+class Metadata(Protocol):
+    """The part of a distribution's metadata the checker reads (an email Message)."""
+
+    def get(self, name: str, failobj: None = None) -> str | None: ...
+    def get_all(self, name: str, failobj: None = None) -> list[str] | None: ...
+
+
+def declaration(metadata: Metadata) -> Declaration:
+    """Read the licence a distribution declares, in the order the module docstring gives."""
+    expression = metadata.get("License-Expression")
+    if expression:
+        return Declaration("License-Expression", expression, expression.strip())
+    field = (metadata.get("License") or "").strip()
+    if field:
+        try:
+            evaluate(field)
+        except ExpressionError:
+            pass
+        else:
+            return Declaration("License", field, field)
+    classifiers = [
+        c for c in metadata.get_all("Classifier") or [] if c.startswith("License ::")
+    ]
+    if classifiers:
+        text = "; ".join(classifiers)
+        ids = [CLASSIFIERS.get(c) for c in classifiers]
+        if all(ids):
+            return Declaration("classifiers", text, " AND ".join(str(i) for i in ids))
+        return Declaration("classifiers", text, None)
+    if field:
+        return Declaration("License", field, None)
+    return Declaration("none", "", None)
+
+
+@dataclass(frozen=True)
+class LicenceException:
+    """One reviewed entry of the exceptions table."""
+
+    name: str
+    licence: str
+    required_by: str
+    reason: str
+    declared: str | None
+    declared_sha256: str | None
+
+    def matches(self, found: Declaration) -> bool:
+        if self.declared is not None:
+            return found.text == self.declared
+        return found.sha256 == self.declared_sha256
+
+
+def normalise(name: str) -> str:
+    """PEP 503 name normalisation."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+class TableError(ValueError):
+    """The exceptions table in pyproject.toml is malformed."""
+
+
+def load_exceptions(pyproject: Path) -> dict[str, LicenceException]:
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    rows = data.get("tool", {}).get("autobook", {}).get("licence-exceptions", [])
+    if not isinstance(rows, list):
+        raise TableError("[tool.autobook] licence-exceptions must be an array of tables")
+    required = {"name", "licence", "required-by", "reason"}
+    table: dict[str, LicenceException] = {}
+    for i, row in enumerate(rows):
+        where = f"licence-exceptions[{i}]"
+        if not isinstance(row, dict):
+            raise TableError(f"{where}: not a table")
+        missing = required - row.keys()
+        if missing:
+            raise TableError(f"{where}: missing {', '.join(sorted(missing))}")
+        unknown = row.keys() - required - {"declared", "declared-sha256"}
+        if unknown:
+            raise TableError(f"{where}: unknown key {', '.join(sorted(unknown))}")
+        if ("declared" in row) == ("declared-sha256" in row):
+            raise TableError(f"{where}: give exactly one of declared, declared-sha256")
+        if not all(isinstance(v, str) and v.strip() for v in row.values()):
+            raise TableError(f"{where}: every value must be a non-empty string")
+        sha = row.get("declared-sha256")
+        if sha is not None and not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise TableError(f"{where}: declared-sha256 is not a lowercase sha256")
+        name = normalise(row["name"])
+        if name in table:
+            raise TableError(f"{where}: {row['name']} is listed twice")
+        table[name] = LicenceException(
+            name=name,
+            licence=row["licence"],
+            required_by=row["required-by"],
+            reason=row["reason"],
+            declared=row.get("declared"),
+            declared_sha256=sha,
+        )
+    return table
+
+
+@dataclass(frozen=True)
+class Distribution:
+    name: str
+    version: str
+    declaration: Declaration
+
+
+def installed() -> list[Distribution]:
+    found: dict[str, Distribution] = {}
+    for dist in importlib.metadata.distributions():
+        name = normalise(dist.metadata["Name"] or "")
+        if name and name not in found:
+            metadata = cast("Metadata", dist.metadata)
+            found[name] = Distribution(name, dist.version, declaration(metadata))
+    return sorted(found.values(), key=lambda d: d.name)
+
+
+def judge(dist: Distribution) -> bool | None:
+    """True or False for a readable licence, None for one that cannot be read."""
+    if dist.declaration.expression is None:
+        return None
+    try:
+        return evaluate(dist.declaration.expression)
+    except ExpressionError:
+        return None
+
+
+def check(
+    dists: Iterable[Distribution], exceptions: Mapping[str, LicenceException]
+) -> list[str]:
+    """Every problem, one line each; empty when all distributions pass."""
+    problems: list[str] = []
+    seen: set[str] = set()
+    for dist in dists:
+        seen.add(dist.name)
+        verdict = judge(dist)
+        decl = dist.declaration
+        shown = (
+            f"{decl.source}: {decl.text!r}"
+            if len(decl.text) <= _SHOWN
+            else (f"{decl.source}: {len(decl.text)} characters, sha256 {decl.sha256}")
+        )
+        exception = exceptions.get(dist.name)
+        if exception is not None:
+            if verdict is True:
+                problems.append(
+                    f"{dist.name} {dist.version}: passes on its own ({shown}); "
+                    "remove its licence exception"
+                )
+            elif not exception.matches(decl):
+                problems.append(
+                    f"{dist.name} {dist.version}: its licence declaration changed since the "
+                    f"exception was reviewed; now {shown}. Re-verify the licence and "
+                    "update the exception"
+                )
+            continue
+        if verdict is True:
+            continue
+        reason = "is not compatible with GPLv2" if verdict is False else "cannot be read"
+        problems.append(f"{dist.name} {dist.version}: licence {reason} ({shown})")
+    for name in sorted(exceptions.keys() - seen):
+        problems.append(f"{name}: licence exception for a distribution that is not installed")
+    return problems
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--pyproject", type=Path, default=Path("pyproject.toml"))
+    args = parser.parse_args(argv)
+    try:
+        exceptions = load_exceptions(args.pyproject)
+    except (TableError, tomllib.TOMLDecodeError) as err:
+        print(f"check_licences: {args.pyproject}: {err}")
+        return 2
+    dists = installed()
+    problems = check(dists, exceptions)
+    for problem in problems:
+        print(problem)
+    excepted = sum(1 for d in dists if d.name in exceptions)
+    print(
+        f"check_licences: {len(dists)} distributions, {excepted} by reviewed exception, "
+        f"{len(problems)} problems"
+    )
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

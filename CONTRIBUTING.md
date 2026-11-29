@@ -53,7 +53,8 @@ Before opening a pull request, run:
 nox -s gate
 ```
 
-This is the same gate that runs in CI: formatting, lint, types, tests, spelling,
+This is the same gate that runs in CI: formatting, lint, types, tests, the
+runtime-dependency licence check (`nox -s licences`), spelling,
 and the docs lint. External tools it needs are warn-and-skip when not installed
 locally, so install them for full parity:
 
@@ -61,17 +62,17 @@ locally, so install them for full parity:
 pipx install nox
 ```
 
-If you touched the book process (the exporter or the applier), or anything that
-talks to paperless-ngx, also run the tests that need the test environment
-(Docker; see `testenv/README.md`):
+If you touched the GnuCash-era tests (kept until the one-off conversion of a
+GnuCash book is done), or anything that talks to paperless-ngx, also run the
+tests that need the test environment (Docker; see `testenv/README.md`):
 
 ```bash
-nox -s applier   # book-process tests: GnuCash 5.14 bindings, XML and PostgreSQL books
+nox -s applier   # GnuCash-era tests: GnuCash 5.14 bindings, XML and PostgreSQL books
 nox -s live      # paperless-ngx 3.3.0 tests
 testenv/run down # throw the environment away
 ```
 
-The `applier` session keeps its name but runs every book-process test. Both run
+The `applier` session keeps its name until those tests are removed. Both run
 against synthetic books and documents only; CI runs them too. **A real book —
 or a restored copy of one — is never mounted into the test environment.**
 

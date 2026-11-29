@@ -726,4 +726,12 @@ When a defect class recurs, it graduates to a gate and drops out of review scope
 - Tools that are run and not imported (nox, ruff, mypy, pytest) are unaffected.
 - Check the licence before proposing a dependency, and say what it is in the
   pull request.
+- **`nox -s licences`** (part of the gate) judges every installed runtime
+  distribution, direct or not (ADR-0007). A distribution that only a dependency
+  requires, and that Autobook neither imports nor distributes, may stand as an
+  exception in `[tool.autobook] licence-exceptions` in `pyproject.toml`: the
+  exact declaration its metadata states, who requires it, the licence you
+  verified from its licence file, and why. Never write an exception for a
+  library Autobook's own code imports, and never loosen the allowlist in
+  `tools/licences/check_licences.py` to make the gate pass.
 
