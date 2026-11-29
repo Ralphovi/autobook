@@ -2303,8 +2303,10 @@ the units the broker states as positions.
   only if its units and its money (cost, proceeds) agree; units alone never
   identify a trade.
 - **A security is identified by its ISIN** or by an identifier the user
-  declares on the commodity for it (a CUSIP or a ticker as `ofx-secid:`
-  metadata), resolving to exactly one commodity. A security the statement
+  declares on the commodity for it as `ofx-secid:` metadata — the OFX
+  identifier **type and value together** (`CUSIP:037833100`, or a ticker
+  qualified by its type and the issuer the OFX names), matched as a pair,
+  never as a bare value from another namespace), resolving to exactly one commodity. A security the statement
   names by neither, or by an identifier that resolves to several, is an
   admission failure for the whole statement, re-checked when it is handed
   over again.
@@ -2319,7 +2321,9 @@ the units the broker states as positions.
 - **Nothing disappears from review.** Only an event the cash booking fully
   represents (income with no effect on units) is left to the cash
   statement, and only once a settlement line is **applied** that it is
-  reconciled with **exclusively** (one cash line for one event; two
+  reconciled with **exclusively**, and only while that line's entry is still
+  in the ledger with its `applied_hash` (a deleted or edited entry returns
+  the event to the queue; nothing is recreated silently) (one cash line for one event; two
   same-amount events and one credit leave both queued); until then it is
   queued. A purchase or sale is never left to the cash side. Every
   transaction type the proposal does not support is queued.
