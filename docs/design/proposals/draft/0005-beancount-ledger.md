@@ -2318,11 +2318,13 @@ yet applied, in that statement's `balance_currency`, faces settlement
 evidence with a movement in that currency, dated on or before the closing
 date (a combined trade-and-fee entry that no exact candidate represents;
 not an S1 trade entry Autobook created that is still as written):
-reported, never failed and never satisfied by marking a line applied. A line
-the user has decided with that evidence shown (`s`, `x`, or a create over
-it) no longer defers on it: the user judged the entry unrelated, so the line
-counts in the balance like any line not yet applied, while the entry stays
-evidence for duplicate screening.
+reported, never failed and never satisfied by marking a line applied. Only
+an explicit judgement that the shown evidence is **unrelated** ends that
+deferral for a line — a create over it, or an "unrelated" decision the
+review-file specification defines — bound to the evidence the user saw, so
+evidence that appears later defers again; `s` and `x` keep their meanings
+(skip, reject) and do not end it. The entry stays evidence for duplicate
+screening either way.
 
 **What the review-file specification must settle** for these rows. Its
 review-file part — the syntax and the decision semantics below — is written
@@ -2335,7 +2337,9 @@ only in a transfer's destination account are shown and decided; how the
 candidate set the user approved is stored with the review and referenced by
 the batch journal for recovery; how `apply-in` carries a match's mode and a
 create's approved set; and how a decision recorded by an earlier `decide`
-is replaced or withdrawn by the file being applied.
+is replaced or withdrawn by the file being applied; and how a line records
+that shown settlement evidence is unrelated (ending a closing-balance
+deferral).
 
 #### 18.2 S2: the units side
 
@@ -2415,7 +2419,8 @@ the units the broker states as positions.
 - **An explicit reversal is a correction, not a trade.** A transaction the
   OFX marks as reversing another (`REVERSALFITID`) is held out of ordinary
   booking and queued with the transaction it reverses shown, never booked as
-  a fresh purchase or sale.
+  a fresh purchase or sale; the original it reverses, if not yet applied, is
+  held out of ordinary booking with it until the user decides both.
 - **A correction is never dropped.** Dedup and the overlap rule compare
   every fact that affects booking (type, security, units, price, each
   charge), not only date, amount and currency.
