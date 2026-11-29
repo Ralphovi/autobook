@@ -1081,7 +1081,12 @@ check, changes nothing, staging included.
    is checked against exactly the claim-blind set its review showed (an
    empty set included) instead, and any difference queues it. Every other
    create is also screened **claim-blind** for candidates that are trade
-   evidence (§18.1): one its review did not show queues the row. **A created row
+   evidence (§18.1): one its review did not show queues the row. And before
+   claims filter any create's search, an entry whose canonical identity
+   resolves to more than one ledger entry (a copy with its `autobook-id`
+   intact) is a candidate whatever its claim, so a copied applied entry
+   queues an equal-amount create instead of hiding behind the original's
+   claim. **A created row
    whose destination is another of the user's own accounts** (a transfer,
    also one the user made so by editing the account) is searched again too,
    in its source account and in its destination account, against the ledger
@@ -2226,7 +2231,9 @@ a chosen match, a §7 FX confirmation, a row of a multi-currency source (the
 memo is what tells the user which trade or transfer it is) — a row still `pending`, `approved` or `skipped` is proposed again with a
 new revision; a row
 the user rejected (`x`) keeps its decision, and the change is only reported;
-an applied row is reported by `autobook status`, never rebooked.
+an applied row is reported by `autobook status`, never rebooked; an
+`unverified` row keeps its entry, but its old approval is invalidated: it
+needs a fresh review before `resolve` may mark it applied.
 
 A trade line whose **active** clearing account (the create destination) is
 not open on the line's date is queued ("clearing account not open") and
