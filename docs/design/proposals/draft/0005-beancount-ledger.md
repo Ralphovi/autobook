@@ -605,7 +605,8 @@ accounts appears in two statements. Booking both sides double-books.
   accounts with no price at all), matched at the line's search or found
   for any other line — but **never matched automatically**: one account's
   movement does not show which conversion it is (two crossed transfers each
-  look valid), so the review shows both movements of the entry and the user
+  look valid), so the review shows **every** movement of the entry (each
+  account, amount and currency, not only two) and the user
   confirms it with `m` (a chosen match, held to §18.1's chosen-match rules:
   bound to the review fingerprint of the entry, whose two movements the
   review shows, and rechecked at apply, in the read-back and in recovery).
@@ -1170,7 +1171,10 @@ check, changes nothing, staging included.
      (§18.1: a combined trade-and-fee entry no exact candidate represents),
      which defers the assertion like a candidate — an S1 trade entry
      Autobook created and that is still exactly as written does not count
-     here, since its cash movement is its own line's; a line with one makes the statement's
+     here, since its cash movement is its own line's, and neither does
+     evidence a recorded "unrelated" judgement for this line covers (§18.1,
+     exactly the review fingerprints the user saw; in this candidate check
+     too) — new or changed evidence defers again; a line with one makes the statement's
      representation ambiguous, and the closing-balance assertion is
      **deferred** for that statement — reported in `apply-out` and by
      `autobook status`, never failed and never satisfied by marking the line
@@ -2464,7 +2468,9 @@ the units the broker states as positions.
   still in the ledger, depends on (§8.2's `x` or rebind on an
   orphaned row) is refused until that trade is undone.
 - **Positions are asserted** after the read-back, like the closing balance
-  (§10.3 step 7) with units in place of cents.
+  (§10.3 step 7) with units in place of cents. A position is deferred and
+  reported while a queued event whose effect on its commodity's units is
+  unknown (a spin-off, a merger) is dated on or before it.
 
 **What its proposal must settle:** how a verified hand booking of a queued
 event (a split the user books and then rejects in review) clears the
