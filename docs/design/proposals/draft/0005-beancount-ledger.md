@@ -360,10 +360,12 @@ judged **per currency**: two statements overlap only in a currency both
 **cover** — a statement covers its declared currency (`CURDEF`) and every
 currency it states a balance in, so an empty EUR statement still covers
 EUR; a currency only **observed** on a line is not covered: such lines are
-still checked as possible repeats (count-aware, as above), and a later
-statement that **covers** that currency over the same dates must account
-for each of them (count-aware: an observed GBP line with no counterpart in
-the covering GBP statement — £10 against £11 — rejects the later statement
+still checked as possible repeats (count-aware, as above), and, in
+**either arrival order**, a statement that **covers** that currency over
+the same dates must account for each of them — a later covering statement
+for the observed lines already staged, and a later observing statement's
+lines against the covering statement already staged (count-aware: an observed GBP line with no counterpart in
+the covering GBP statement — £10 against £11 — rejects the incoming statement
 whole), but its other lines in that currency are not required to have
 been staged — so
 separate EUR and GBP statements for one month are both admitted. Unit-only investment events (S2), which carry no
@@ -395,7 +397,10 @@ recorded in staging ("correction pending"), never cleared by a later
 admission — every line of that source, staged before or after (a target
 may arrive after its correction), gets a new revision and is held out of
 booking, and the source's closing-balance assertions are deferred and
-reported. For S2, a rejected statement of a
+reported. Clearing it requires a decision on each line the rejected
+correction targets: the user rejects it (`x`), skips it for good, or
+confirms it stands — so a `DELETE` of a staged, unbooked debit never makes
+that debit bookable again just because the hold is cleared. For S2, a rejected statement of a
 settlement source whose clearing account an investment account uses is a
 lot-history gap for that account (§18.2). Investment statements follow
 §18.2's reversal and correction rule instead.
@@ -1055,8 +1060,10 @@ re-proposed row can therefore never pass as an account edit.
 **The batch is exactly the rows marked `a` in this file** — except an `a`
 — or any decision (`a`, `m`, `x`) — on an `unverified` row, which is
 staging-only (an `a` is a reapproval, §18.1; an `x` is the same
-staging-only rejection as `resolve --reject`: the row is `rejected`, its
-claim released, the entry left as the user's), recorded before batch
+staging-only rejection as `resolve --reject`, **group-aware**: for an S2
+trade group, §18.2, it rejects the group's unresolved rows together, never
+one alone; the rows become `rejected`, their claims released, the entries
+left as the user's), recorded before batch
 selection and never part of the write batch (after an `a` or `m` the row
 stays `unverified` until `resolve` passes) — plus orphaned rows
 rebound in it with `m` and every other **chosen match** (§8.2) marked `m` in
