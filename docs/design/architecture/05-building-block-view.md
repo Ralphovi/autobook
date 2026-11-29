@@ -626,7 +626,8 @@ it lives and opens the editor. The file holds counterparty names, so it should
 be private to the user and short-lived. Each row has a status: `a` accept, `?`
 needs a decision, `s` skip, `x` reject (recorded as a negative example), and
 `m` on a listed candidate line for a chosen match: an orphaned row, a row the
-trade screens queued, or a §7 FX confirmation (proposal 0005 §8.2). Rows
+trade screens queued, a §7 FX confirmation, or any line of a multi-currency
+source account (proposal 0005 §7, §8.2). Rows
 that passed the gates are pre-marked `a`; everything else is `?`. **Saving the
 file is the user's approval of every row marked `a` in the saved file**, with
 the account, amount, currency and date shown. Every row shows its currency.

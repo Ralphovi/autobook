@@ -1949,10 +1949,12 @@ the parse.
 
 Status: `a` accept, `?` needs a decision, `s` skip, `x` reject (recorded as a
 negative example), and `m` on a candidate line under an orphaned row, which
-rebinds it (§8.2), or under a row the trade screens queued or a §7 FX
-confirmation, which matches it
+rebinds it (§8.2), or under a row the trade screens queued, a §7 FX
+confirmation or any line of a multi-currency source account (§7), which
+matches it
 (§18.1; the review-file specification fixes the details); a row takes one
-decision. Change an account by typing over it. Rows that passed the
+decision. Change an account by typing over it — except a recognised trade
+line's clearing destination, which an edit aborts the parse for (§18.1). Rows that passed the
 gates are pre-marked `a`; everything else is `?`.
 
 - **Saving is approving** every row marked `a`, with the account, amount,
@@ -2699,9 +2701,9 @@ user clears it.
   once, either on the cash side or in the trade, never both. A clearing
   account that nets to zero in aggregate is not evidence; an unpaired or
   disagreeing trade is reported individually. Before an S2 **create**, any
-  existing entry that already moves the trade's clearing account by the
-  cash rows' amount, or posts in the security to the investment account in
-  the window, is conflicting units-side evidence even when it fails the
+  existing entry **within the match window** that either moves the trade's
+  clearing account by an amount offsetting the validated cash side, or
+  posts in the security to the investment account, is conflicting units-side evidence even when it fails the
   whole-trade predicate (9 units where the statement says 10): it is shown,
   and the create is queued until the user decides, never booked beside it.
 - **Lots are the ledger's.** A sale names every lot it reduces, as the
