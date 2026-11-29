@@ -341,8 +341,11 @@ reason recorded and no line staged, if:
 `STMTRS` and an `INVSTMTRS` together, or two accounts) is rejected whole,
 so a checksum's admission always covers exactly one statement. Every
 rejection, this one included, still scans **every** readable statement of
-the file for cash correction markers and records their holds (§5, below)
-before stopping; no line is staged.
+the file — and every intact transaction record of a statement that is
+itself incomplete or truncated — for cash correction markers and records
+their holds (§5, below; with the account qualifiers it can recover, or
+under the unattributed-hold rule when it cannot) before stopping; no line
+is staged.
 Every decision is recorded in `statements` with the file's checksum. Handing
 over a file that was already **admitted** changes nothing. A file that was
 **rejected** is checked again from the start, so a statement rejected for a
@@ -1264,7 +1267,10 @@ check, changes nothing, staging included.
    is checked against exactly the claim-blind set its review showed (an
    empty set included) instead, and any difference queues it. Every other
    create is also screened **claim-blind** for candidates that are trade
-   evidence (§18.1): one its review did not show queues the row. And before
+   evidence (§18.1), with **the same filter the review used** — the same
+   exemption of unchanged S1 trade entries (§18.1's settlement screen) — so
+   anything that can block the create was either shown for a decision or is
+   consistently exempted: one its review did not show queues the row. And before
    claims filter any create's search, an entry whose canonical identity
    resolves to more than one ledger entry (a copy with its `autobook-id`
    intact) is a candidate whatever its claim, so a copied applied entry
