@@ -1223,8 +1223,9 @@ check, changes nothing, staging included.
      `autobook-id` resolves to exactly one ledger entry (a verbatim copy
      counts), does not count here, since its cash movement is its own line's, and neither does
      evidence a recorded "unrelated" judgement for this line covers (§18.1,
-     exactly the review fingerprints the user saw, with their counts — an
-     identical copy added later is new evidence; in this candidate check
+     exactly the (canonical identity, review fingerprint) multiset the user
+     saw — an identical copy, or a replacement with another `autobook-id`,
+     added later is new evidence; in this candidate check
      too) — new or changed evidence defers again; a line with one makes the statement's
      representation ambiguous, and the closing-balance assertion is
      **deferred** for that statement — reported in `apply-out` and by
@@ -2359,9 +2360,12 @@ to the review-file specification (below).
   — is kept as a baseline of (canonical identity, review fingerprint)
   multisets per searched account (the gate: its per-leg results), carried
   in `apply-in`, journaled, retained on `unverified` rows, and compared
-  again at apply, in the read-back, in recovery and in every `resolve`;
-  any difference queues the row (before the write) or fails the batch
-  (after it).
+  again at apply, in the read-back, in recovery and in every `resolve`.
+  Before the write, the projected writes of the other selected rows are
+  compared too, and a row whose baseline they would change is queued; a
+  difference before the write queues the row; after it, in the automatic
+  read-back and in recovery, it fails the batch, while in an attended
+  `resolve` it is a **row** failure (the row stays `unverified`, §10.4).
 - **Every trade-screen create is bound to what the review showed.** The
   create of a trade line, and a create the user approved over shown
   candidates, is bound to the claim-blind candidates its review showed, per
