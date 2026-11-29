@@ -130,7 +130,8 @@ book are held back as §7 and §18 say — for FX legs the FX-leg gate decides
 (out of scope, queued as a possible FX leg, or matched to an entry the user
 wrote); every other such line gets the disposition `out_of_scope` (an
 investment statement, which v1 cannot parse, is rejected whole instead,
-§18): recorded, shown as skipped,
+§18; a settlement-account line before S1's step is neither: it is staged
+and reviewed as an ordinary row, §18.1): recorded, shown as skipped,
 kept out of the review queue (except on a multi-currency source account,
 where §7 keeps the row in review for `m`, `s` or `x`), and **excluded from
 coverage and drift metrics**.
@@ -364,9 +365,12 @@ any reversal or correction link with its action and target), across every
 overlapping statement of the account whatever its cash currencies; a
 repeat differing in any of them is not reused, and an unresolved overlap
 rejects the statement whole. A **cash-bearing** investment record is
-compared on the same full facts in addition to the cash tuple above, so a
-corrected purchase with the same total and memo but other units or
-security is never reused as a repeat.
+compared on the same full facts in addition to the cash tuple above, and,
+like a unit-only event, across every overlapping statement of the account
+**whatever its cash currency** (a reissue that changes a trade's cash
+currency is still a possible repeat, and an unresolved one rejects the
+statement), so a corrected purchase with the same total and memo but other
+units or security is never reused as a repeat, and never staged twice.
 
 **Membership.** A line repeated by a later statement keeps its one proposal,
 but belongs to both statements. `statement_lines` records every admitted
@@ -730,8 +734,9 @@ accounts appears in two statements. Booking both sides double-books.
   split leg (summed per account and currency) is one of the user's own
   accounts, is also checked **amount-independently**
   against booked entries: an entry Autobook created from another account's
-  line, with a posting in this line's account of the same sign, within the
-  window, not yet matched by any line of this account. Such an entry is a
+  line, with a posting in this line's account **in the line's currency** of
+  the same sign, within the window, not yet matched by any line of this
+  account in that currency (claims per account and currency, §8.2). Such an entry is a
   possible first side, and the line is queued ("transfer amounts disagree")
   for the user to resolve, never booked as a new transfer. A create the
   user approved over exactly that shown entry (§18.1's
@@ -2152,8 +2157,9 @@ full. The classification, privacy and review-file rules there are unchanged.
 both into scope in three phases. **S1** is v1 and fully specified here. **S2**
 and **FX** each get a proposal of their own before their build step (§16): this
 section fixes what they must guarantee and what they must settle, not how.
-Until a phase's proposal is accepted and its step lands, the lines it would
-book are held back as §7 and §18.1 say — for FX, the FX-leg gate decides which
+Until S2's or FX's proposal is accepted and its step lands, the lines it
+would book are held back as §7 and §18.1 say (S1 has no proposal of its
+own: before its step, settlement lines are ordinary rows, §18.1) — for FX, the FX-leg gate decides which
 are `out_of_scope` and which are queued for review (a model's guess); every
 other such line keeps the disposition `out_of_scope` (§1): the scope grows only with the
 code that books it, and an undesigned case is refused, not guessed.

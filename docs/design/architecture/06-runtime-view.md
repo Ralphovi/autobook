@@ -165,8 +165,9 @@ threshold → `queue`. Before any `create`, the row's **source** account is
 searched within ±5 days for a posting of the same amount and currency in an entry that
 is not already claimed for that source account: unique → `match_existing`;
 ambiguous → `queue` (with the trade screens of proposal 0005 §18.1 on top). An entry is **claimed for a source account** when
-another staged row of that account, still pending, approved or applied, created
-it or matched it; a row's own `matched_entry` never excludes its own candidate,
+another staged row of that account (on a multi-currency source: of that
+account and currency, proposal 0005 §8.2), still pending, approved,
+unverified or applied, created it or matched it; a row's own `matched_entry` never excludes its own candidate,
 and a rejected or skipped row releases its claim. An `autobook-id` (the metadata
 key under which a created entry holds its proposal ID) does not by itself
 exclude an entry: the second side of a transfer matches the entry the first
