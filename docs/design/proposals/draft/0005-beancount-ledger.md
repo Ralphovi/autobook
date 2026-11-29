@@ -2904,7 +2904,9 @@ restores the hold.
   clearing account in the same direction **by any amount** not already
   explained by a reconciled trade (an amount mismatch included — a €99
   hand booking of a €100 purchase), or posts in the security to the
-  investment account, is conflicting units-side evidence even when it fails the
+  investment account **in an entry not already a reconciled trade's**
+  (unchanged and uniquely resolving; an edited or copied one stays
+  visible), is conflicting units-side evidence even when it fails the
   whole-trade predicate (9 units where the statement says 10): it is shown,
   and the create is queued until the user decides, never booked beside it.
   A create the user approves over that shown evidence is bound to it as an
@@ -2999,7 +3001,11 @@ restores the hold.
   the user decides it.
   Admitting a reversal gives the original's row a new revision, so a saved
   approval of it fails at apply; apply rechecks the reversal link, and the
-  two rows are reviewed together.
+  two rows are reviewed together. The user's decision on a reversal or
+  correction is recorded as a durable **correction outcome** keyed by its
+  target's bank ID (cancelled, superseded, or stands), consulted at
+  admission and at apply — so a target that arrives **after** its
+  correction was decided is never booked as a new trade against it.
 - **A correction is never dropped.** Dedup and the overlap rule compare
   every fact that affects booking (type, security, units, price, each
   charge), not only date, amount and currency.

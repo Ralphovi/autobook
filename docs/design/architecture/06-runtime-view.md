@@ -94,11 +94,13 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    every amount is a whole number of cents. The **qualified** account
    identity (the account ID with its institution qualifier, proposal 0005
    §4.5; for a credit card the configured issuer) maps to exactly one
-   configured source; none or several rejects the statement. The statement's currency, every
+   configured source; none or several rejects the statement. For a bank,
+   card or settlement statement, the statement's currency, every
    line's effective currency and the currency of a stated balance are ones
    that account's `open` directive declares and the configuration lists as
    that source's statement currencies (proposal 0005 §5, which the FX-leg gate
-   of §7 relies on). An investment statement is rejected until S2 lands
+   of §7 relies on); for an investment statement, from S2, the source's
+   active and retired clearing accounts replace both checks (§18.2). An investment statement is rejected until S2 lands
    (§18). A bank, card or settlement statement holding an OFX correction
    or reversal record is rejected and, unlike an ordinary admission
    failure, **holds its source** (proposal 0005 §5: its rows and creates
