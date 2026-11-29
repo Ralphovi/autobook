@@ -2353,12 +2353,22 @@ to the review-file specification (below).
   makes it a chosen match);
   creating instead is the separate create-over-the-shown-candidate decision
   above, so a saved review always says which one the user approved.
+- **One rule for every approval baseline.** Every screen whose shown
+  result an approval is bound to — the exact-match candidates, the
+  settlement evidence, §7's amount-independent transfer screen, the FX gate
+  — is kept as a baseline of (canonical identity, review fingerprint)
+  multisets per searched account (the gate: its per-leg results), carried
+  in `apply-in`, journaled, retained on `unverified` rows, and compared
+  again at apply, in the read-back, in recovery and in every `resolve`;
+  any difference queues the row (before the write) or fails the batch
+  (after it).
 - **Every trade-screen create is bound to what the review showed.** The
   create of a trade line, and a create the user approved over shown
   candidates, is bound to the claim-blind candidates its review showed, per
-  searched account (source and, for a transfer, each destination leg), with
-  how many entries share each review fingerprint, **and** to its settlement
-  evidence (the settlement screen below) —
+  searched account (source and, for a transfer, each destination leg), as a
+  multiset of (canonical identity, review fingerprint) — so a replacement
+  with identical content but another `autobook-id` is a new candidate —
+  **and** to its settlement evidence (the settlement screen below) —
   an empty set included, for a trade line proposed with no candidate. If the
   set is not exactly the same at apply, the row is queued again and the rest
   of the batch goes on; a mismatch in the read-back or in recovery, after the
