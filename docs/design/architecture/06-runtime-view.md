@@ -88,7 +88,9 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    reads the account ID, the currency, the statement period, the ledger
    balance, and per line the ID, date, amount, name and memo. The memo is taken
    as it arrives; normalisation happens later, in Autobook.
-3. Check the content. Every line has a date, an amount and a currency, and
+3. Check the content. Every line has a date, an amount and a currency (from
+   S2, amount and currency only for cash records; a valid unit-only
+   investment record still needs its date, proposal 0005 §18.2), and
    every amount is a whole number of cents. The **qualified** account
    identity (the account ID with its institution qualifier, proposal 0005
    §4.5; for a credit card the configured issuer) maps to exactly one

@@ -728,8 +728,9 @@ accounts appears in two statements. Booking both sides double-books.
   books it by hand; a skipped row returns as `?` on the next run, whose
   `match_existing` search then offers that entry as its match (`x` rejects
   the line for good). A row a deciding rule put `out_of_scope` is not in the
-  review — except for an evidence-only decision on its exact candidates
-  (§18.1), which it is shown for, with create still barred; the user books
+  review — except for an evidence-only decision on its exact candidates and
+  its settlement evidence (§18.1), which it is shown for, with create still
+  barred; the user books
   it by hand and the next `propose` finds the entry (below). A kNN or LLM proposal that its own validation
   keeps (an account whose `open` allows the line's currency, §6.3) and that
   the gate would exclude is queued instead ("possible FX leg"), never pre-marked, so a wrong guess at
@@ -910,7 +911,11 @@ claimed by an `unverified` row is a **hard hold**: it queues every create
 whose screen it enters, **and every match to it** (a transfer's second side
 matching an `unverified` first-side write waits), and no approval over shown
 candidates — however exactly the baseline matches — overrides it, until its
-conflict is resolved.
+conflict is resolved. The hold follows the write, not just its ID: an
+entry with the write's recorded rendered fingerprint is held even if its
+`autobook-id` was removed, and while the write cannot be located at all,
+every match and create in its source account and amount waits for an
+attended resolution.
 
 **Claims are per source account** — and, on a source account whose
 statements carry more than one currency, per account **and currency** of the
@@ -1136,7 +1141,8 @@ that review at all** (a line pasted from a newer review has no saved
 revision to check). Rows may be deleted or reordered; none may be added. An older review of a
 re-proposed row can therefore never pass as an account edit.
 **The batch is exactly the rows marked `a` in this file** — except an `a`
-— or any decision (`a`, `m`, `x`) — on an `unverified` row, which is
+— or any decision (`a`, `m`, `x`; an `s` there is a no-op that keeps the
+row's state and claim) — on an `unverified` row, which is
 staging-only (an `a` is a reapproval, §18.1; an `x` is the same
 staging-only rejection as `resolve --reject`, **group-aware**, and every
 row it rejects gets a new revision, so a staging-only `a` saved for it in
