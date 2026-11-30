@@ -11,7 +11,9 @@ Four facts the S2 and FX designs rest on:
   units, as a reduced fraction of the total, have a prime factor other than 2 and
   5), no spelling loads that total exactly. When it terminates only after more
   than 28 digits, the total spellings round, but the per-unit number written out
-  in full (``@`` or ``{...}``) is not divided and loads exactly.
+  in full (``@`` or ``{...}``) is not divided and loads exactly. The 28-digit
+  rule is necessary, not sufficient (Beancount's division can still land off the
+  exact quotient), so the writer checks the loaded weight exactly in every case.
 * **Stable hashes.** The content hash of an entry with cost and price postings is
   the same in every process and whatever the caller's ``Decimal`` context is.
 * **Lots named by booking.** Loading runs the ledger's booking, so the reader names

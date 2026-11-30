@@ -1726,8 +1726,16 @@ Beancount has no lock, so nothing stops an editor or Fava from changing a
 file. The guards are compare-before-write on every ledger
 file (the same check Fava's editor makes before saving), a single checked
 atomic exchange (below) so no reader sees a half-written file, and the read-back with the
-previous content kept. Fava notices the change and reloads. An editor holding
-unsaved changes to the owned file is not covered; see *Risks*.
+previous content kept. Fava does not always notice the change (measured in B0,
+`tests/ledger/test_fava.py`): it reloads only when a watched path's mtime exceeds
+the highest it has seen, and its default watcher is a background thread. Until it
+reloads, a Fava write to the owned file (an entry inserted before a marker, a
+document attached by metadata) uses line numbers from the old content, and a
+Fava write that read the file before the exchange (a source save, an append)
+can rewrite it afterwards with the old content plus its change. Only the
+read-back after the exchange can catch the latter; the writer dates the
+replacement after every ledger file, as a best effort for the former. An editor
+holding unsaved changes to the owned file is not covered; see *Risks*.
 
 Two Autobook runs are a different matter: both could pass the compare before
 either exchanges, and the second would overwrite the first. So `propose`,

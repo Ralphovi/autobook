@@ -56,6 +56,9 @@ include "owned.beancount"
 # Fava inserts an added entry for Expenses:Food just before this directive.
 MARKER = '2020-01-01 custom "fava-option" "insert-entry" "Expenses:Food"\n'
 
+# Timestamps far enough apart to stay ordered on a coarse-timestamp filesystem.
+SECOND = 10**9
+
 ROW = """\
 2026-03-01 * "AUTOBOOK ZEILE"
   Assets:Bank     -1.00 EUR
@@ -124,7 +127,8 @@ def test_an_entry_added_after_a_newer_replacement_lands_where_it_should(
     # Newer than every ledger file, by a clear margin, so a coarse timestamp
     # cannot make it equal.
     newest = max(path.stat().st_mtime_ns for path in (main, owned))
-    replace(owned, ROW + MARKER, mtime_ns=newest + 10**9)
+    replace(owned, ROW + MARKER, mtime_ns=newest + 10 * SECOND)
+    assert owned.stat().st_mtime_ns > newest
     response = client.put("/synthetic/api/add_entries", json={"entries": [ADDED]})
     assert response.status_code == 200, response.get_json()
     text = owned.read_text(encoding="utf-8")
@@ -141,9 +145,12 @@ def test_a_replacement_not_newer_than_every_ledger_file_goes_unnoticed(tmp_path:
     client, main, owned = fava(tmp_path, "; eins\n; zwei\n; drei\n" + MARKER)
     # Newer than the owned file it replaces, but not than the main file, which is
     # dated later: Fava compares with the newest mtime it has seen.
-    os.utime(main, ns=(owned.stat().st_mtime_ns + 10**9,) * 2)
+    loaded = owned.stat().st_mtime_ns
+    os.utime(main, ns=(loaded + 20 * SECOND,) * 2)
     client.get("/synthetic/api/changed")
-    replace(owned, "; eins\n; zwei\n" + ROW + MARKER, mtime_ns=owned.stat().st_mtime_ns + 1)
+    replace(owned, "; eins\n; zwei\n" + ROW + MARKER, mtime_ns=loaded + 10 * SECOND)
+    # Ordered as intended even on a filesystem with coarse timestamps.
+    assert loaded < owned.stat().st_mtime_ns < main.stat().st_mtime_ns
     response = client.put("/synthetic/api/add_entries", json={"entries": [ADDED]})
     assert response.status_code == 200, response.get_json()
     lines = owned.read_text(encoding="utf-8").splitlines()
