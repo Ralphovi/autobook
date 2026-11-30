@@ -29,7 +29,7 @@ It only reads. Two properties of Beancount's loader matter for that:
     directory first on the import path before it imports the ledger's plugins, so
     an included directory could supply the code of a plugin the main file names.
 
-  To do this the reader swaps two of Beancount's functions for the length of a
+  To do this the reader swaps four of Beancount's functions for the length of a
   load, so loads run one at a time.
 * Loading runs the plugins the main file names. They are the user's own
   configuration of their ledger, in this process; the reader adds none.
@@ -110,6 +110,10 @@ class LedgerLoadError(Exception):
 
 class RefusedLedgerError(Exception):
     """The reader will not load this ledger at all (module docstring)."""
+
+
+class _SnapshotMoved(Exception):
+    """The load asked for a ledger file the snapshot does not hold; retake it."""
 
 
 class EncryptedLedgerError(RefusedLedgerError):
@@ -250,8 +254,11 @@ def _load(
         for _ in range(_ATTEMPTS):
             # A refusal of the ledger itself (an encrypted file, say) is final.
             snapshot = _snapshot(path)
-            with _from_snapshot(snapshot):
-                entries, errors, options = loader._load([(path, True)], None, None, None)
+            try:
+                with _from_snapshot(snapshot):
+                    entries, errors, options = loader._load([(path, True)], None, None, None)
+            except _SnapshotMoved:
+                continue
             # A save while loading, or between reading two files, would leave a
             # reading of bytes that are no longer, or never were together, the
             # ledger. Walking the includes again also finds a file an include
@@ -277,6 +284,9 @@ class _Read:
     # (st_dev, st_ino) of the file that was opened, so a later check can tell
     # whether a path still names it.
     identity: tuple[int, int]
+    # The path with symlinks resolved, when it was read: the directory entry the
+    # ledger reaches the file through.
+    realpath: str
 
 
 def _snapshot(main: str) -> dict[str, _Read]:
@@ -329,7 +339,11 @@ def _read_regular(filename: str) -> _Read:
             content = file.read()
     finally:
         os.close(fd)
-    return _Read(content=content, identity=(status.st_dev, status.st_ino))
+    return _Read(
+        content=content,
+        identity=(status.st_dev, status.st_ino),
+        realpath=os.path.realpath(filename),
+    )
 
 
 def _is_encrypted(filename: str, content: bytes) -> bool:
@@ -342,6 +356,7 @@ def _is_encrypted(filename: str, content: bytes) -> bool:
 
 
 _PARSE_FILE: Final = parser.parse_file
+_PARSE_RECURSIVE: Final = loader._parse_recursive
 
 
 @contextlib.contextmanager
@@ -350,9 +365,11 @@ def _from_snapshot(snapshot: dict[str, _Read]) -> Iterator[None]:
 
     Beancount's loader parses each file with ``parser.parse_file(filename)``. In
     its place, the bytes the snapshot read and checked are parsed, so the checks
-    and the file hashes cover exactly what was loaded. Any other file, such as one
-    a plugin parses, is parsed as Beancount would; a ledger file the snapshot does
-    not hold is found by the walk after the load. Beancount runs ``gpg`` through
+    and the file hashes cover exactly what was loaded. While Beancount parses the
+    ledger, a file the snapshot does not hold (an include pattern that matches
+    something new) stops the load before that file is opened, and the load is
+    retaken. Afterwards, while plugins run, any other file a plugin parses is
+    parsed as Beancount would. Beancount runs ``gpg`` through
     ``encryption.read_encrypted_file``, which refuses instead.
     """
 
@@ -362,10 +379,22 @@ def _from_snapshot(snapshot: dict[str, _Read]) -> Iterator[None]:
             return _PARSE_FILE(file, *args, **kw)
         name = os.path.normpath(file)
         if name not in snapshot:
+            if parsing_ledger:
+                raise _SnapshotMoved(name)
             return _PARSE_FILE(file, *args, **kw)
         kw.pop("report_filename", None)
         kw.pop("encoding", None)
         return _PARSE_FILE(io.BytesIO(snapshot[name].content), report_filename=name, **kw)
+
+    parsing_ledger = False
+
+    def parse_recursive(*args: Any, **kw: Any) -> Any:
+        nonlocal parsing_ledger
+        parsing_ledger = True
+        try:
+            return _PARSE_RECURSIVE(*args, **kw)
+        finally:
+            parsing_ledger = False
 
     def encrypted(filename: str | Path) -> bool:
         name = os.path.normpath(filename)
@@ -379,12 +408,14 @@ def _from_snapshot(snapshot: dict[str, _Read]) -> Iterator[None]:
     original_decrypt = encryption.read_encrypted_file
     original_test = encryption.is_encrypted_file
     parser.parse_file = parse
+    loader._parse_recursive = parse_recursive
     encryption.read_encrypted_file = refuse
     encryption.is_encrypted_file = encrypted
     try:
         yield
     finally:
         parser.parse_file = _PARSE_FILE
+        loader._parse_recursive = _PARSE_RECURSIVE
         encryption.read_encrypted_file = original_decrypt
         encryption.is_encrypted_file = original_test
 
@@ -450,9 +481,17 @@ def owned_file_problems(reading: Reading, owned: Path) -> tuple[str, ...]:
         return (f"{owned} is the main file; the owned file must be a file it includes",)
     # By the file that was opened, not by path: an include that is a symlink may
     # name another file by now.
+    # And through the same directory entry: a hard link to an included file is a
+    # name the ledger does not read, so replacing it would change nothing loaded.
     status = os.stat(owned)
-    loaded = {read.identity: read.content for read in reading._loaded.values()}
-    content = loaded.get((status.st_dev, status.st_ino))
+    content = next(
+        (
+            read.content
+            for read in reading._loaded.values()
+            if read.identity == (status.st_dev, status.st_ino) and read.realpath == str(owned)
+        ),
+        None,
+    )
     if content is None:
         return (f"{owned} is not included by {reading.main}",)
     problems = []
@@ -502,13 +541,17 @@ def _securities(entries: Iterable[data.Directive]) -> frozenset[str]:
     """The commodities the ledger declares as securities (proposal 0005 section 14).
 
     A security carries its ISIN as ``isin:`` metadata or, where it has none,
-    ``security: TRUE``.
+    ``security: TRUE``; an ``ofx-secid:`` also marks one (section 18).
     """
     return frozenset(
         entry.currency
         for entry in entries
         if isinstance(entry, data.Commodity)
-        and ("isin" in entry.meta or entry.meta.get("security") is True)
+        and (
+            "isin" in entry.meta
+            or "ofx-secid" in entry.meta
+            or entry.meta.get("security") is True
+        )
     )
 
 

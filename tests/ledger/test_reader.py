@@ -237,6 +237,48 @@ def test_files_that_keep_appearing_after_the_includes_are_expanded_refuse_the_lo
     assert len(added) == 3
 
 
+def test_an_include_matched_after_the_snapshot_is_not_opened_unchecked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A FIFO starts matching the include pattern after the snapshot, before
+    # Beancount expands the pattern. The load stops before opening it, and the
+    # retaken snapshot refuses it, so nothing blocks.
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "*.extra"\n')
+    snapshot = reader._snapshot
+    taken: list[object] = []
+
+    def then_add_a_fifo(path: str) -> Any:
+        result = snapshot(path)
+        if not taken:
+            os.mkfifo(tmp_path / "late.extra")
+        taken.append(result)
+        return result
+
+    monkeypatch.setattr(reader, "_snapshot", then_add_a_fifo)
+    with pytest.raises(reader.RefusedLedgerError, match="not a regular file"):
+        reader.read(main, SOURCES)
+    assert len(taken) == 1
+
+
+def test_a_regular_include_matched_after_the_snapshot_is_checked_on_the_retake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "*.extra"\n')
+    snapshot = reader._snapshot
+    taken: list[object] = []
+
+    def then_add(path: str) -> Any:
+        result = snapshot(path)
+        if not taken:
+            write(tmp_path, "late.extra", 'option "insert_pythonpath" "TRUE"\n')
+        taken.append(result)
+        return result
+
+    monkeypatch.setattr(reader, "_snapshot", then_add)
+    with pytest.raises(reader.RefusedLedgerError, match="insert_pythonpath"):
+        reader.read(main, SOURCES)
+
+
 def test_one_change_during_the_load_is_retaken(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -351,6 +393,11 @@ def test_a_load_error_withholds_the_contracts(tmp_path: Path) -> None:
         (
             "2020-01-01 commodity ACME\n  security: TRUE\n" + ENTRY.replace("EUR", "ACME"),
             "a security, without an ISIN",
+        ),
+        (
+            '2020-01-01 commodity ACME\n  ofx-secid: "000000001"\n'
+            + ENTRY.replace("EUR", "ACME"),
+            "a security, by its OFX id",
         ),
     ],
 )
@@ -511,6 +558,17 @@ def test_an_owned_file_is_checked_by_the_file_that_was_loaded(tmp_path: Path) ->
     assert reader.owned_file_problems(reading, loaded) == ()
     link.unlink()
     link.symlink_to(other)
+    assert reader.owned_file_problems(reading, other) == (f"{other} is not included by {main}",)
+
+
+def test_a_hard_link_to_an_included_file_is_not_the_owned_file(tmp_path: Path) -> None:
+    # The ledger reads the file through its included name; replacing another name
+    # for it would change nothing the ledger loads.
+    main, owned = ledger(tmp_path, ROOT_OPTIONS)
+    other = tmp_path / "other.beancount"
+    other.hardlink_to(owned)
+    reading = reader.read(main, SOURCES)
+    assert reader.owned_file_problems(reading, owned) == ()
     assert reader.owned_file_problems(reading, other) == (f"{other} is not included by {main}",)
 
 
