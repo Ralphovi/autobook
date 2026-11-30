@@ -31,6 +31,9 @@ It only reads. Two properties of Beancount's loader matter for that:
 
   To do this the reader swaps Beancount's functions, and ``glob.glob``, for
   the length of a load or of its parse, so loads run one at a time.
+* The load runs under a fixed ``Decimal`` context (28 digits, round half even,
+  as Beancount expects), not the caller's: Beancount divides a total price or
+  cost into a per-unit number while loading.
 * Loading runs the plugins the main file names. They are the user's own
   configuration of their ledger, in this process; the reader adds none.
 * The main file is loaded by its absolute path, not with symlinks resolved, as
@@ -44,6 +47,7 @@ and a caller decides where they go.
 from __future__ import annotations
 
 import contextlib
+import decimal
 import glob
 import hashlib
 import io
@@ -241,6 +245,12 @@ def load(main: Path) -> tuple[list[data.Directive], list[Any], dict[str, Any]]:
 _LOADING: Final = threading.Lock()
 
 
+# The Decimal context Beancount is written for, whatever the caller's is. Beancount
+# divides while it loads (a total price or cost becomes a per-unit number), so a
+# caller's context would change the loaded numbers, and with them content hashes.
+_LOAD_CONTEXT: Final = decimal.Context(prec=28, rounding=decimal.ROUND_HALF_EVEN)
+
+
 # How often a load is retaken when the files change under it (proposal 0005,
 # section 8: up to three times, then exit 4).
 _ATTEMPTS: Final = 3
@@ -250,7 +260,7 @@ def _load(
     main: Path,
 ) -> tuple[list[data.Directive], list[Any], dict[str, Any], _Snapshot]:
     path = str(main)
-    with _LOADING:
+    with _LOADING, decimal.localcontext(_LOAD_CONTEXT):
         for _ in range(_ATTEMPTS):
             # A refusal of the ledger itself (an encrypted file, say) is final.
             snapshot = _snapshot(path)
