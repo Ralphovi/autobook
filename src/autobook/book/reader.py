@@ -410,7 +410,14 @@ def _from_snapshot(snapshot: _Snapshot) -> Iterator[None]:
             raise _SnapshotMoved(pattern)
         return list(snapshot.globs[pattern])
 
+    outer = True
+
     def parse_recursive(*args: Any, **kw: Any) -> Any:
+        nonlocal outer
+        if not outer:
+            # A plugin loading a ledger of its own, after the outer parse.
+            return _PARSE_RECURSIVE(*args, **kw)
+        outer = False
         parser.parse_file = parse
         # The glob module is the one Beancount's loader expands includes with.
         glob.glob = expand  # type: ignore[assignment]

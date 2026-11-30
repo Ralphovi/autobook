@@ -347,6 +347,31 @@ def test_a_plugin_that_keeps_beancounts_parser_gets_the_real_one(
     assert glob.glob is reader._GLOB
 
 
+def test_a_plugin_may_load_a_ledger_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path, "separate.beancount", "2020-01-01 open Assets:Other\n")
+    write(
+        tmp_path,
+        "autobook_test_loader_plugin.py",
+        "from beancount import loader\n"
+        "__plugins__ = ['run']\n"
+        "def run(entries, options):\n"
+        f"    _, errors, _ = loader._load([({str(tmp_path / 'separate.beancount')!r}, True)],"
+        " None, None, None)\n"
+        "    assert not errors, errors\n"
+        "    return entries, []\n",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "autobook_test_loader_plugin", raising=False)
+    main = write(
+        tmp_path,
+        "main.beancount",
+        ROOT_OPTIONS + 'plugin "autobook_test_loader_plugin"\n' + OPENS,
+    )
+    assert reader.read(main, ()).errors == ()
+
+
 def test_an_asc_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
     os.mkfifo(tmp_path / "pipe.asc")
     main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "pipe.asc"\n')
