@@ -47,8 +47,13 @@ PYTHONS = ["3.11", "3.12", "3.13", "3.14"]
 CURRENT_PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
 
 LINT_DEPS = ["ruff==0.14.2"]
-TYPE_DEPS = ["mypy==1.18.2", "pytest>=8"]
-TEST_DEPS = ["pytest>=8", "pytest-cov>=5"]
+# Fava is a test-only tool (B0 spike 4: what Fava does when the owned file is
+# replaced under it). It is not a runtime dependency, so the licence check never
+# sees it, and the test environment's image does not have it: its test module
+# skips itself there (AGENTS.md, "Dependencies and licence").
+FAVA = "fava>=1.30,<2"
+TYPE_DEPS = ["mypy==1.18.2", "pytest>=8", FAVA]
+TEST_DEPS = ["pytest>=8", "pytest-cov>=5", FAVA]
 
 SOURCES = ("src", "tests", "tools", "noxfile.py")
 

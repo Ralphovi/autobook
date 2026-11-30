@@ -2859,6 +2859,12 @@ with cost and price postings; and that the reader can run the ledger's booking
 to name the lots a reduction takes, also for lots added by earlier rows of the
 same batch.
 
+Verified in B0 (`tests/ledger/test_cost_price.py`). A total price or total cost
+loads exactly only when the total divided by the units terminates as a decimal;
+otherwise no spelling loads it exactly. Hashes are stable once the reader loads
+under a fixed `Decimal` context. A `{}` reduction's hash covers the lot booking
+chose, so it changes when an earlier lot does.
+
 ## Relation to the other proposals
 
 **0001 and 0003 are replaced.** What is deliberately not carried over:
