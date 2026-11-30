@@ -8,18 +8,20 @@ are recorded in ch.10.
 
 Findings:
 
-* **The source editor refuses a stale save.** Fava sends the SHA-256 of the
-  source it showed; ``set_source`` compares it with the file now on disk and
-  refuses (``ExternallyChangedError``), so unsaved edits made before the
-  replacement cannot overwrite it. The replacement is kept.
+* **The source editor refuses a stale save it checks after the replacement.**
+  Fava sends the SHA-256 of the source it showed; ``set_source`` compares it
+  with the file on disk and refuses (``ExternallyChangedError``). The check and
+  the write are separate steps, so a save that passes the check just before the
+  exchange can still overwrite it; only the writer's read-back catches that.
 * **Fava notices a replacement by modification time only.** It reloads when a
-  watched file's mtime is newer than the newest it has seen. A replacement
-  written now is newer, and an entry added through Fava lands where the
-  replacement says it should.
+  watched file's mtime exceeds the newest mtime it has seen across all the
+  ledger's files, not only the owned file's. A replacement newer than all of
+  them is noticed, and an entry added through Fava lands where the replacement
+  says it should.
 * **A replacement that is not newer goes unnoticed**, and Fava then inserts an
   added entry at the line its stale load names, into the replacement's text:
   here, between a transaction's header and its postings. The writer must
-  therefore give the replacement an mtime newer than the file it replaces.
+  therefore give the replacement an mtime newer than every ledger file.
   Fava's default watcher (a background thread) can lag the same way.
 
 Fava is a test-only dependency (noxfile ``TEST_DEPS``): it is not in
@@ -116,7 +118,10 @@ def test_an_entry_added_after_a_newer_replacement_lands_where_it_should(
     tmp_path: Path,
 ) -> None:
     client, main, owned = fava(tmp_path, MARKER)
-    replace(owned, ROW + MARKER)
+    # Newer than every ledger file, by a clear margin, so a coarse timestamp
+    # cannot make it equal.
+    newest = max(path.stat().st_mtime_ns for path in (main, owned))
+    replace(owned, ROW + MARKER, mtime_ns=newest + 10**9)
     response = client.put("/synthetic/api/add_entries", json={"entries": [ADDED]})
     assert response.status_code == 200, response.get_json()
     text = owned.read_text(encoding="utf-8")
@@ -126,14 +131,16 @@ def test_an_entry_added_after_a_newer_replacement_lands_where_it_should(
     assert reader.read(main, ()).errors == ()
 
 
-def test_a_replacement_that_is_not_newer_goes_unnoticed(tmp_path: Path) -> None:
+def test_a_replacement_not_newer_than_every_ledger_file_goes_unnoticed(tmp_path: Path) -> None:
     # The marker is on the fourth line. The replacement puts a transaction there
     # instead (header on the third line, postings on the fourth and fifth) and the
-    # marker below it, with an mtime no newer than the file Fava loaded: Fava keeps
-    # its stale line number.
+    # marker below it. Fava keeps its stale line number.
     client, main, owned = fava(tmp_path, "; eins\n; zwei\n; drei\n" + MARKER)
-    loaded_mtime = owned.stat().st_mtime_ns
-    replace(owned, "; eins\n; zwei\n" + ROW + MARKER, mtime_ns=loaded_mtime)
+    # Newer than the owned file it replaces, but not than the main file, which is
+    # dated later: Fava compares with the newest mtime it has seen.
+    os.utime(main, ns=(owned.stat().st_mtime_ns + 10**9,) * 2)
+    client.get("/synthetic/api/changed")
+    replace(owned, "; eins\n; zwei\n" + ROW + MARKER, mtime_ns=owned.stat().st_mtime_ns + 1)
     response = client.put("/synthetic/api/add_entries", json={"entries": [ADDED]})
     assert response.status_code == 200, response.get_json()
     lines = owned.read_text(encoding="utf-8").splitlines()

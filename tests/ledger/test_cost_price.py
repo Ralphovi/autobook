@@ -5,11 +5,12 @@ Four facts the S2 and FX designs rest on:
 * **Exact weights.** Beancount turns a total price (``@@``) or a total cost
   (``{{...}}``) into a per-unit number by dividing, at 28 significant digits. The
   loaded weight, units times that number, equals the stated total only when the
-  division terminates: compared as exact rationals, never under a ``Decimal``
+  division terminates within those 28 digits: compared as exact rationals, never under a ``Decimal``
   context that rounds the product back to the total.
 * **No exact form.** When the total divided by the units does not terminate
   (the units, as a reduced fraction of the total, have a prime factor other than
-  2 and 5), no price or cost spelling loads that total exactly.
+  2 and 5), or terminates only after more than 28 significant digits, no price
+  or cost spelling loads that total exactly.
 * **Stable hashes.** The content hash of an entry with cost and price postings is
   the same in every process and whatever the caller's ``Decimal`` context is.
 * **Lots named by booking.** Loading runs the ledger's booking, so the reader names
@@ -87,25 +88,28 @@ def _number(value: object) -> Decimal:
 
 @pytest.mark.parametrize("spelling", ["@@", "{{}}"])
 @pytest.mark.parametrize(
-    ("units", "exact"),
+    ("units", "total", "exact"),
     [
-        ("4.00", True),  # 100 / 4 = 25
-        ("8", True),  # 12.5
-        ("6.00", False),  # 16.666...
-        ("3", False),  # 33.333...
-        ("7.00", False),  # 14.285714...
+        ("4.00", "100.00", True),  # 25
+        ("8", "100.00", True),  # 12.5
+        ("6.00", "100.00", False),  # 16.666...
+        ("3", "100.00", False),  # 33.333...
+        ("7.00", "100.00", False),  # 14.285714...
+        # 10**16 / 2**50: it terminates, but needs more than 28 digits.
+        ("0.1125899906842624", "1.00", False),
     ],
 )
-def test_a_total_loads_exactly_only_when_its_division_terminates(
-    tmp_path: Path, spelling: str, units: str, exact: bool
+def test_a_total_loads_exactly_only_when_its_division_fits_28_digits(
+    tmp_path: Path, spelling: str, units: str, total: str, exact: bool
 ) -> None:
-    [entry] = transactions(tmp_path, exchange(units, "100.00", spelling))
+    [entry] = transactions(tmp_path, exchange(units, total, spelling))
     posting = entry.postings[0]
-    assert (exact_weight(posting) == Fraction("100.00")) is exact
-    # The rule: the total over the units terminates as a decimal.
-    ratio = Fraction("100.00") / Fraction(units)
+    assert (exact_weight(posting) == Fraction(total)) is exact
+    # The rule: the total over the units is a terminating decimal of at most 28
+    # significant digits, Beancount's precision.
+    ratio = Fraction(total) / Fraction(units)
     terminates = all(p in (2, 5) for p in _prime_factors(ratio.denominator))
-    assert terminates is exact
+    assert (terminates and _significant_digits(ratio) <= 28) is exact
 
 
 def test_the_counterexample_compares_equal_only_under_rounding(tmp_path: Path) -> None:
@@ -148,6 +152,9 @@ COSTED = """\
 
 HASHES_IN_A_CHILD = """\
 import decimal, sys
+if sys.argv[3] == "trap-inexact":
+    # A host that changes the process defaults before importing the reader.
+    decimal.DefaultContext.traps[decimal.Inexact] = True
 from pathlib import Path
 from beancount.core import data
 from autobook.book import identity, reader
@@ -165,9 +172,10 @@ def test_hashes_with_cost_and_price_are_the_same_in_every_process_and_context(
     main = tmp_path / "main.beancount"
     main.write_text(HEADER + COSTED, encoding="utf-8")
     seen = set()
-    for seed, precision in (("1", "28"), ("2", "10"), ("3", "50")):
+    runs = (("1", "28", "-"), ("2", "10", "-"), ("3", "50", "-"), ("4", "28", "trap-inexact"))
+    for seed, precision, defaults in runs:
         result = subprocess.run(  # noqa: S603 - the interpreter running this test
-            [sys.executable, "-c", HASHES_IN_A_CHILD, str(main), precision],
+            [sys.executable, "-c", HASHES_IN_A_CHILD, str(main), precision, defaults],
             env=dict(os.environ, PYTHONHASHSEED=seed),
             capture_output=True,
             text=True,
@@ -199,6 +207,34 @@ def test_hashes_change_when_a_cost_or_price_changes(tmp_path: Path, old: str, ne
     before = [identity.content_hash(e) for e in transactions(tmp_path, COSTED)]
     after = [identity.content_hash(e) for e in transactions(tmp_path, COSTED.replace(old, new))]
     assert before != after
+
+
+# Bought at cost, with a price as well. The price does not take part in balancing,
+# and the cost's date and label do not change its number, so each edit below
+# changes the cost or the price alone: every other field stays as it was.
+AT_COST_AND_PRICE = """\
+2026-01-10 * "KAUF"
+  Assets:Broker  6 ACME {{100.00 EUR, 2026-01-10, "erste"}} @ 17.00 EUR
+  Assets:Cash  -100.00 EUR
+"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("@ 17.00 EUR", "@ 18.00 EUR"),
+        ("2026-01-10, ", "2026-01-11, "),
+        ('"erste"', '"zweite"'),
+    ],
+)
+def test_hashes_change_when_only_the_cost_or_the_price_changes(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    assert old in AT_COST_AND_PRICE
+    [before] = transactions(tmp_path, AT_COST_AND_PRICE)
+    [after] = transactions(tmp_path, AT_COST_AND_PRICE.replace(old, new))
+    assert [p.units for p in before.postings] == [p.units for p in after.postings]
+    assert identity.content_hash(before) != identity.content_hash(after)
 
 
 def test_a_reductions_hash_covers_the_lot_booking_chose(tmp_path: Path) -> None:
@@ -289,6 +325,13 @@ def test_a_reduction_beyond_the_lots_held_is_a_load_error(tmp_path: Path) -> Non
     assert any(
         "reduction" in error.lower() or "lot" in error.lower() for error in reading.errors
     ), reading.errors
+
+
+def _significant_digits(ratio: Fraction) -> int:
+    """The significant digits of a terminating decimal, computed exactly."""
+    with decimal.localcontext(prec=1000):
+        value = (Decimal(ratio.numerator) / Decimal(ratio.denominator)).normalize()
+    return len(value.as_tuple().digits)
 
 
 def _prime_factors(n: int) -> set[int]:

@@ -2860,8 +2860,9 @@ to name the lots a reduction takes, also for lots added by earlier rows of the
 same batch.
 
 Verified in B0 (`tests/ledger/test_cost_price.py`). A total price or total cost
-loads exactly only when the total divided by the units terminates as a decimal;
-otherwise no spelling loads it exactly. Hashes are stable once the reader loads
+loads exactly only when the total divided by the units is a terminating decimal
+of at most 28 significant digits (Beancount's precision); otherwise no spelling
+loads it exactly, so the writer checks the loaded weight exactly in every case. Hashes are stable once the reader loads
 under a fixed `Decimal` context. A `{}` reduction's hash covers the lot booking
 chose, so it changes when an earlier lot does.
 

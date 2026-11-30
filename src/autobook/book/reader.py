@@ -248,7 +248,18 @@ _LOADING: Final = threading.Lock()
 # The Decimal context Beancount is written for, whatever the caller's is. Beancount
 # divides while it loads (a total price or cost becomes a per-unit number), so a
 # caller's context would change the loaded numbers, and with them content hashes.
-_LOAD_CONTEXT: Final = decimal.Context(prec=28, rounding=decimal.ROUND_HALF_EVEN)
+# Every setting is given: decimal.Context takes any it is not given from the
+# process's mutable DefaultContext. These are Python's standard defaults.
+_LOAD_CONTEXT: Final = decimal.Context(
+    prec=28,
+    rounding=decimal.ROUND_HALF_EVEN,
+    Emin=-999999,
+    Emax=999999,
+    capitals=1,
+    clamp=0,
+    flags=[],
+    traps=[decimal.InvalidOperation, decimal.DivisionByZero, decimal.Overflow],
+)
 
 
 # How often a load is retaken when the files change under it (proposal 0005,
