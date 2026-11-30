@@ -335,9 +335,8 @@ def _snapshot(main: str) -> _Snapshot:
         directory = os.path.dirname(filename)
         for pattern in options["include"]:
             search = pattern if os.path.isabs(pattern) else os.path.join(directory, pattern)
-            matches = snapshot.globs.setdefault(
-                search, sorted(glob.glob(search, recursive=True))
-            )
+            # In glob's own order, as Beancount takes it: the order can decide booking.
+            matches = snapshot.globs.setdefault(search, glob.glob(search, recursive=True))
             pending.extend(
                 match if os.path.isabs(match) else os.path.join(directory, match)
                 for match in matches
