@@ -171,8 +171,8 @@ class Reading:
     # satisfy the contracts at all (an account closed before it opens).
     _coa: CoaContract | None
     _corpus: CorpusContract | None
-    # The bytes that were loaded, by normalised absolute path.
-    _contents: dict[str, bytes] = field(default_factory=dict, repr=False, compare=False)
+    # The files that were loaded, by normalised absolute path.
+    _loaded: dict[str, _Read] = field(default_factory=dict, repr=False, compare=False)
 
     def coa(self) -> CoaContract:
         if self.errors or self._coa is None:
@@ -207,7 +207,9 @@ def read(main: Path, source_accounts: Collection[tuple[str, ...]]) -> Reading:
         main=main,
         root_names=root_names,
         files=tuple(
-            LoadedFile(path=Path(name), sha256=hashlib.sha256(snapshot[name]).hexdigest())
+            LoadedFile(
+                path=Path(name), sha256=hashlib.sha256(snapshot[name].content).hexdigest()
+            )
             for name in options["include"]
         ),
         errors=tuple(errors),
@@ -215,7 +217,7 @@ def read(main: Path, source_accounts: Collection[tuple[str, ...]]) -> Reading:
         _corpus=CorpusContract(rows=tuple(_corpus_rows(entries, sources, _securities(entries))))
         if clean
         else None,
-        _contents=snapshot,
+        _loaded=snapshot,
     )
 
 
@@ -235,46 +237,68 @@ def load(main: Path) -> tuple[list[data.Directive], list[Any], dict[str, Any]]:
 _LOADING: Final = threading.Lock()
 
 
+# How often a load is retaken when the files change under it (proposal 0005,
+# section 8: up to three times, then exit 4).
+_ATTEMPTS: Final = 3
+
+
 def _load(
     main: Path,
-) -> tuple[list[data.Directive], list[Any], dict[str, Any], dict[str, bytes]]:
+) -> tuple[list[data.Directive], list[Any], dict[str, Any], dict[str, _Read]]:
     path = str(main)
     with _LOADING:
-        snapshot = _snapshot(path)
-        with _from_snapshot(snapshot):
-            entries, errors, options = loader._load([(path, True)], None, None, None)
-        # A save while loading, or between reading two files, would leave a
-        # reading of bytes that are no longer, or never were together, the ledger.
-        # Walking the includes again also finds a file an include pattern matches
-        # that appeared after Beancount expanded the pattern.
-        try:
-            unchanged = set(options["include"]) == set(snapshot) and _snapshot(path) == snapshot
-        except RefusedLedgerError:
-            unchanged = False
-    if not unchanged:
-        raise RefusedLedgerError(f"the files under {path} changed while it was loading")
-    return entries, list(errors), options, snapshot
+        for _ in range(_ATTEMPTS):
+            # A refusal of the ledger itself (an encrypted file, say) is final.
+            snapshot = _snapshot(path)
+            with _from_snapshot(snapshot):
+                entries, errors, options = loader._load([(path, True)], None, None, None)
+            # A save while loading, or between reading two files, would leave a
+            # reading of bytes that are no longer, or never were together, the
+            # ledger. Walking the includes again also finds a file an include
+            # pattern matches that appeared after Beancount expanded the pattern.
+            try:
+                unchanged = (
+                    set(options["include"]) == set(snapshot) and _snapshot(path) == snapshot
+                )
+            except RefusedLedgerError:
+                unchanged = False
+            if unchanged:
+                return entries, list(errors), options, snapshot
+    raise RefusedLedgerError(
+        f"the files under {path} changed while it was loading, {_ATTEMPTS} times"
+    )
 
 
-def _snapshot(main: str) -> dict[str, bytes]:
+@dataclass(frozen=True)
+class _Read:
+    """One file as the snapshot read it."""
+
+    content: bytes
+    # (st_dev, st_ino) of the file that was opened, so a later check can tell
+    # whether a path still names it.
+    identity: tuple[int, int]
+
+
+def _snapshot(main: str) -> dict[str, _Read]:
     """The bytes of every file the load will parse, refusing as the module says.
 
     Each file is read once. Includes are resolved as Beancount's loader resolves
     them: each pattern is a glob, relative to the directory of the file that names
     it. An include that matches nothing is left for the load to report.
     """
-    snapshot: dict[str, bytes] = {}
+    snapshot: dict[str, _Read] = {}
     pending = [main]
     while pending:
         filename = os.path.normpath(pending.pop(0))
         if filename in snapshot or not os.path.lexists(filename):
             continue
-        content = _read_regular(filename)
+        read = _read_regular(filename)
+        content = read.content
         if _is_encrypted(filename, content):
             raise EncryptedLedgerError(
                 f"{filename} is encrypted; Autobook does not run gpg to read it"
             )
-        snapshot[filename] = content
+        snapshot[filename] = read
         _, _, options = _PARSE_FILE(io.BytesIO(content), report_filename=filename)
         if filename != main and options.get("insert_pythonpath"):
             raise RefusedLedgerError(
@@ -290,17 +314,22 @@ def _snapshot(main: str) -> dict[str, bytes]:
     return snapshot
 
 
-def _read_regular(filename: str) -> bytes:
+def _read_regular(filename: str) -> _Read:
     # O_NONBLOCK, then fstat: a FIFO is refused without waiting for a writer, even
     # if it replaced a regular file a moment ago.
     try:
         fd = os.open(filename, os.O_RDONLY | os.O_NONBLOCK)
     except OSError as error:
         raise RefusedLedgerError(f"{filename} cannot be read: {error.strerror}") from None
-    with os.fdopen(fd, "rb") as file:
-        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+    try:
+        status = os.fstat(fd)
+        if not stat.S_ISREG(status.st_mode):
             raise RefusedLedgerError(f"{filename} is not a regular file")
-        return file.read()
+        with os.fdopen(fd, "rb", closefd=False) as file:
+            content = file.read()
+    finally:
+        os.close(fd)
+    return _Read(content=content, identity=(status.st_dev, status.st_ino))
 
 
 def _is_encrypted(filename: str, content: bytes) -> bool:
@@ -316,13 +345,14 @@ _PARSE_FILE: Final = parser.parse_file
 
 
 @contextlib.contextmanager
-def _from_snapshot(snapshot: dict[str, bytes]) -> Iterator[None]:
+def _from_snapshot(snapshot: dict[str, _Read]) -> Iterator[None]:
     """Make the load parse the snapshot's bytes, and never decrypt.
 
     Beancount's loader parses each file with ``parser.parse_file(filename)``. In
     its place, the bytes the snapshot read and checked are parsed, so the checks
-    and the file hashes cover exactly what was loaded; a file the snapshot does
-    not hold means the files changed. Beancount runs ``gpg`` through
+    and the file hashes cover exactly what was loaded. Any other file, such as one
+    a plugin parses, is parsed as Beancount would; a ledger file the snapshot does
+    not hold is found by the walk after the load. Beancount runs ``gpg`` through
     ``encryption.read_encrypted_file``, which refuses instead.
     """
 
@@ -332,14 +362,14 @@ def _from_snapshot(snapshot: dict[str, bytes]) -> Iterator[None]:
             return _PARSE_FILE(file, *args, **kw)
         name = os.path.normpath(file)
         if name not in snapshot:
-            raise RefusedLedgerError(f"{file} was not among the files checked before loading")
+            return _PARSE_FILE(file, *args, **kw)
         kw.pop("report_filename", None)
         kw.pop("encoding", None)
-        return _PARSE_FILE(io.BytesIO(snapshot[name]), report_filename=name, **kw)
+        return _PARSE_FILE(io.BytesIO(snapshot[name].content), report_filename=name, **kw)
 
     def encrypted(filename: str | Path) -> bool:
         name = os.path.normpath(filename)
-        return name in snapshot and _is_encrypted(name, snapshot[name])
+        return name in snapshot and _is_encrypted(name, snapshot[name].content)
 
     def refuse(filename: str | Path) -> str:
         raise EncryptedLedgerError(
@@ -388,7 +418,7 @@ def root_names_of(path: Path) -> RootNames:
     0005 section 10.1), so what the owned file declares has to be read from the
     owned file itself. Any option it does not set reads as Beancount's default.
     """
-    return _declared_roots(str(path), _read_regular(str(path)))
+    return _declared_roots(str(path), _read_regular(str(path)).content)
 
 
 def _declared_roots(filename: str, content: bytes) -> RootNames:
@@ -418,11 +448,15 @@ def owned_file_problems(reading: Reading, owned: Path) -> tuple[str, ...]:
         # The main file is among the loaded files and agrees with itself, so the
         # other checks would pass.
         return (f"{owned} is the main file; the owned file must be a file it includes",)
-    loaded = {Path(name).resolve(): content for name, content in reading._contents.items()}
-    if owned not in loaded:
+    # By the file that was opened, not by path: an include that is a symlink may
+    # name another file by now.
+    status = os.stat(owned)
+    loaded = {read.identity: read.content for read in reading._loaded.values()}
+    content = loaded.get((status.st_dev, status.st_ino))
+    if content is None:
         return (f"{owned} is not included by {reading.main}",)
     problems = []
-    declared = _declared_roots(str(owned), loaded[owned])
+    declared = _declared_roots(str(owned), content)
     for root, option in _ROOT_OPTIONS:
         theirs, ours = getattr(reading.root_names, root), getattr(declared, root)
         if theirs != ours:

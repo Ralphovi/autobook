@@ -185,12 +185,13 @@ def test_only_the_main_file_may_extend_the_plugin_import_path(tmp_path: Path) ->
     assert reader.read(main, ()).errors == ()
 
 
-def test_a_save_during_the_load_is_refused(
+def test_saves_during_every_attempt_refuse_the_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # An editor saves the owned file after the reader has read it. The load parses
-    # what was read, so the save cannot slip past the checks; the reading would no
-    # longer be the ledger, so it is refused.
+    # An editor keeps saving the owned file after the reader has read it. The load
+    # parses what was read, so a save cannot slip past the checks; the reading
+    # would no longer be the ledger, so the load is retaken, and refused after
+    # the last attempt.
     owned = write(tmp_path, "owned.beancount", ROOT_OPTIONS + ENTRY)
     main = write(
         tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "owned.beancount"\n'
@@ -198,39 +199,61 @@ def test_a_save_during_the_load_is_refused(
     snapshot = reader._snapshot
     parsed: list[bytes] = []
 
-    def then_save(path: str) -> dict[str, bytes]:
+    def then_save(path: str) -> Any:
         taken = snapshot(path)
-        parsed.append(taken[str(owned)])
-        owned.write_text(
-            'option "insert_pythonpath" "TRUE"\n' + ENTRY.replace("10.00", "99.00")
-        )
+        parsed.append(taken[str(owned)].content)
+        cents = f"{len(parsed)}.00"
+        owned.write_text(ROOT_OPTIONS + ENTRY.replace("10.00", cents))
         return taken
 
     monkeypatch.setattr(reader, "_snapshot", then_save)
-    with pytest.raises(reader.RefusedLedgerError, match="changed while it was loading"):
+    with pytest.raises(
+        reader.RefusedLedgerError, match="changed while it was loading, 3 times"
+    ):
         reader.read(main, SOURCES)
-    assert parsed == [(ROOT_OPTIONS + ENTRY).encode()]
+    assert parsed[0] == (ROOT_OPTIONS + ENTRY).encode()
     assert parser.parse_file is reader._PARSE_FILE
     assert encryption.is_encrypted_file is _IS_ENCRYPTED
 
 
-def test_a_file_that_appears_after_the_includes_are_expanded_is_refused(
+def test_files_that_keep_appearing_after_the_includes_are_expanded_refuse_the_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The new file matches an include pattern only once Beancount has expanded it,
-    # for example while a plugin runs.
+    # Each new file matches an include pattern only once Beancount has expanded
+    # it, for example while a plugin runs.
     main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "*.extra"\n')
     write(tmp_path, "first.extra", ROOT_OPTIONS + ENTRY)
     load = loader._load
+    added: list[Path] = []
 
     def then_add(*args: Any, **kwargs: Any) -> Any:
         loaded = load(*args, **kwargs)
-        write(tmp_path, "late.extra", ROOT_OPTIONS + ENTRY)
+        added.append(write(tmp_path, f"late{len(added)}.extra", ROOT_OPTIONS + ENTRY))
         return loaded
 
     monkeypatch.setattr(loader, "_load", then_add)
     with pytest.raises(reader.RefusedLedgerError, match="changed while it was loading"):
         reader.read(main, SOURCES)
+    assert len(added) == 3
+
+
+def test_one_change_during_the_load_is_retaken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "*.extra"\n')
+    load = loader._load
+    added: list[Path] = []
+
+    def then_add_once(*args: Any, **kwargs: Any) -> Any:
+        loaded = load(*args, **kwargs)
+        if not added:
+            added.append(write(tmp_path, "late.extra", ROOT_OPTIONS + ENTRY))
+        return loaded
+
+    monkeypatch.setattr(loader, "_load", then_add_once)
+    reading = reader.read(main, SOURCES)
+    assert len(reading.corpus().rows) == 1
+    assert added[0] in {f.path for f in reading.files}
 
 
 def test_a_plugin_may_use_beancounts_parser(
@@ -260,20 +283,25 @@ def test_an_asc_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
         reader.read(main, SOURCES)
 
 
-def test_a_file_that_appears_during_the_load_is_refused(
+def test_a_plugin_may_parse_a_file_of_its_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "*.extra"\n')
-    snapshot = reader._snapshot
-
-    def then_add(path: str) -> dict[str, bytes]:
-        taken = snapshot(path)
-        write(tmp_path, "late.extra", ROOT_OPTIONS + ENTRY)
-        return taken
-
-    monkeypatch.setattr(reader, "_snapshot", then_add)
-    with pytest.raises(reader.RefusedLedgerError, match="not among the files checked"):
-        reader.read(main, SOURCES)
+    write(tmp_path, "aux.txt", "2020-01-01 open Assets:Other\n")
+    write(
+        tmp_path,
+        "autobook_test_aux_plugin.py",
+        "from beancount.parser import parser\n"
+        "__plugins__ = ['run']\n"
+        "def run(entries, options):\n"
+        f"    parser.parse_file({str(tmp_path / 'aux.txt')!r})\n"
+        "    return entries, []\n",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "autobook_test_aux_plugin", raising=False)
+    main = write(
+        tmp_path, "main.beancount", ROOT_OPTIONS + 'plugin "autobook_test_aux_plugin"\n' + OPENS
+    )
+    assert reader.read(main, ()).errors == ()
 
 
 def test_an_encrypted_main_file_is_refused(tmp_path: Path) -> None:
@@ -467,6 +495,30 @@ def test_two_roots_with_one_name_are_an_error(tmp_path: Path) -> None:
     assert any("name_expenses" in error for error in reading.errors), reading.errors
     with pytest.raises(reader.LedgerLoadError):
         reading.coa()
+
+
+def test_an_owned_file_is_checked_by_the_file_that_was_loaded(tmp_path: Path) -> None:
+    # The ledger includes a symlink; after the load it is pointed at another file,
+    # which was never loaded and must not pass as the owned file.
+    loaded = write(tmp_path, "loaded.beancount", ROOT_OPTIONS + ENTRY)
+    other = write(tmp_path, "other.beancount", ROOT_OPTIONS)
+    link = tmp_path / "link.beancount"
+    link.symlink_to(loaded)
+    main = write(
+        tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "link.beancount"\n'
+    )
+    reading = reader.read(main, SOURCES)
+    assert reader.owned_file_problems(reading, loaded) == ()
+    link.unlink()
+    link.symlink_to(other)
+    assert reader.owned_file_problems(reading, other) == (f"{other} is not included by {main}",)
+
+
+def test_an_include_that_is_a_directory_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "dir.beancount").mkdir()
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "dir.beancount"\n')
+    with pytest.raises(reader.RefusedLedgerError, match="not a regular file"):
+        reader.read(main, SOURCES)
 
 
 def test_a_missing_or_irregular_owned_file_is_a_problem(tmp_path: Path) -> None:
