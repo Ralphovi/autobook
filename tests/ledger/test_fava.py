@@ -20,8 +20,11 @@ Findings:
   says it should.
 * **A replacement that is not newer goes unnoticed**, and Fava then inserts an
   added entry at the line its stale load names, into the replacement's text:
-  here, between a transaction's header and its postings. The writer must
-  therefore give the replacement an mtime newer than every ledger file.
+  here, between a transaction's header and its postings. Only line-based
+  inserts (before an ``insert-entry`` marker) are affected; an append reads the
+  current file. A replacement dated after every ledger file helps, but Fava
+  compares with the highest mtime it has ever seen, so no timestamp guarantees a
+  reload (ch.10).
   Fava's default watcher (a background thread) can lag the same way.
 
 Fava is a test-only dependency (noxfile ``TEST_DEPS``): it is not in

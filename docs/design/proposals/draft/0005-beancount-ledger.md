@@ -2861,8 +2861,10 @@ same batch.
 
 Verified in B0 (`tests/ledger/test_cost_price.py`). A total price or total cost
 loads exactly only when the total divided by the units is a terminating decimal
-of at most 28 significant digits (Beancount's precision); otherwise no spelling
-loads it exactly, so the writer checks the loaded weight exactly in every case. Hashes are stable once the reader loads
+of at most 28 significant digits (Beancount's precision). A longer terminating
+quotient loads exactly when the per-unit number is written out (`@`, `{...}`);
+a non-terminating one has no exact form. The writer checks the loaded weight
+exactly in every case. Hashes are stable once the reader loads
 under a fixed `Decimal` context. A `{}` reduction's hash covers the lot booking
 chose, so it changes when an earlier lot does.
 

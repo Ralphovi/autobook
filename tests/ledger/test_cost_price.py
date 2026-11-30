@@ -5,12 +5,13 @@ Four facts the S2 and FX designs rest on:
 * **Exact weights.** Beancount turns a total price (``@@``) or a total cost
   (``{{...}}``) into a per-unit number by dividing, at 28 significant digits. The
   loaded weight, units times that number, equals the stated total only when the
-  division terminates within those 28 digits: compared as exact rationals, never under a ``Decimal``
-  context that rounds the product back to the total.
-* **No exact form.** When the total divided by the units does not terminate
-  (the units, as a reduced fraction of the total, have a prime factor other than
-  2 and 5), or terminates only after more than 28 significant digits, no price
-  or cost spelling loads that total exactly.
+  division terminates within those 28 digits: compared as exact rationals, never
+  under a ``Decimal`` context that rounds the product back to the total.
+* **No exact form.** When the total divided by the units does not terminate (the
+  units, as a reduced fraction of the total, have a prime factor other than 2 and
+  5), no spelling loads that total exactly. When it terminates only after more
+  than 28 digits, the total spellings round, but the per-unit number written out
+  in full (``@`` or ``{...}``) is not divided and loads exactly.
 * **Stable hashes.** The content hash of an entry with cost and price postings is
   the same in every process and whatever the caller's ``Decimal`` context is.
 * **Lots named by booking.** Loading runs the ledger's booking, so the reader names
@@ -127,6 +128,24 @@ def test_without_rounding_the_product_beancount_shows_the_gap(tmp_path: Path) ->
     # 3 GBP @@ 100.00 EUR: here even Beancount's weight is not 100.00.
     [entry] = transactions(tmp_path, exchange("3", "100.00", "@@"))
     assert beancount_weight(entry.postings[0]) == Decimal("99.99999999999999999999999999")
+
+
+@pytest.mark.parametrize("spelling", ["@", "{}"])
+def test_a_long_per_unit_number_written_out_loads_exactly(
+    tmp_path: Path, spelling: str
+) -> None:
+    # 1.00 / 0.1125899906842624 terminates after 35 digits: "@@" rounds it, but the
+    # per-unit number written out is not divided.
+    per_unit = "8.8817841970012523233890533447265625"
+    units = "0.1125899906842624"
+    leg = (
+        f"{units} GBP @ {per_unit} EUR"
+        if spelling == "@"
+        else f"{units} GBP {{{per_unit} EUR}}"
+    )
+    body = f'2026-03-02 * "WECHSEL"\n  Assets:Pounds  {leg}\n  Assets:Cash  -1.00 EUR\n'
+    [entry] = transactions(tmp_path, body)
+    assert exact_weight(entry.postings[0]) == Fraction("1.00")
 
 
 def test_a_terminating_per_unit_price_written_with_at_is_exact(tmp_path: Path) -> None:
