@@ -10,6 +10,7 @@ written to a temporary directory, apart from `tests/fixtures/synthetic/ledger.be
 from __future__ import annotations
 
 import decimal
+import glob
 import hashlib
 import json
 import os
@@ -316,6 +317,34 @@ def test_a_plugin_may_use_beancounts_parser(
         tmp_path, "main.beancount", ROOT_OPTIONS + 'plugin "autobook_test_plugin"\n' + OPENS
     )
     assert reader.read(main, ()).errors == ()
+
+
+def test_a_plugin_that_keeps_beancounts_parser_gets_the_real_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The plugin takes parse_file when it is imported, and later parses a ledger
+    # file itself; it must see the file, not the reader's snapshot of it.
+    write(
+        tmp_path,
+        "autobook_test_kept_plugin.py",
+        "from beancount.parser.parser import parse_file\n"
+        "__plugins__ = ['run']\n"
+        "def run(entries, options):\n"
+        f"    _, errors, _ = parse_file({str(tmp_path / 'main.beancount')!r})\n"
+        "    assert not errors, errors\n"
+        "    return entries, []\n",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "autobook_test_kept_plugin", raising=False)
+    main = write(
+        tmp_path,
+        "main.beancount",
+        ROOT_OPTIONS + 'plugin "autobook_test_kept_plugin"\n' + OPENS,
+    )
+    assert reader.read(main, ()).errors == ()
+    imported = sys.modules["autobook_test_kept_plugin"]
+    assert imported.parse_file is reader._PARSE_FILE
+    assert glob.glob is reader._GLOB
 
 
 def test_an_asc_fifo_is_refused_without_blocking(tmp_path: Path) -> None:

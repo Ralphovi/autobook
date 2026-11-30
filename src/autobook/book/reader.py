@@ -29,8 +29,8 @@ It only reads. Two properties of Beancount's loader matter for that:
     directory first on the import path before it imports the ledger's plugins, so
     an included directory could supply the code of a plugin the main file names.
 
-  To do this the reader swaps four of Beancount's functions for the length of a
-  load, so loads run one at a time.
+  To do this the reader swaps Beancount's functions, and ``glob.glob``, for
+  the length of a load or of its parse, so loads run one at a time.
 * Loading runs the plugins the main file names. They are the user's own
   configuration of their ledger, in this process; the reader adds none.
 * The main file is loaded by its absolute path, not with symlinks resolved, as
@@ -248,7 +248,7 @@ _ATTEMPTS: Final = 3
 
 def _load(
     main: Path,
-) -> tuple[list[data.Directive], list[Any], dict[str, Any], dict[str, _Read]]:
+) -> tuple[list[data.Directive], list[Any], dict[str, Any], _Snapshot]:
     path = str(main)
     with _LOADING:
         for _ in range(_ATTEMPTS):
@@ -289,14 +289,32 @@ class _Read:
     realpath: str
 
 
-def _snapshot(main: str) -> dict[str, _Read]:
+class _Snapshot(dict[str, "_Read"]):
+    """The files one load parses, by normalised path, and how its includes expanded."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        # Each include pattern, joined to its file's directory, and what it matched.
+        self.globs: dict[str, list[str]] = {}
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, _Snapshot)
+            and dict.__eq__(self, other)
+            and self.globs == other.globs
+        )
+
+    __hash__ = None
+
+
+def _snapshot(main: str) -> _Snapshot:
     """The bytes of every file the load will parse, refusing as the module says.
 
     Each file is read once. Includes are resolved as Beancount's loader resolves
     them: each pattern is a glob, relative to the directory of the file that names
     it. An include that matches nothing is left for the load to report.
     """
-    snapshot: dict[str, _Read] = {}
+    snapshot = _Snapshot()
     pending = [main]
     while pending:
         filename = os.path.normpath(pending.pop(0))
@@ -317,9 +335,12 @@ def _snapshot(main: str) -> dict[str, _Read]:
         directory = os.path.dirname(filename)
         for pattern in options["include"]:
             search = pattern if os.path.isabs(pattern) else os.path.join(directory, pattern)
+            matches = snapshot.globs.setdefault(
+                search, sorted(glob.glob(search, recursive=True))
+            )
             pending.extend(
                 match if os.path.isabs(match) else os.path.join(directory, match)
-                for match in sorted(glob.glob(search, recursive=True))
+                for match in matches
             )
     return snapshot
 
@@ -357,44 +378,48 @@ def _is_encrypted(filename: str, content: bytes) -> bool:
 
 _PARSE_FILE: Final = parser.parse_file
 _PARSE_RECURSIVE: Final = loader._parse_recursive
+_GLOB: Final = glob.glob
 
 
 @contextlib.contextmanager
-def _from_snapshot(snapshot: dict[str, _Read]) -> Iterator[None]:
+def _from_snapshot(snapshot: _Snapshot) -> Iterator[None]:
     """Make the load parse the snapshot's bytes, and never decrypt.
 
-    Beancount's loader parses each file with ``parser.parse_file(filename)``. In
-    its place, the bytes the snapshot read and checked are parsed, so the checks
-    and the file hashes cover exactly what was loaded. While Beancount parses the
-    ledger, a file the snapshot does not hold (an include pattern that matches
-    something new) stops the load before that file is opened, and the load is
-    retaken. Afterwards, while plugins run, any other file a plugin parses is
-    parsed as Beancount would. Beancount runs ``gpg`` through
-    ``encryption.read_encrypted_file``, which refuses instead.
+    Only while Beancount parses the ledger (``loader._parse_recursive``), before
+    any plugin is imported: each file is parsed from the bytes the snapshot read
+    and checked, and each include pattern expands to what it matched for the
+    snapshot, so the load sees the tree the checks saw and the file hashes cover
+    exactly what was loaded. A file or pattern the snapshot does not hold means
+    the tree moved; the load stops before opening anything, and is retaken.
+    Throughout the load, Beancount's ``encryption.read_encrypted_file``, which
+    runs ``gpg``, refuses instead.
     """
 
     def parse(file: Any, *args: Any, **kw: Any) -> Any:
         if not isinstance(file, str):
-            # Already open, as from parser.parse_string, which a plugin may call.
+            # Already open: parser.parse_string, from a plugin's module code.
             return _PARSE_FILE(file, *args, **kw)
         name = os.path.normpath(file)
         if name not in snapshot:
-            if parsing_ledger:
-                raise _SnapshotMoved(name)
-            return _PARSE_FILE(file, *args, **kw)
+            raise _SnapshotMoved(name)
         kw.pop("report_filename", None)
         kw.pop("encoding", None)
         return _PARSE_FILE(io.BytesIO(snapshot[name].content), report_filename=name, **kw)
 
-    parsing_ledger = False
+    def expand(pattern: str, **_: Any) -> list[str]:
+        if pattern not in snapshot.globs:
+            raise _SnapshotMoved(pattern)
+        return list(snapshot.globs[pattern])
 
     def parse_recursive(*args: Any, **kw: Any) -> Any:
-        nonlocal parsing_ledger
-        parsing_ledger = True
+        parser.parse_file = parse
+        # The glob module is the one Beancount's loader expands includes with.
+        glob.glob = expand  # type: ignore[assignment]
         try:
             return _PARSE_RECURSIVE(*args, **kw)
         finally:
-            parsing_ledger = False
+            parser.parse_file = _PARSE_FILE
+            glob.glob = _GLOB
 
     def encrypted(filename: str | Path) -> bool:
         name = os.path.normpath(filename)
@@ -407,7 +432,6 @@ def _from_snapshot(snapshot: dict[str, _Read]) -> Iterator[None]:
 
     original_decrypt = encryption.read_encrypted_file
     original_test = encryption.is_encrypted_file
-    parser.parse_file = parse
     loader._parse_recursive = parse_recursive
     encryption.read_encrypted_file = refuse
     encryption.is_encrypted_file = encrypted
