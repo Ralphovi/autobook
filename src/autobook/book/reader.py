@@ -245,9 +245,12 @@ def _load(
             entries, errors, options = loader._load([(path, True)], None, None, None)
         # A save while loading, or between reading two files, would leave a
         # reading of bytes that are no longer, or never were together, the ledger.
-        unchanged = set(options["include"]) == set(snapshot) and all(
-            _read_regular(name) == content for name, content in snapshot.items()
-        )
+        # Walking the includes again also finds a file an include pattern matches
+        # that appeared after Beancount expanded the pattern.
+        try:
+            unchanged = set(options["include"]) == set(snapshot) and _snapshot(path) == snapshot
+        except RefusedLedgerError:
+            unchanged = False
     if not unchanged:
         raise RefusedLedgerError(f"the files under {path} changed while it was loading")
     return entries, list(errors), options, snapshot

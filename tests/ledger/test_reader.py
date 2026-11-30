@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from beancount import loader
@@ -211,6 +212,25 @@ def test_a_save_during_the_load_is_refused(
     assert parsed == [(ROOT_OPTIONS + ENTRY).encode()]
     assert parser.parse_file is reader._PARSE_FILE
     assert encryption.is_encrypted_file is _IS_ENCRYPTED
+
+
+def test_a_file_that_appears_after_the_includes_are_expanded_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The new file matches an include pattern only once Beancount has expanded it,
+    # for example while a plugin runs.
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "*.extra"\n')
+    write(tmp_path, "first.extra", ROOT_OPTIONS + ENTRY)
+    load = loader._load
+
+    def then_add(*args: Any, **kwargs: Any) -> Any:
+        loaded = load(*args, **kwargs)
+        write(tmp_path, "late.extra", ROOT_OPTIONS + ENTRY)
+        return loaded
+
+    monkeypatch.setattr(loader, "_load", then_add)
+    with pytest.raises(reader.RefusedLedgerError, match="changed while it was loading"):
+        reader.read(main, SOURCES)
 
 
 def test_a_plugin_may_use_beancounts_parser(
