@@ -20,6 +20,8 @@ MINIMUM_MODULES = {"autobook.pipeline": 11, "autobook.book": 6}
 
 # Building blocks that export their real API instead of one stub entry point.
 IMPLEMENTED = {
+    "autobook.book.identity",
+    "autobook.book.reader",
     "autobook.pipeline.classifier",
     "autobook.pipeline.normaliser",
     "autobook.pipeline.trial",

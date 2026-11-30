@@ -1,18 +1,19 @@
-"""The versioned JSON contracts between the pipeline and the book process.
+"""The versioned JSON contracts between the ledger package and the pipeline.
 
 Building block: the "JSON contracts" of ch.5 section 5.1
-(`docs/design/architecture/05-building-block-view.md`). This step defines the
-two book -> pipeline contracts the corpus export needs, ``corpus`` and ``coa``.
-``existing``, ``apply-in`` and ``apply-out`` arrive with the steps that use them.
+(`docs/design/architecture/05-building-block-view.md`) and proposal 0005 section 4.4.
+This module defines the two ledger -> pipeline contracts the corpus export needs,
+``corpus`` and ``coa``. ``existing``, ``apply-in`` and ``apply-out`` arrive with the
+steps that use them.
 
-**Standard library only, and never ``gnucash``.** The pipeline venv and the book
-process's system Python both import this module.
+**Standard library only, and never ``beancount``.** The pipeline imports this
+module; only the ledger package (``autobook.book``) imports Beancount.
 
 Wire shape. A document is a JSON object that carries its ``contract`` name and an
 integer ``version``; a reader accepts only a name and version it knows::
 
     {"contract": "corpus", "version": 1, "rows": [...]}
-    {"contract": "coa", "version": 1, "accounts": [...]}
+    {"contract": "coa", "version": 2, "accounts": [...]}
 
 Three rules hold for every contract. ``parse_*`` rejects a document that breaks
 one with :class:`ContractError`, and so does building a contract object directly,
@@ -21,11 +22,10 @@ so ``serialise_*`` can only write a document that ``parse_*`` accepts:
 * money is a plain ``int`` of cents. A ``float`` and a ``bool`` (a subclass of
   ``int`` in Python) are both refused;
 * an account is a non-empty sequence of non-empty path components (a JSON array
-  on the wire, a tuple in an object; a bare string is refused). GnuCash's account
-  separator is a user preference outside the book, so nothing here joins or
-  splits a path on a separator character;
+  on the wire, a tuple in an object; a bare string is refused). Nothing here
+  joins or splits a path on a separator character;
 * no field is missing, none is unknown, and closed-set values (``sign``,
-  ``provenance``, the GnuCash account ``type``) are checked.
+  ``provenance``, the account ``root``) are checked.
 """
 
 from __future__ import annotations
@@ -38,14 +38,13 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal, NoReturn, TypeVar
 
 __all__ = [
-    "ACCOUNT_TYPES",
     "COA_NAME",
     "COA_VERSION",
     "CORPUS_NAME",
     "CORPUS_VERSION",
+    "ROOTS",
     "CoaAccount",
     "CoaContract",
-    "Commodity",
     "ContractError",
     "CorpusContract",
     "CorpusRow",
@@ -63,7 +62,9 @@ __all__ = [
 CORPUS_NAME: Final = "corpus"
 CORPUS_VERSION: Final = 1
 COA_NAME: Final = "coa"
-COA_VERSION: Final = 1
+# Version 2 replaced the GnuCash shape (type, placeholder, commodity, fraction)
+# with what a Beancount ledger declares (proposal 0005 section 4.4).
+COA_VERSION: Final = 2
 
 # Direction of the money relative to ``source_account``: "out" leaves it (a
 # payment), "in" enters it (a receipt). ``amount_cents`` is the magnitude, so the
@@ -79,31 +80,16 @@ _T = TypeVar("_T")
 
 _ISO_DATE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
-# GnuCash's account-type names (``xaccAccountTypeEnumAsString``), exact case. The
-# LLM label check filters on these, so a misspelt type must not pass as a new one.
-ACCOUNT_TYPES: Final[frozenset[str]] = frozenset(
-    {
-        "NONE",
-        "BANK",
-        "CASH",
-        "CREDIT",
-        "ASSET",
-        "LIABILITY",
-        "STOCK",
-        "MUTUAL",
-        "CURRENCY",
-        "INCOME",
-        "EXPENSE",
-        "EQUITY",
-        "RECEIVABLE",
-        "PAYABLE",
-        "ROOT",
-        "TRADING",
-        "CHECKING",
-        "SAVINGS",
-        "MONEYMRKT",
-        "CREDITLINE",
-    }
+# The five root categories of a Beancount ledger, independent of what the ledger
+# names them (its ``name_assets`` ... ``name_expenses`` options).
+Root = Literal["assets", "liabilities", "equity", "income", "expenses"]
+ROOTS: Final[tuple[str, ...]] = ("assets", "liabilities", "equity", "income", "expenses")
+
+# A currency or commodity name as Beancount 3 spells it (beancount.core.amount's
+# CURRENCY_RE). Checked here so that a document cannot pass an empty string or an
+# account path off as one.
+_CURRENCY: Final = re.compile(
+    r"[A-Z](?:[A-Z0-9'._-]*[A-Z0-9])?|/[A-Z0-9'._-]*[A-Z](?:[A-Z0-9'._-]*[A-Z0-9])?"
 )
 
 
@@ -135,9 +121,7 @@ class CorpusRow:
             _fail("sign", f"expected one of {list(_SIGNS)}, got {self.sign!r}")
         _path(self.source_account, "source_account")
         _path(self.destination_account, "destination_account")
-        # datetime is a subclass of date and would serialise with a time part.
-        if type(self.post_date) is not datetime.date:
-            _fail("post_date", f"expected a date, got {type(self.post_date).__name__}")
+        _plain_date(self.post_date, "post_date")
         if self.provenance != _PROVENANCE:
             _fail(
                 "provenance",
@@ -154,35 +138,35 @@ class CorpusContract:
 
 
 @dataclass(frozen=True)
-class Commodity:
-    namespace: str
-    mnemonic: str
-
-    def __post_init__(self) -> None:
-        _text(self.namespace, "namespace", non_empty=True)
-        _text(self.mnemonic, "mnemonic", non_empty=True)
-
-
-@dataclass(frozen=True)
 class CoaAccount:
-    """One account of the live tree; ``path`` excludes the root account."""
+    """One account the ledger opens, with its root category and life span."""
 
     path: tuple[str, ...]
-    type: str
-    placeholder: bool
-    commodity: Commodity
-    fraction: int
+    root: Root
+    open: datetime.date
+    close: datetime.date | None
+    # The currencies its ``open`` directive allows, in the order written; empty
+    # means the directive names none, so any currency is allowed.
+    currencies: tuple[str, ...]
 
     def __post_init__(self) -> None:
         _path(self.path, "path")
-        # String check first: the set lookup hashes the value, and a JSON array or
-        # object would raise TypeError there instead of ContractError.
-        if _text(self.type, "type") not in ACCOUNT_TYPES:
-            _fail("type", f"not a GnuCash account type: {self.type!r}")
-        _flag(self.placeholder, "placeholder")
-        if type(self.commodity) is not Commodity:
-            _fail("commodity", f"expected a Commodity, got {type(self.commodity).__name__}")
-        _cents(self.fraction, "fraction", minimum=1)
+        # String check first: the tuple lookup compares the value, and a JSON array
+        # or object must raise ContractError, not pass or fail by accident.
+        if _text(self.root, "root") not in ROOTS:
+            _fail("root", f"expected one of {list(ROOTS)}, got {self.root!r}")
+        _plain_date(self.open, "open")
+        if self.close is not None:
+            _plain_date(self.close, "close")
+            if self.close < self.open:
+                _fail("close", f"{self.close} is before the open date {self.open}")
+        if not isinstance(self.currencies, tuple):
+            _fail("currencies", f"expected a tuple, got {type(self.currencies).__name__}")
+        for i, currency in enumerate(self.currencies):
+            if not _CURRENCY.fullmatch(_text(currency, f"currencies[{i}]")):
+                _fail(f"currencies[{i}]", f"not a currency name: {currency!r}")
+        if len(set(self.currencies)) != len(self.currencies):
+            _fail("currencies", f"a currency is listed twice: {list(self.currencies)}")
 
 
 @dataclass(frozen=True)
@@ -191,6 +175,9 @@ class CoaContract:
 
     def __post_init__(self) -> None:
         _items(self.accounts, "accounts", CoaAccount)
+        paths = [account.path for account in self.accounts]
+        if len(set(paths)) != len(paths):
+            _fail("accounts", "an account is listed twice")
 
 
 # --- validation helpers ------------------------------------------------------------
@@ -290,6 +277,12 @@ def _date(value: object, where: str) -> datetime.date:
         _fail(where, f"not a calendar date: {text!r}")
 
 
+def _plain_date(value: object, where: str) -> None:
+    # datetime is a subclass of date and would serialise with a time part.
+    if type(value) is not datetime.date:
+        _fail(where, f"expected a date, got {type(value).__name__}")
+
+
 def _list(value: object, where: str) -> list[Any]:
     if not isinstance(value, list):
         _fail(where, f"expected a JSON array, got {type(value).__name__}")
@@ -364,7 +357,7 @@ def corpus_from_json(text: str) -> CorpusContract:
 
 # --- coa --------------------------------------------------------------------------
 
-_ACCOUNT_KEYS: Final = ("path", "type", "placeholder", "commodity", "fraction")
+_ACCOUNT_KEYS: Final = ("path", "root", "open", "close", "currencies")
 
 
 def parse_coa(document: object) -> CoaContract:
@@ -374,23 +367,16 @@ def parse_coa(document: object) -> CoaContract:
     for i, raw in enumerate(_list(body["accounts"], "coa.accounts")):
         where = f"coa.accounts[{i}]"
         account = _mapping(raw, where, _ACCOUNT_KEYS)
-        commodity = _mapping(
-            account["commodity"], f"{where}.commodity", ("namespace", "mnemonic")
-        )
+        close = account["close"]
         accounts.append(
             _build(
                 where,
                 CoaAccount,
                 path=_components(account["path"], f"{where}.path"),
-                type=account["type"],
-                placeholder=account["placeholder"],
-                commodity=_build(
-                    f"{where}.commodity",
-                    Commodity,
-                    namespace=commodity["namespace"],
-                    mnemonic=commodity["mnemonic"],
-                ),
-                fraction=account["fraction"],
+                root=account["root"],
+                open=_date(account["open"], f"{where}.open"),
+                close=None if close is None else _date(close, f"{where}.close"),
+                currencies=tuple(_list(account["currencies"], f"{where}.currencies")),
             )
         )
     return CoaContract(accounts=tuple(accounts))
@@ -404,13 +390,10 @@ def serialise_coa(coa: CoaContract) -> dict[str, Any]:
         "accounts": [
             {
                 "path": list(account.path),
-                "type": account.type,
-                "placeholder": account.placeholder,
-                "commodity": {
-                    "namespace": account.commodity.namespace,
-                    "mnemonic": account.commodity.mnemonic,
-                },
-                "fraction": account.fraction,
+                "root": account.root,
+                "open": account.open.isoformat(),
+                "close": None if account.close is None else account.close.isoformat(),
+                "currencies": list(account.currencies),
             }
             for account in coa.accounts
         ],

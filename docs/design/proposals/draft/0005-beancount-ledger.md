@@ -845,7 +845,7 @@ postings, excluding metadata and position — a **field-delimited** encoding
 (the same fields as the review fingerprint, §18.1), not Beancount's
 `hash_entry`, which joins fields without boundaries, so two entries a user
 can tell apart in review never share an identity; stable across processes
-and when the entry moves (to verify in B0). An entry Autobook created is identified by its `autobook-id` instead.
+and when the entry moves (verified in B0, `tests/ledger/test_identity.py`). An entry Autobook created is identified by its `autobook-id` instead.
 
 **Claims serve match selection; only validated claims hide evidence.** A
 claim makes an entry exclusive for **match selection**: no second row may

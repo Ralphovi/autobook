@@ -1,62 +1,13 @@
 {
   "contract": "coa",
-  "version": 1,
+  "version": 2,
   "accounts": [
-    {
-      "path": ["Aktiva"],
-      "type": "ASSET",
-      "placeholder": false,
-      "commodity": {"namespace": "CURRENCY", "mnemonic": "EUR"},
-      "fraction": 100
-    },
-    {
-      "path": ["Aktiva", "Girokonto"],
-      "type": "BANK",
-      "placeholder": false,
-      "commodity": {"namespace": "CURRENCY", "mnemonic": "EUR"},
-      "fraction": 100
-    },
-    {
-      "path": ["Aktiva", "Revolut"],
-      "type": "BANK",
-      "placeholder": false,
-      "commodity": {"namespace": "CURRENCY", "mnemonic": "EUR"},
-      "fraction": 100
-    },
-    {
-      "path": ["Ausgaben"],
-      "type": "EXPENSE",
-      "placeholder": false,
-      "commodity": {"namespace": "CURRENCY", "mnemonic": "EUR"},
-      "fraction": 100
-    },
-    {
-      "path": ["Ausgaben", "Lebensmittel"],
-      "type": "EXPENSE",
-      "placeholder": false,
-      "commodity": {"namespace": "CURRENCY", "mnemonic": "EUR"},
-      "fraction": 100
-    },
-    {
-      "path": ["Ausgaben", "Miete"],
-      "type": "EXPENSE",
-      "placeholder": false,
-      "commodity": {"namespace": "CURRENCY", "mnemonic": "EUR"},
-      "fraction": 100
-    },
-    {
-      "path": ["Einnahmen"],
-      "type": "INCOME",
-      "placeholder": false,
-      "commodity": {"namespace": "CURRENCY", "mnemonic": "EUR"},
-      "fraction": 100
-    },
-    {
-      "path": ["Einnahmen", "Gehalt"],
-      "type": "INCOME",
-      "placeholder": false,
-      "commodity": {"namespace": "CURRENCY", "mnemonic": "EUR"},
-      "fraction": 100
-    }
+    {"path": ["Aktiva", "Girokonto"], "root": "assets", "open": "2020-01-01", "close": null, "currencies": ["EUR"]},
+    {"path": ["Aktiva", "Revolut"], "root": "assets", "open": "2020-01-01", "close": null, "currencies": ["EUR"]},
+    {"path": ["Ausgaben", "Altvertrag"], "root": "expenses", "open": "2020-01-01", "close": "2025-12-31", "currencies": ["EUR"]},
+    {"path": ["Ausgaben", "Lebensmittel"], "root": "expenses", "open": "2020-01-01", "close": null, "currencies": []},
+    {"path": ["Ausgaben", "Miete"], "root": "expenses", "open": "2020-01-01", "close": null, "currencies": ["EUR"]},
+    {"path": ["Eigenkapital", "Eroeffnung"], "root": "equity", "open": "2020-01-01", "close": null, "currencies": []},
+    {"path": ["Einnahmen", "Gehalt"], "root": "income", "open": "2020-01-01", "close": null, "currencies": ["EUR"]}
   ]
 }

@@ -1,0 +1,9 @@
+{
+  "contract": "corpus",
+  "version": 1,
+  "rows": [
+    {"raw_memo": "BEISPIELMARKT SAGT DANKE 4711", "amount_cents": 4290, "sign": "out", "source_account": ["Aktiva", "Girokonto"], "destination_account": ["Ausgaben", "Lebensmittel"], "post_date": "2026-01-02", "provenance": "observed"},
+    {"raw_memo": "MUSTER HAUSVERWALTUNG MIETE JANUAR", "amount_cents": 75000, "sign": "out", "source_account": ["Aktiva", "Girokonto"], "destination_account": ["Ausgaben", "Miete"], "post_date": "2026-01-03", "provenance": "observed"},
+    {"raw_memo": "BEISPIEL ARBEITGEBER GMBH GEHALT", "amount_cents": 250000, "sign": "in", "source_account": ["Aktiva", "Girokonto"], "destination_account": ["Einnahmen", "Gehalt"], "post_date": "2026-01-28", "provenance": "observed"}
+  ]
+}

@@ -1,0 +1,54 @@
+; A synthetic Beancount ledger. Every account, payee, memo and amount is invented.
+; The reader tests load it (tests/ledger/test_reader.py); coa.json and corpus.json
+; are what the reader emits for it with Aktiva:Girokonto and Aktiva:Revolut as the
+; configured source accounts.
+
+option "title" "Synthetic ledger"
+option "operating_currency" "EUR"
+option "name_assets" "Aktiva"
+option "name_liabilities" "Passiva"
+option "name_equity" "Eigenkapital"
+option "name_income" "Einnahmen"
+option "name_expenses" "Ausgaben"
+
+2020-01-01 open Aktiva:Girokonto          EUR
+2020-01-01 open Aktiva:Revolut            EUR
+2020-01-01 open Ausgaben:Lebensmittel
+2020-01-01 open Ausgaben:Miete            EUR
+2020-01-01 open Einnahmen:Gehalt          EUR
+2020-01-01 open Eigenkapital:Eroeffnung
+2020-01-01 open Ausgaben:Altvertrag       EUR
+2025-12-31 close Ausgaben:Altvertrag
+
+2026-01-02 * "BEISPIELMARKT SAGT DANKE 4711"
+  Aktiva:Girokonto         -42.90 EUR
+  Ausgaben:Lebensmittel     42.90 EUR
+
+2026-01-03 * "MUSTER HAUSVERWALTUNG MIETE JANUAR"
+  Aktiva:Girokonto        -750.00 EUR
+  Ausgaben:Miete           750.00 EUR
+
+2026-01-28 * "BEISPIEL ARBEITGEBER GMBH GEHALT"
+  Aktiva:Girokonto        2500.00 EUR
+  Einnahmen:Gehalt       -2500.00 EUR
+
+; Between two source accounts: matched, never classified, so not a corpus row.
+2026-02-05 * "UEBERTRAG REVOLUT"
+  Aktiva:Girokonto        -100.00 EUR
+  Aktiva:Revolut           100.00 EUR
+
+; Flagged "!": not confirmed, so not a corpus row.
+2026-02-06 ! "BEISPIELCAFE KARTENZAHLUNG"
+  Aktiva:Revolut            -3.20 EUR
+  Ausgaben:Lebensmittel      3.20 EUR
+
+; Three postings: a split, not a corpus row.
+2026-02-07 * "BEISPIELMARKT UND BAECKEREI"
+  Aktiva:Revolut           -12.00 EUR
+  Ausgaben:Lebensmittel      8.00 EUR
+  Ausgaben:Miete             4.00 EUR
+
+; Touches no source account: not a corpus row.
+2026-02-08 * "UMBUCHUNG"
+  Ausgaben:Lebensmittel     -1.00 EUR
+  Ausgaben:Miete             1.00 EUR

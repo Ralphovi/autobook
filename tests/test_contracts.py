@@ -1,4 +1,4 @@
-"""The `corpus` and `coa` contracts: round trip, version check, integer money.
+"""The `corpus` and `coa` contracts: round trip, version check, integer money, dates.
 
 `autobook.contracts` is loaded inside each test (via `_contracts()`), never at
 module scope, so a tree without it fails these tests instead of failing to
@@ -50,21 +50,21 @@ def corpus_document() -> dict[str, Any]:
 def coa_document() -> dict[str, Any]:
     return {
         "contract": "coa",
-        "version": 1,
+        "version": 2,
         "accounts": [
             {
                 "path": ["Aktiva", "Girokonto"],
-                "type": "BANK",
-                "placeholder": False,
-                "commodity": {"namespace": "CURRENCY", "mnemonic": "EUR"},
-                "fraction": 100,
+                "root": "assets",
+                "open": "2020-01-01",
+                "close": None,
+                "currencies": ["EUR"],
             },
             {
-                "path": ["Ausgaben"],
-                "type": "EXPENSE",
-                "placeholder": True,
-                "commodity": {"namespace": "CURRENCY", "mnemonic": "EUR"},
-                "fraction": 100,
+                "path": ["Ausgaben", "Lebensmittel"],
+                "root": "expenses",
+                "open": "2020-01-01",
+                "close": "2026-06-30",
+                "currencies": [],
             },
         ],
     }
@@ -129,10 +129,10 @@ def test_coa_object_round_trips_through_dict_and_json_text() -> None:
         accounts=(
             contracts.CoaAccount(
                 path=("Einnahmen", "Gehalt"),
-                type="INCOME",
-                placeholder=False,
-                commodity=contracts.Commodity(namespace="CURRENCY", mnemonic="EUR"),
-                fraction=100,
+                root="income",
+                open=datetime.date(2020, 1, 1),
+                close=datetime.date(2026, 1, 1),
+                currencies=("EUR", "CHF"),
             ),
         )
     )
@@ -160,12 +160,19 @@ def test_account_path_is_kept_as_components_not_split_on_a_separator() -> None:
 
 
 @pytest.mark.parametrize("name", ["corpus", "coa"])
-@pytest.mark.parametrize("version", [0, 2, -1, 1.0, True, "1", None])
+@pytest.mark.parametrize("version", [0, 99, -1, 1.0, 2.0, True, "1", "2", None])
 def test_unknown_version_is_rejected(name: str, version: object) -> None:
     document = DOCUMENTS[name]()
     document["version"] = version
     with pytest.raises(_contracts().ContractError):
         _parse(name, document)
+
+
+def test_coa_version_1_the_gnucash_shape_is_rejected() -> None:
+    document = coa_document()
+    document["version"] = 1
+    with pytest.raises(_contracts().ContractError):
+        _parse("coa", document)
 
 
 @pytest.mark.parametrize("name", ["corpus", "coa"])
@@ -204,13 +211,6 @@ def test_corpus_rejects_a_non_integer_or_non_positive_amount(amount: object) -> 
     document = _with("corpus", lambda d: _row(d, "amount_cents", amount))
     with pytest.raises(_contracts().ContractError):
         _parse("corpus", document)
-
-
-@pytest.mark.parametrize("fraction", [100.0, 12.5, True, "100", None, 0, -100])
-def test_coa_rejects_a_non_integer_or_non_positive_fraction(fraction: object) -> None:
-    document = _with("coa", lambda d: _account(d, "fraction", fraction))
-    with pytest.raises(_contracts().ContractError):
-        _parse("coa", document)
 
 
 # --- the rest of the parse rules ---------------------------------------------------
@@ -280,86 +280,82 @@ def test_a_non_object_document_is_rejected(name: str, document: object) -> None:
         _parse(name, document)
 
 
-def test_coa_rejects_a_non_boolean_placeholder_and_a_malformed_commodity() -> None:
-    bad_placeholder = _with("coa", lambda d: _account(d, "placeholder", 0))
-    bad_commodity = _with("coa", lambda d: _account(d, "commodity", "EUR"))
-    empty_mnemonic = _with("coa", lambda d: d["accounts"][0]["commodity"].update(mnemonic=""))
-    for document in (bad_placeholder, bad_commodity, empty_mnemonic):
-        with pytest.raises(_contracts().ContractError):
-            _parse("coa", document)
-
-
-# --- the coa account type is GnuCash's closed set -----------------------------------
-
-GNUCASH_ACCOUNT_TYPES = (
-    "NONE",
-    "BANK",
-    "CASH",
-    "CREDIT",
-    "ASSET",
-    "LIABILITY",
-    "STOCK",
-    "MUTUAL",
-    "CURRENCY",
-    "INCOME",
-    "EXPENSE",
-    "EQUITY",
-    "RECEIVABLE",
-    "PAYABLE",
-    "ROOT",
-    "TRADING",
-    "CHECKING",
-    "SAVINGS",
-    "MONEYMRKT",
-    "CREDITLINE",
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("open", "2020-1-1"),
+        ("open", "2020-02-30"),
+        ("open", None),
+        ("close", "20260101"),
+        ("close", ""),
+        ("close", "2019-12-31"),
+        ("currencies", "EUR"),
+        ("currencies", None),
+        ("currencies", ["eur"]),
+        ("currencies", [""]),
+        ("currencies", ["EUR", "EUR"]),
+        ("currencies", ["Aktiva:Girokonto"]),
+        ("currencies", [1]),
+    ],
 )
-
-
-@pytest.mark.parametrize("account_type", GNUCASH_ACCOUNT_TYPES)
-def test_coa_accepts_every_gnucash_account_type(account_type: str) -> None:
-    document = _with("coa", lambda d: _account(d, "type", account_type))
-    assert _parse("coa", document).accounts[0].type == account_type
-
-
-# ["BANK"], {} and {"x": 1} are unhashable: they must still be a ContractError,
-# not the TypeError a set lookup would raise.
-BAD_ACCOUNT_TYPES = [
-    "equity",
-    "Equity",
-    "EQUITYY",
-    "",
-    " BANK",
-    1,
-    None,
-    ["BANK"],
-    {},
-    {"x": 1},
-]
-
-
-@pytest.mark.parametrize("account_type", BAD_ACCOUNT_TYPES)
-def test_coa_rejects_an_account_type_outside_gnucash_set(account_type: object) -> None:
-    document = _with("coa", lambda d: _account(d, "type", account_type))
+def test_coa_rejects_a_bad_date_or_currency_list(key: str, value: object) -> None:
+    document = _with("coa", lambda d: _account(d, key, value))
     with pytest.raises(_contracts().ContractError):
         _parse("coa", document)
 
 
-@pytest.mark.parametrize("account_type", BAD_ACCOUNT_TYPES)
-def test_coa_json_text_rejects_an_account_type_outside_gnucash_set(
-    account_type: object,
-) -> None:
+@pytest.mark.parametrize(
+    "currencies", [[], ["EUR"], ["EUR", "USD"], ["VACHR"], ["X"], ["/NQH21"]]
+)
+def test_coa_accepts_beancount_currency_names(currencies: list[str]) -> None:
+    document = _with("coa", lambda d: _account(d, "currencies", currencies))
+    assert _parse("coa", document).accounts[0].currencies == tuple(currencies)
+
+
+def test_coa_rejects_an_account_listed_twice() -> None:
+    document = coa_document()
+    document["accounts"][1]["path"] = document["accounts"][0]["path"]
+    with pytest.raises(_contracts().ContractError):
+        _parse("coa", document)
+
+
+# --- the coa root is one of Beancount's five categories ----------------------------
+
+ROOTS = ("assets", "liabilities", "equity", "income", "expenses")
+
+
+@pytest.mark.parametrize("root", ROOTS)
+def test_coa_accepts_every_root_category(root: str) -> None:
+    document = _with("coa", lambda d: _account(d, "root", root))
+    assert _parse("coa", document).accounts[0].root == root
+
+
+# ["assets"], {} and {"x": 1} are unhashable or not strings: they must still be a
+# ContractError. "Aktiva" is a root *name* a ledger may use, not a category.
+BAD_ROOTS = ["Assets", "ASSETS", "asset", "Aktiva", "", " assets", 1, None, ["assets"], {}]
+
+
+@pytest.mark.parametrize("root", BAD_ROOTS)
+def test_coa_rejects_a_root_outside_the_five_categories(root: object) -> None:
+    document = _with("coa", lambda d: _account(d, "root", root))
+    with pytest.raises(_contracts().ContractError):
+        _parse("coa", document)
+
+
+@pytest.mark.parametrize("root", BAD_ROOTS)
+def test_coa_json_text_rejects_a_root_outside_the_five_categories(root: object) -> None:
     contracts = _contracts()
-    text = json.dumps(_with("coa", lambda d: _account(d, "type", account_type)))
+    text = json.dumps(_with("coa", lambda d: _account(d, "root", root)))
     with pytest.raises(contracts.ContractError):
         contracts.coa_from_json(text)
 
 
-@pytest.mark.parametrize("account_type", BAD_ACCOUNT_TYPES)
-def test_coa_account_rejects_a_type_outside_gnucash_set_on_construction(
-    account_type: object,
+@pytest.mark.parametrize("root", BAD_ROOTS)
+def test_coa_account_rejects_a_root_outside_the_five_categories_on_construction(
+    root: object,
 ) -> None:
     with pytest.raises(_contracts().ContractError):
-        _coa_account(type=account_type)
+        _coa_account(root=root)
 
 
 # --- contract objects check themselves, so serialise cannot write a bad document ---
@@ -379,16 +375,15 @@ def _corpus_row(**changes: object) -> Any:
 
 
 def _coa_account(**changes: object) -> Any:
-    contracts = _contracts()
     fields: dict[str, object] = {
         "path": ("Einnahmen", "Gehalt"),
-        "type": "INCOME",
-        "placeholder": False,
-        "commodity": contracts.Commodity(namespace="CURRENCY", mnemonic="EUR"),
-        "fraction": 100,
+        "root": "income",
+        "open": datetime.date(2020, 1, 1),
+        "close": None,
+        "currencies": ("EUR",),
     }
     fields.update(changes)
-    return contracts.CoaAccount(**fields)
+    return _contracts().CoaAccount(**fields)
 
 
 def test_the_object_builders_here_make_valid_objects() -> None:
@@ -437,23 +432,19 @@ def test_corpus_row_rejects_a_bad_field_on_construction(changes: dict[str, objec
 @pytest.mark.parametrize(
     "changes",
     [
-        {"fraction": 12.5},
-        {"fraction": True},
-        {"fraction": 0},
-        {"type": "equity"},
-        {"placeholder": 0},
-        {"commodity": ("CURRENCY", "EUR")},
+        {"root": "Einnahmen"},
+        {"open": "2020-01-01"},
+        {"open": datetime.datetime(2020, 1, 1, 12, 0)},
+        {"close": "2026-01-01"},
+        {"close": datetime.date(2019, 12, 31)},
+        {"currencies": ["EUR"]},
+        {"currencies": ("EUR", "EUR")},
+        {"currencies": ("eur",)},
     ],
 )
 def test_coa_account_rejects_a_bad_field_on_construction(changes: dict[str, object]) -> None:
     with pytest.raises(_contracts().ContractError):
         _coa_account(**changes)
-
-
-def test_commodity_rejects_an_empty_mnemonic_on_construction() -> None:
-    contracts = _contracts()
-    with pytest.raises(contracts.ContractError):
-        contracts.Commodity(namespace="CURRENCY", mnemonic="")
 
 
 @pytest.mark.parametrize(
