@@ -92,7 +92,10 @@ a plan or brief that adds one says how it reaches each (#53).
 pytest imports **every** test module before it filters by marker. So a test module that
 imports a new dependency breaks the test environment's run even when it holds no test that
 runs there — the image must have the dependency too. Only `[project].dependencies` reach the image,
-never the `dev` extra: test modules must not import a dev-only tool. `beancount` is an
+never the `dev` extra: test modules must not import a dev-only tool. The one form allowed
+is a module that starts with `pytest.importorskip(...)` for a test-only tool the nox test
+sessions install (`TEST_DEPS` in `noxfile.py`); it is skipped, with the reason shown,
+wherever the tool is missing. Fava is the only such tool (`tests/ledger/test_fava.py`). `beancount` is an
 ordinary dependency and reaches all four. `python3-gnucash` is a system package, is needed
 only by the conversion's export half, and stays out of `pyproject.toml`.
 

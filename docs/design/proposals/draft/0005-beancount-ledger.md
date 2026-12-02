@@ -1726,8 +1726,16 @@ Beancount has no lock, so nothing stops an editor or Fava from changing a
 file. The guards are compare-before-write on every ledger
 file (the same check Fava's editor makes before saving), a single checked
 atomic exchange (below) so no reader sees a half-written file, and the read-back with the
-previous content kept. Fava notices the change and reloads. An editor holding
-unsaved changes to the owned file is not covered; see *Risks*.
+previous content kept. Fava does not always notice the change (measured in B0,
+`tests/ledger/test_fava.py`): it reloads only when a watched path's mtime exceeds
+the highest it has seen, and its default watcher is a background thread. Until it
+reloads, a Fava write to the owned file (an entry inserted before a marker, a
+document attached by metadata) uses line numbers from the old content, and a
+Fava write that read the file before the exchange (a source save, an append)
+can rewrite it afterwards with the old content plus its change. Only the
+read-back after the exchange can catch the latter; the writer dates the
+replacement after every ledger file, as a best effort for the former. An editor
+holding unsaved changes to the owned file is not covered; see *Risks*.
 
 Two Autobook runs are a different matter: both could pass the compare before
 either exchanges, and the second would overwrite the first. So `propose`,
@@ -2858,6 +2866,15 @@ which amounts have no exact form; that content hashes stay stable for entries
 with cost and price postings; and that the reader can run the ledger's booking
 to name the lots a reduction takes, also for lots added by earlier rows of the
 same batch.
+
+Verified in B0 (`tests/ledger/test_cost_price.py`). A total price or total cost
+loads exactly only when the total divided by the units is a terminating decimal
+of at most 28 significant digits (Beancount's precision). A longer terminating
+quotient loads exactly when the per-unit number is written out (`@`, `{...}`);
+a non-terminating one has no exact form. The writer checks the loaded weight
+exactly in every case. Hashes are stable once the reader loads
+under a fixed `Decimal` context. A `{}` reduction's hash covers the lot booking
+chose, so it changes when an earlier lot does.
 
 ## Relation to the other proposals
 
