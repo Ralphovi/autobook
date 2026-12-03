@@ -2901,6 +2901,7 @@ chose, so it changes when an earlier lot does.
 | §6.2: the optional paperless stamp holds the transaction GUID | It holds the proposal ID. |
 | §4.3: recurring fixed-amount charges go to Scheduled Transactions | Ordinary rule candidates. |
 | Header: securities stay out of scope | In scope in phases (§18, ADR-0006). Bills play no part in them. |
+| §4: Autobook reads bills from paperless over its REST API, with a token from the Secret Service | Unchanged. Autobook keeps its read client; bill candidates handed over by the driver were considered and rejected (*Alternatives considered*, #103). |
 
 **0004 still applies, with one change:** its exclusion of schedulable
 recurring debits from mining (§2, *Never mined*) is removed. They are mined
@@ -2924,6 +2925,7 @@ like any other group and mostly become creditor-ID rules.
 | **Sentence embeddings for kNN** | A model download, results that differ across versions, and help only for merchants that are lexically new but semantically familiar, which fall through to the LLM anyway. |
 | **Keep securities and foreign currency out of scope** | The cash side of every trade, and both sides of every cross-currency transfer, would stay hand work, and the settlement account's closing-balance check would be weakened by every subtracted line. The work is structural, but it is also checkable (ADR-0006). |
 | **Only the cash side of securities** | The units would stay hand work, and nothing would ever check that a clearing account nets to zero or that the units match the broker's positions. |
+| **Bill candidates handed over by the driver** | Autobook would make no call to paperless, but the driver would need a new file contract, defined and versioned, that carries every input bill matching checks: total and currency, date, correspondent, document type, tags with the actor who set each one, and the original checksum. Bill linking would then wait for the driver to support it. Paperless is the user's own service and is already in the threat model (ch.14), so Autobook keeps its read client (#103). |
 | **Book units from broker documents parsed by Autobook** | Autobook reads only OFX; converting a document into a statement is the driver's job, for brokers as for banks (§1). |
 | **Pooled kNN indices or a shared transaction corpus** | The label space is per ledger, and transactions are special-category personal data. Sharing happens at the category level, through packs. |
 
@@ -3091,10 +3093,6 @@ What misreports silently if this is subtly wrong:
 
 ## Open questions
 
-- **Bill matching.** Proposal 0002 has Autobook read bills from paperless as
-  evidence for classification. This design leaves that in Autobook. If
-  Autobook should not talk to paperless at all, the driver would hand over
-  bill candidates in a file, and 0002 §4 needs its own amendment.
 - **Rows on the Imbalance account at conversion.** They are bank lines that
   were imported and never classified. Carried over as transactions, Autobook
   can never fix them, since it does not change existing entries. The
