@@ -1,0 +1,364 @@
+"""The ``autobook`` command (ch.5 section 5.5; proposal 0005 sections 4.2 and 4.3).
+
+Built so far: ``autobook export``, which prints the reader's ``coa`` and
+``corpus`` contracts and is read-only. It reaches the ledger only through
+:mod:`autobook.book.reader` and :mod:`autobook.contracts`.
+
+Standard output carries the contracts that were asked for, or nothing: every one
+is built before any is written; whatever else is written to standard output from
+the load on, by the ledger's plugins as it loads or later as the process ends, goes
+to standard error (or nowhere, if standard error is closed); and a failure is
+reported there too, without a traceback.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import errno
+import fcntl
+import os
+import re
+import sys
+import textwrap
+import traceback
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from typing import BinaryIO, Final, TextIO
+
+from autobook.book import reader
+from autobook.contracts import COA_NAME, CORPUS_NAME, coa_to_json, corpus_to_json
+
+__all__ = ["main"]
+
+# "Usage or configuration error" (proposal 0005 section 4.3). A ledger that does not
+# load, or that the reader refuses, exits with it too, provisionally: the reader does
+# not yet tell apart the refusals section 4.3 gives code 4, and the numbering is
+# fixed when the first command that returns 3 to 7 lands.
+_EXIT_USAGE: Final = 2
+
+# Interrupted (Ctrl-C): 128 and the number of SIGINT, the status a shell gives a
+# command its interrupt ended.
+_EXIT_INTERRUPTED: Final = 130
+
+# In the order they are printed.
+_CONTRACTS: Final = (COA_NAME, CORPUS_NAME)
+
+# The header Python's traceback module starts a traceback with, an exception group's
+# included: a line of its own, after the group's margin, with a stack frame under it
+# (Python prints it only above one). The first one of a plugin that fails or cannot be
+# imported follows Beancount's own words on the error's first line
+# (loader.run_transformations). Text that only mentions a traceback is not one.
+_TRACEBACK: Final = re.compile(
+    r'(?:\A.*?Error (?:applying plugin|importing) ".*": |^)'
+    r"(?P<header>[ |+]*(?:Exception Group )?Traceback \(most recent call last\):)\n"
+    r'(?=[ |]*File ")',
+    re.MULTILINE,
+)
+
+# Where Python says a syntax error is, above the source line and its caret. A stack
+# frame's line goes on: `File "…", line N, in <function>`.
+_LOCATION: Final = re.compile(r'File ".*", line \d+')
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="autobook",
+        description="Books OFX bank statements into a Beancount ledger.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    export = commands.add_parser(
+        "export",
+        help="print the reader's contracts as JSON, one document per line; read-only",
+    )
+    export.add_argument("--ledger", required=True, type=Path, help="the main ledger file")
+    export.add_argument(
+        "--source-account",
+        required=True,
+        action="append",
+        metavar="ACCOUNT",
+        help="a source account, as the ledger writes it; repeat for each one",
+    )
+    export.add_argument(
+        "--contract", choices=_CONTRACTS, help="print this contract only (default: all)"
+    )
+    export.add_argument(
+        "--json", action="store_true", help="accepted; the output is JSON either way"
+    )
+    return parser
+
+
+def _fail(message: str, code: int = _EXIT_USAGE) -> int:
+    # AttributeError: started with standard error closed, sys.stderr is None. OSError,
+    # ValueError: its file is gone, or it was closed. The exit code is still returned.
+    with contextlib.suppress(AttributeError, OSError, ValueError):
+        sys.stderr.write(f"error: {message}\n")
+    return code
+
+
+def _export(ledger: Path, source_accounts: Sequence[str], contract: str | None) -> int:
+    sources = {name: tuple(name.split(reader.SEPARATOR)) for name in source_accounts}
+    # Loading runs the ledger's plugins; standard output is for the contracts.
+    with _stdout_kept() as stdout:
+        # Unlike a log, this is output to the user who ran the command, so the
+        # reader's own words, with their paths and line numbers, are passed on; only
+        # the stack frames of a traceback are left out.
+        try:
+            with _sys_stdout_aside():
+                reading = reader.read(ledger, tuple(sources.values()))
+            if reading.errors:
+                return _fail(_load_errors(reading.errors))
+            coa, corpus = reading.coa(), reading.corpus()
+        except (reader.RefusedLedgerError, reader.LedgerLoadError) as exc:
+            return _fail(str(exc))
+        except BaseException as exc:
+            if _interrupted(exc):
+                raise  # Ctrl-C, alone or in an exception group: main reports it
+            if _not_a_file(exc):
+                return _fail(str(exc))  # "<path> is not a file", the reader's words
+            # A plugin that raises while it is imported (an OSError too), or exits (even
+            # with 0), or raises what is no Exception (an exception group with an exit in
+            # it, a cancelled task), comes through Beancount's loader; so would a ledger
+            # value a contract refuses.
+            described = _without_frames("".join(traceback.format_exception(exc)))
+            return _fail(f"cannot read the ledger: {described}")
+        opened = {account.path for account in coa.accounts}
+        unknown = [name for name, path in sources.items() if path not in opened]
+        if unknown:
+            return _fail(
+                "; ".join(
+                    f"--source-account: the ledger opens no account {n!r}" for n in unknown
+                )
+            )
+        documents = {COA_NAME: coa_to_json(coa), CORPUS_NAME: corpus_to_json(corpus)}
+        wanted = _CONTRACTS if contract is None else (contract,)
+        return _write("".join(f"{documents[name]}\n" for name in wanted), stdout)
+
+
+@contextlib.contextmanager
+def _sys_stdout_aside() -> Iterator[None]:
+    """Point ``sys.stdout`` at ``sys.stderr``, or at os.devnull if there is none.
+
+    For what a plugin writes through ``sys.stdout`` while the ledger loads. Python
+    starts with ``sys.stderr`` None if standard error is closed (``2>&-``): a None
+    ``sys.stdout`` would fail a plugin's ``sys.stdout.write``, and with it the load of
+    a ledger that loads with standard error open. The stream on os.devnull is closed
+    after the load.
+    """
+    if sys.stderr is not None:
+        with contextlib.redirect_stdout(sys.stderr):
+            yield
+    else:
+        # Encodes whatever it is given, as Python's sys.stderr does.
+        with (
+            open(os.devnull, "w", encoding="utf-8", errors="backslashreplace") as devnull,
+            contextlib.redirect_stdout(devnull),
+        ):
+            yield
+
+
+def _interrupted(exc: BaseException) -> bool:
+    """Whether ``exc`` is Ctrl-C: a KeyboardInterrupt, or a group with one in it.
+
+    A plugin that runs tasks in a group can pass Ctrl-C on in an exception group, which
+    can be in another; Beancount passes on a group with more than Exceptions in it, as
+    it does SystemExit.
+    """
+    if isinstance(exc, BaseExceptionGroup):
+        return exc.subgroup(KeyboardInterrupt) is not None
+    return isinstance(exc, KeyboardInterrupt)
+
+
+def _not_a_file(exc: BaseException) -> bool:
+    """Whether ``exc`` is the reader's refusal of a ``--ledger`` that is not a file.
+
+    The reader checks the path before it loads anything, and raises
+    ``FileNotFoundError`` from the check (``reader._absolute``). A plugin, which runs
+    while the ledger loads, can raise one too, with any words; so it is told apart by
+    where it was raised, not by its class or its message.
+    """
+    raised = exc.__traceback__
+    if not isinstance(exc, FileNotFoundError) or raised is None:
+        return False
+    while raised.tb_next is not None:
+        raised = raised.tb_next
+    return raised.tb_frame.f_code is reader._absolute.__code__
+
+
+def _load_errors(errors: Sequence[str]) -> str:
+    shown = "\n".join(_without_frames(error) for error in errors)
+    return f"the ledger has {len(errors)} load error(s):\n{shown}"
+
+
+def _without_frames(error: str) -> str:
+    """``error``, with the stack frames of a Python traceback in it left out.
+
+    Beancount reports a plugin that raises while it runs, or that cannot be imported,
+    as a load error whose message is the whole traceback (its ``run_transformations``).
+    Kept are the words before the traceback (the reader's ``file:line:`` and
+    Beancount's) and every exception in it, as Python prints them: each line of a
+    message and its notes, a syntax error's location (``File "…", line N``, the
+    source line and the caret), the lines that chain one exception to the next, and
+    an exception group's sub-exceptions with the lines that set them apart. Left out
+    are the traceback headers and the frames under each: from the line after a
+    header, the lines indented at least as far as that one (``File "…", line …, in
+    …``, its source and markers, ``[Previous line repeated …]``), an exception
+    group's ``|`` margin counted as indent, up to a syntax error's location.
+    """
+    headers = list(_TRACEBACK.finditer(error))
+    if not headers:
+        return error
+    nested = {header.start() for header in headers[1:]}  # where their lines start
+    kept: list[str] = []
+    frames: int | None = None  # the indent of the frames being left out
+    after_header = True
+    start = headers[0].end()
+    for line in error[start:].split("\n"):
+        at, start = start, start + len(line) + 1
+        text = line.lstrip(" |")
+        indent = len(line) - len(text)
+        if after_header:
+            frames, after_header = indent, False
+        # A syntax error's location is as deep as the frames above it, and ends them.
+        location = indent == frames and _LOCATION.fullmatch(text.rstrip())
+        if frames is not None and indent >= frames and not location:
+            continue
+        frames = None
+        if at in nested:
+            after_header = True
+        elif text.strip():
+            kept.append(line.rstrip())
+    first, *rest = kept or [""]
+    before = error[: headers[0].start("header")].rstrip()
+    shown = " ".join(part for part in (before, first.lstrip(" |")) if part)
+    if rest:
+        shown += "\n" + textwrap.indent(textwrap.dedent("\n".join(rest)), "  ")
+    return shown
+
+
+@contextlib.contextmanager
+def _stdout_kept() -> Iterator[BinaryIO | None]:
+    """Keep standard output for the contracts; what else is written to it goes to stderr.
+
+    Descriptor 1 is pointed at standard error, and left there for the rest of the
+    process: whatever reaches it from now on, written while the ledger loads or as
+    the process ends (through ``sys.__stdout__``, a writer a plugin keeps on the
+    descriptor, an exit handler, C's stdio), goes to standard error. Putting it back
+    would let through what is written out after that. If standard error is closed
+    (``2>&-``, as cron or a supervisor can start a command), descriptor 1 is pointed
+    at :data:`os.devnull` instead.
+
+    Yields where the contracts go instead. If ``sys.stdout`` writes to descriptor 1, as
+    in the installed command, it is a copy of the descriptor taken before, at 3 or
+    above. If the caller has pointed ``sys.stdout`` elsewhere (a test does), it is
+    ``None``, and they go to ``sys.stdout``. A caller that goes on after the command
+    has returned puts descriptor 1 back itself.
+    """
+    _flush(sys.stdout, sys.__stdout__)  # what was written before still goes out
+    kept: BinaryIO | None
+    try:
+        # Not at the lowest free descriptor, as os.dup takes it: with standard error
+        # closed that is 2, which descriptor 1 would then be pointed at. Like os.dup's,
+        # the copy is not inherited by a program a plugin starts.
+        copy = fcntl.fcntl(1, fcntl.F_DUPFD_CLOEXEC, 3)
+        kept = open(copy, "wb", buffering=0)  # noqa: SIM115 - closed below
+    except OSError:
+        kept = None  # descriptor 1 is closed: what is written to it goes nowhere
+    try:
+        if kept is not None:
+            _descriptor_1_aside()
+        yield kept if _on_descriptor_1(sys.stdout) else None
+    finally:
+        _flush(sys.__stdout__)  # what a plugin left in its buffer, aside with the rest
+        if kept is not None:
+            kept.close()
+
+
+def _descriptor_1_aside() -> None:
+    """Point descriptor 1 at standard error, or at os.devnull if that is closed."""
+    try:
+        fcntl.fcntl(2, fcntl.F_GETFD)
+    except OSError:  # EBADF: closed
+        # Opened at the lowest free descriptor, often 2 itself, and closed again after.
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, 1)
+        os.close(devnull)
+    else:
+        os.dup2(2, 1)
+
+
+def _on_descriptor_1(stream: TextIO | None) -> bool:
+    if stream is None:  # Python started with standard output closed
+        return False
+    try:
+        return stream.fileno() == 1
+    except (OSError, ValueError):  # in memory (io.UnsupportedOperation), or closed
+        return False
+
+
+def _flush(*streams: TextIO | None) -> None:
+    for stream in streams:
+        if stream is not None:
+            # OSError: the stream's file is gone; ValueError: the stream is closed.
+            with contextlib.suppress(OSError, ValueError):
+                stream.flush()
+
+
+def _write(text: str, kept: BinaryIO | None) -> int:
+    """Write ``text`` to ``kept`` (:func:`_stdout_kept`), or else to ``sys.stdout``."""
+    try:
+        # JSON is UTF-8 whatever the locale says, and the contracts keep non-ASCII
+        # text. The bytes go under the stream's text layer, which stays as its owner
+        # set it up (its encoding, its error handler).
+        data = text.encode("utf-8")
+        if kept is not None:
+            _write_all(kept, data)
+            return 0
+        sys.stdout.flush()  # what was written to it before goes first
+        binary = getattr(sys.stdout, "buffer", None)
+        if binary is None:  # a stream of text only, such as io.StringIO
+            sys.stdout.write(text)
+            sys.stdout.flush()
+        else:
+            _write_all(binary, data)
+            binary.flush()
+    except (AttributeError, OSError, ValueError) as exc:
+        # AttributeError: started with standard output closed, sys.stdout is None.
+        # ValueError: the stream is closed, or the text does not encode (UnicodeError).
+        # Close the stream, or Python tries the buffered rest again as it exits
+        # and reports that over the exit code.
+        if kept is None:
+            with contextlib.suppress(AttributeError, OSError, ValueError):
+                sys.stdout.close()
+        return _fail(f"cannot write to standard output: {exc}")
+    return 0
+
+
+def _write_all(stream: BinaryIO, data: bytes) -> None:
+    """Write all of ``data``, which a raw stream may take a part at a time.
+
+    The copy of descriptor 1 is one, and ``sys.stdout.buffer`` is one under
+    ``python -u`` or ``PYTHONUNBUFFERED``.
+    """
+    view = memoryview(data)
+    while view:
+        written = stream.write(view)
+        if not written:  # None: the stream would block
+            raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+        view = view[written:]
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the command line and return the exit code.
+
+    0 on success, 2 on a failure, 130 when interrupted (Ctrl-C, :func:`_interrupted`).
+    Arguments argparse refuses raise ``SystemExit(2)``. Descriptor 1 is left pointing
+    at standard error, or at os.devnull if that is closed (:func:`_stdout_kept`).
+    """
+    try:
+        args = _parser().parse_args(argv)
+        return _export(args.ledger, args.source_account, args.contract)
+    except (KeyboardInterrupt, BaseExceptionGroup) as exc:
+        if not _interrupted(exc):
+            raise
+        return _fail("interrupted", _EXIT_INTERRUPTED)
