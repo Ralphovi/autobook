@@ -24,6 +24,7 @@ All under `src/autobook/`, one module per building block. Each stub module sets
 |------|-------|
 | `contracts.py` | The versioned contracts (section 5.1). Standard library only. |
 | `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. |
+| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export` is built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
 | `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
 | `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. The directory name is historical: it dates from the earlier design, which booked into a GnuCash book. |
 
@@ -34,9 +35,9 @@ replaced by the components of section 5.3 when the ledger package is built
 
 There is no launcher script: sequencing a run is the driver's job, and the
 driver is a separate project (section 5.4). The `autobook` command (section 5.5)
-has no module yet; the only command that exists today is
-`python -m autobook.pipeline.trial backtest`. `import autobook` does not import
-the subpackages.
+is `cli.py`; so far it has one command, `autobook export`, and the backtest runs
+as `python -m autobook.pipeline.trial backtest`. `import autobook` does not
+import the subpackages.
 
 ## 5.1 One process and one store
 
@@ -969,8 +970,63 @@ Exit codes (proposal 0005 §4.3):
 
 The numbering is fixed when the first command that returns 3–7 lands.
 
-Of these commands, only the backtest exists today, as `python -m
-autobook.pipeline.trial backtest` (section 6.6).
+Of these commands, two exist today: `autobook export` (below) and the
+backtest, which still runs as `python -m autobook.pipeline.trial backtest`
+(section 6.6).
+
+### `autobook export`
+
+```
+autobook export --ledger <main file> --source-account <account>
+    [--source-account <account> …] [--contract coa|corpus] [--json]
+```
+
+It loads the ledger once through the reader (section 5.3) and writes nothing but
+standard output. The configuration file (proposal 0005 §4.5) does not exist yet,
+so its inputs are flags:
+
+- `--ledger` names the ledger's main file.
+- `--source-account`, at least one, is a source account as the ledger writes it
+  (`Aktiva:Girokonto`). It decides which transactions are `corpus` rows, and the
+  ledger must open it.
+- `--contract coa` or `--contract corpus` prints that contract only, so
+  `--contract corpus > corpus.json` is a `--corpus` input of the backtest.
+- `--json` is accepted, as by every command. The output is JSON either way.
+
+**Output.** One document per line, `coa` then `corpus`, each exactly the text
+`autobook.contracts` serialises (section 5.1), in UTF-8. The `existing` contract
+is not built; `export` gains it when the reader emits it. Every contract is built
+before any is written. Standard output is kept for them: before the ledger loads,
+`export` takes a copy of standard output to write them to, and points standard
+output at standard error for the rest of the process, or at the null device if
+standard error is closed (`2>&-`, as cron or a supervisor can start a command).
+Whatever else is written to standard output, by the ledger's plugins while it loads
+or as the process ends (through `sys.stdout`, to the file descriptor, through C's
+stdio, from an exit handler), goes there. A failure prints no contract and says why
+on standard error, without a traceback; with standard error closed, the exit code
+is all it gives. Load errors are listed as the reader reports them,
+`file:line: message`. A Python traceback, which Beancount puts in a load error
+for a plugin that fails or cannot be imported, is shown without its stack frames:
+every exception in it stays, with its chained causes, an exception group's
+sub-exceptions and a syntax error's file and line. Text that only mentions a
+traceback is shown as it is. Ctrl-C ends the run with a one-line message, also
+when a plugin passes it on inside an exception group. Only a failure or an
+interrupt while the output is being written (a full disk, a closed pipe, Ctrl-C)
+can leave part of it behind.
+
+**Exit codes.**
+
+| Code | When |
+|------|------|
+| 0 | The contracts were printed |
+| 2 | Usage or configuration error: arguments missing or refused, `--ledger` is not a file, a `--source-account` the ledger does not open |
+| 2, **provisional** | The ledger loaded with errors, or the reader refused it; also any other failure to read it or to write the output |
+| 130 | Interrupted (Ctrl-C), the status a shell gives a command its interrupt ended |
+
+The provisional 2 does not say these are usage errors. Proposal 0005 §4.3 gives
+some of the reader's refusals code 4 (a ledger file changed during the run), but
+the reader does not yet separate those refusals from the others. They move to 4
+when the numbering is fixed.
 
 **Saving the review file stays the only approval.** `decide` and `apply` take
 the saved file; there is no other path from a command to staging decisions or

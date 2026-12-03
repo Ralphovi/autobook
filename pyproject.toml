@@ -32,6 +32,9 @@ classifiers = [
 # needs, is a system package and is never declared here.
 dependencies = ["beancount>=3.2,<4", "scikit-learn>=1.5"]
 
+[project.scripts]
+autobook = "autobook.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/Ralphovi/autobook"
 Issues = "https://github.com/Ralphovi/autobook/issues"
