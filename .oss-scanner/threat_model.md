@@ -58,10 +58,19 @@ GnuCash book <── book process <── rows marked `a` <── review file ($
   admission.
 - **Correlation pass**: pairs the two sides of transfers between the user's own accounts
   so each transfer is booked once.
-- **Bill matcher**: links a bank row to a paperless bill only on an exact amount in
-  cents, a date window and a compatible correspondent, and only when the pairing is
-  one-to-one across the batch. A link changes no amount, date or account; it only makes
-  document conditions available to rules and a document link available to the applier.
+- **Bill matcher** (`pipeline/bill_matcher`, built; nothing calls it yet): links a bank
+  row to a paperless bill only on an exact amount in cents, a date window and a
+  compatible correspondent, and only when the pairing is one-to-one across the batch.
+  - Only `linked` is a link. The document ID on a `weak` row (a bill with no
+    correspondent, or one with no confirmed association) is a hint for the review file,
+    never input to a rule.
+  - Copies of a bill are grouped into one invoice, by checksum and by document ID.
+    Among the documents the matcher's two queries return, a duplicate, a copy that
+    disagrees with its twin, or a document returned in two forms because it changed
+    while it was read can only fail to link. What the read does not return, the
+    matcher cannot see (*Known gaps*).
+  - A link changes no amount, date or account; it only makes document conditions
+    available to rules and a document link available to the applier.
 - **Classification cascade**: one precedence table (proposal 0002 §5.1): creditor-ID
   rules, then document-keyed rules (confirmed correspondent association, `auto: true`,
   shadow mode passed), then the ambiguity flag (forces review), then memo-pattern rules,
@@ -128,7 +137,9 @@ Treat all of the following as attacker-controlled or plain wrong:
    come from the parser, not from what the text looks like.
 7. **paperless-ngx metadata**: extracted totals, dates, correspondents and tags, some of
    them model-generated, and the document list itself (paperless accepts duplicate
-   documents by default; bill candidates are deduplicated by original checksum).
+   documents by default; the matcher groups them into invoices by original checksum and
+   document ID, and copies that disagree never link when the read returns both; see
+   *Known gaps*).
 8. **Downloaded statement originals**: untrusted until their checksum matches the one
    paperless reports for that document version.
 
@@ -234,6 +245,29 @@ the model backend itself (report a bug in them only if Autobook's use of it is w
 - **A wrong bill can be linked** when an equal-amount charge in a later statement owns
   it. A link changes no booking by itself; in scope if it changes an amount, date or
   account, or a document-keyed rule acts on it outside shadow mode.
+- **What the bill matcher cannot see.** It compares only the documents its two queries
+  return, each as it was returned. Nothing calls the matcher yet; each case below is
+  High once #41 writes links. The first two are deferred to staging (build step 3).
+  Closing the other three needs more from the reader than #27's `PaperlessReader` gives
+  (which documents it skipped, or one consistent read of paperless); where that goes is
+  not decided yet.
+  - If the copy that carries an earlier link is missing from a batch's read for any
+    reason (deleted, retyped to an unconfigured type, its total no longer readable, or
+    its `created` date moved out of the range), or has since been given a new checksum,
+    another copy of the same invoice can link again.
+  - Bills are read first, so a bill retyped to a credit note between the matcher's two
+    queries is returned by both and becomes a conflict. A credit note retyped to a bill
+    between them is returned by neither, so the matcher never sees it.
+  - A copy that disagrees with its twin but is missing from the read, for any of the
+    reasons above, makes no conflict: the copies that were read agree, and the invoice
+    can link. Which copies are read depends on the batch's posting dates.
+  - A bill the reader skips (its total missing, or not one the reader accepts) is no
+    candidate, so a row whose other candidate was skipped can link. `skipped` counts
+    such documents but does not name them.
+  - A bill and a credit note that share a checksum are one conflicting invoice. If both
+    get a new checksum between the two queries, the matcher reads the bill with the old
+    one and the credit note with the new one: two consistent invoices, and each can
+    link.
 - **Accounts without statement balances** have no admission-time integrity check.
 - **Pack signing** is not designed yet; pinning is the stopgap.
 
