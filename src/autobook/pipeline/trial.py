@@ -2,9 +2,13 @@
 
 Design: `docs/design/architecture/05-building-block-view.md`.
 
-This module holds the **rolling-origin backtest** and its command line:
+This module holds the **rolling-origin backtest**, the **linkage backtest** (proposal
+0002 D2) and their command line:
 ``python -m autobook.pipeline.trial backtest --corpus <corpus.json> --out <report.json>
---max-distance <x> --min-margin <y> [--normaliser-dir <dir>]``.
+--max-distance <x> --min-margin <y> [--normaliser-dir <dir>]``, and
+``python -m autobook.pipeline.trial linkage`` with the same options, ``--currency``,
+``--before-days``, ``--after-days``, ``--paperless-url``, ``--bill-type``,
+``--credit-note-type`` and ``--total-field``.
 
 For every calendar month m after the first, the rows dated before the first day of m
 are the history, and month m is the test set. Nothing dated in m or later enters m's
@@ -15,12 +19,23 @@ thresholds are chosen on the novel stratum: the report carries a sweep of it. A
 leave-one-out number is reported under ``upper_bound`` only, and is never used for
 thresholds.
 
-The report holds counts, rates, versions, thresholds and months only: no memo, token,
-merchant, account, amount or day (ch.8 section 8.5). It is evidence; thresholds are
-set by a human, never by this module.
+The backtest's report holds counts, rates, versions, thresholds and months only: no
+memo, token, merchant, account, amount or day (ch.8 section 8.5). It is evidence;
+thresholds are set by a human, never by this module.
+
+The linkage backtest measures how many bank rows paperless's bills could be linked to,
+and how many of the rows the kNN abstains on gain a bill. The rows are matched one
+calendar month at a time, in date order, as a monthly run would see them: a bill paired
+in an earlier month is already linked in the later ones. No association is confirmed,
+so every pair is ``weak``. The residual is split with associations derived from earlier
+months only; the association block, derived from all months, is an upper bound. Its
+residual is the **kNN's abstentions**, a proxy for the rows 0001's cascade would
+abstain on: the rule tiers do not exist yet. It reads paperless through the read-only
+client and changes nothing; its report holds counts, rates, versions, thresholds,
+window days, the currency code, lag days and months only.
 
 ``run_trial`` is still the stub for the rest of the trial tooling (rule builder,
-assistant detector, pack validator, linkage backtest).
+assistant detector, pack validator).
 
 Pipeline module: must never import `gnucash`.
 """
@@ -29,18 +44,29 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import contextlib
 import datetime
 import json
 import math
+import os
 import re
+import stat
 import sys
+import tempfile
 from collections import Counter
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TextIO, TypeVar
 
 from autobook.contracts import CORPUS_NAME, ContractError, CorpusContract, corpus_from_json
+from autobook.pipeline import paperless
+from autobook.pipeline.bill_matcher import (
+    BankRow,
+    BillMatchError,
+    MatchConfig,
+    read_and_match_bills,
+)
 from autobook.pipeline.classifier import (
     HALF_LIFE_DAYS,
     IndexRow,
@@ -53,15 +79,18 @@ from autobook.pipeline.normaliser import load as load_normaliser
 
 __all__ = [
     "BANDS",
+    "LINKAGE_REPORT_VERSION",
     "REPORT_VERSION",
     "SWEEP_DISTANCES",
     "SWEEP_MARGINS",
     "backtest",
+    "linkage",
     "main",
     "run_trial",
 ]
 
 REPORT_VERSION: Final = 1
+LINKAGE_REPORT_VERSION: Final = 1
 
 # Band edges over confidence: [0, 0.5), [0.5, 0.7), [0.7, 0.9), [0.9, 1].
 BANDS: Final[tuple[float, ...]] = (0.5, 0.7, 0.9)
@@ -74,9 +103,14 @@ SWEEP_MARGINS: Final[tuple[float, ...]] = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.
 _STRATA: Final = ("seen", "novel", "all")
 _EXIT_USAGE: Final = 2
 
+# An ISO 4217 code. It is the one string of the caller's that the linkage report repeats.
+_CURRENCY: Final = re.compile(r"[A-Z]{3}")
+_MATCH_COUNTS: Final = ("paired", "ambiguous", "none")
+
 _Account = tuple[str, ...]
 _Month = tuple[int, int]
 _Partition = tuple[_Account, str]
+_N = TypeVar("_N", int, float)
 
 
 @dataclass(frozen=True)
@@ -153,6 +187,25 @@ def _calendar(first: _Month, last: _Month) -> list[_Month]:
     start = first[0] * 12 + first[1] - 1
     end = last[0] * 12 + last[1] - 1
     return [(count // 12, count % 12 + 1) for count in range(start, end + 1)]
+
+
+def _by_month(rows: Sequence[IndexRow]) -> dict[_Month, list[int]]:
+    """The positions of each calendar month's rows, from the first month to the last.
+
+    A month without rows is there too, with no position, in calendar order.
+    """
+    found: dict[_Month, list[int]] = {}
+    for position, row in enumerate(rows):
+        found.setdefault(_month_of(row.post_date), []).append(position)
+    if not found:
+        return {}
+    return {month: found.get(month, []) for month in _calendar(min(found), max(found))}
+
+
+def _history(rows: Sequence[IndexRow], month: _Month) -> list[IndexRow]:
+    """The rows dated before the month's first day: all that may speak for its rows."""
+    start = datetime.date(month[0], month[1], 1)
+    return [row for row in rows if row.post_date < start]
 
 
 def _band_labels() -> list[str]:
@@ -297,25 +350,23 @@ def backtest(
     KnnIndex.build([], max_distance=max_distance, min_margin=min_margin)
     rows = index_rows(corpus, normaliser)
 
-    by_month: dict[_Month, list[IndexRow]] = {}
-    for row in rows:
-        by_month.setdefault(_month_of(row.post_date), []).append(row)
     # Every calendar month of the range, one without rows too: it is tested, with zero
     # counts, so the per-month list has no hole.
-    months = _calendar(min(by_month), max(by_month)) if by_month else []
+    by_month = _by_month(rows)
+    months = list(by_month)
 
     knn_all: list[_Outcome] = []
     bayes_all: list[_Outcome] = []
     monthly: dict[str, Any] = {}
     for month in months[1:]:
-        start = datetime.date(month[0], month[1], 1)
-        history = [row for row in rows if row.post_date < start]
+        history = _history(rows, month)
         index = KnnIndex.build(history, max_distance=max_distance, min_margin=min_margin)
         bayes = _TokenBayes(history)
         known = {(r.source_account, r.sign, r.token) for r in history}
         knn_month: list[_Outcome] = []
         bayes_month: list[_Outcome] = []
-        for row in by_month.get(month, []):
+        for position in by_month[month]:
+            row = rows[position]
             seen = (row.source_account, row.sign, row.token) in known
             knn_month.append(_knn_outcome(index, row, normaliser, seen))
             bayes_month.append(_bayes_outcome(bayes, row, seen))
@@ -378,6 +429,230 @@ def _leave_one_out(
     ]
 
 
+# --- linkage backtest (proposal 0002 D2) ------------------------------------------
+
+
+def _linkage_config(
+    *,
+    currency: str,
+    before_days: int,
+    after_days: int,
+    bill_types: tuple[str, ...],
+    credit_note_types: tuple[str, ...],
+    total_field: str,
+    max_distance: float,
+    min_margin: float,
+) -> MatchConfig:
+    """Check every parameter of the linkage backtest, before anything is read.
+
+    Returns the matcher's configuration, with no confirmed association: historical links
+    use amount and date alone (proposal 0002 section 4.4).
+    """
+    if _CURRENCY.fullmatch(currency) is None:
+        raise BillMatchError("currency: expected a three-letter ISO 4217 code in capitals")
+    config = MatchConfig(
+        before_days=before_days,
+        after_days=after_days,
+        bill_types=bill_types,
+        credit_note_types=credit_note_types,
+        total_field=total_field,
+        associations={},
+    )
+    # Validates the thresholds, as `backtest` does.
+    KnnIndex.build([], max_distance=max_distance, min_margin=min_margin)
+    return config
+
+
+def _dominant(tokens: Counter[str]) -> tuple[str, int]:
+    """A correspondent's most frequent paired token and how many pairs have it.
+
+    A tie goes to the smallest token in code-point order.
+    """
+    return min(tokens.items(), key=lambda item: (-item[1], item[0]))
+
+
+def _residual_split(
+    correspondent: int | None, token: str, earlier: dict[int, Counter[str]]
+) -> str:
+    """What an abstained row's bill offers, judged on the pairs of earlier months only."""
+    if correspondent is None:
+        return "no_correspondent"
+    tokens = earlier.get(correspondent)
+    if tokens is None:
+        return "no_earlier_pair"
+    return "agrees" if _dominant(tokens)[0] == token else "disagrees"
+
+
+def _agreement_bands(associations: dict[int, Counter[str]]) -> dict[str, dict[str, int]]:
+    """Correspondents and their pairs by the band the share of their dominant token is in."""
+    bands = {label: {"correspondents": 0, "pairs": 0} for label in _band_labels()}
+    labels = list(bands)
+    for tokens in associations.values():
+        pairs = sum(tokens.values())
+        band = bands[labels[bisect.bisect_right(BANDS, _dominant(tokens)[1] / pairs)]]
+        band["correspondents"] += 1
+        band["pairs"] += pairs
+    return bands
+
+
+def linkage(
+    corpus: CorpusContract,
+    normaliser: Normaliser,
+    reader: paperless.PaperlessReader,
+    *,
+    currency: str,
+    before_days: int,
+    after_days: int,
+    bill_types: tuple[str, ...],
+    credit_note_types: tuple[str, ...],
+    total_field: str,
+    max_distance: float,
+    min_margin: float,
+) -> dict[str, Any]:
+    """Run the linkage backtest and return the report (the object the CLI writes).
+
+    Every row of the corpus is taken to be in ``currency``: the ``corpus`` contract
+    carries none. Rows are matched one calendar month at a time, in date order, and the
+    bills paired in earlier months are already linked. The kNN is tested as
+    :func:`backtest` tests it, on every month after the first.
+
+    The skip counts and the number of duplicates come from one further read over the
+    range of all rows, so a document that two months' ranges both hold is counted once.
+
+    Raises :class:`BillMatchError` or :class:`KnnError` for a parameter it refuses, before
+    ``reader`` is asked anything. Errors of the reader propagate unchanged.
+    """
+    config = _linkage_config(
+        currency=currency,
+        before_days=before_days,
+        after_days=after_days,
+        bill_types=bill_types,
+        credit_note_types=credit_note_types,
+        total_field=total_field,
+        max_distance=max_distance,
+        min_margin=min_margin,
+    )
+    rows = index_rows(corpus, normaliser)
+    # One bank row per corpus row, keyed by its position.
+    bank_rows = [
+        BankRow(
+            key=position,
+            amount_cents=source.amount_cents,
+            sign=row.sign,
+            currency=currency,
+            post_date=row.post_date,
+            token=row.token,
+        )
+        for position, (source, row) in enumerate(zip(corpus.rows, rows, strict=True))
+    ]
+    survey = read_and_match_bills(reader, bank_rows, config=config, already_linked=())
+    outside_types = reader.count_outside_types(bill_types + credit_note_types)
+
+    by_month = _by_month(rows)
+    months = list(by_month)
+    linked: set[int] = set()
+    # Paired tokens by correspondent ID, of the months already done. Never in the report.
+    associations: dict[int, Counter[str]] = {}
+    lags: Counter[int] = Counter()
+    totals: Counter[str] = Counter()
+    monthly: dict[str, dict[str, int]] = {}
+    abstained = 0
+    split = dict.fromkeys(("no_correspondent", "no_earlier_pair", "agrees", "disagrees"), 0)
+    for month, positions in by_month.items():
+        batch = read_and_match_bills(
+            reader,
+            [bank_rows[position] for position in positions],
+            config=config,
+            already_linked=linked,
+        )
+        bills = {bill.document_id: bill for bill in batch.bills}
+        counts: Counter[str] = Counter()
+        pairs: dict[int, paperless.Bill] = {}  # by row position
+        for position, match in zip(positions, batch.matches, strict=True):
+            if match.doc_id is None:
+                counts[match.doc_match] += 1  # "ambiguous" or "none"
+                continue
+            counts["paired"] += 1  # "linked" or "weak"
+            pairs[position] = bills[match.doc_id]
+            linked.add(match.doc_id)
+        totals.update(counts)
+        monthly[_label(month)] = {
+            "rows": len(positions),
+            **{name: counts[name] for name in _MATCH_COUNTS},
+        }
+
+        if month != months[0]:
+            index = KnnIndex.build(
+                _history(rows, month), max_distance=max_distance, min_margin=min_margin
+            )
+            for position in positions:
+                row = rows[position]
+                # Whether the memo was seen before plays no part here.
+                if _knn_outcome(index, row, normaliser, seen=False).accepted:
+                    continue
+                abstained += 1
+                if position in pairs:
+                    correspondent = pairs[position].correspondent_id
+                    split[_residual_split(correspondent, row.token, associations)] += 1
+
+        # Only now do this month's pairs join the history the next months are judged on.
+        for position, bill in pairs.items():
+            lags[(rows[position].post_date - bill.created).days] += 1
+            if bill.correspondent_id is not None:
+                tokens = associations.setdefault(bill.correspondent_id, Counter())
+                tokens[rows[position].token] += 1
+
+    return {
+        "report": "linkage",
+        "report_version": LINKAGE_REPORT_VERSION,
+        "normaliser_version": normaliser.version,
+        "thresholds": {
+            "max_distance": max_distance,
+            "min_margin": min_margin,
+            "half_life_days": HALF_LIFE_DAYS,
+        },
+        "window": {"before_days": before_days, "after_days": after_days},
+        "currency": currency,
+        "matching": {
+            "rows": len(rows),
+            **{name: totals[name] for name in _MATCH_COUNTS},
+            "rates": {
+                name: totals[name] / len(rows) if rows else None for name in _MATCH_COUNTS
+            },
+        },
+        "months": {
+            "first": _label(months[0]) if months else None,
+            "last": _label(months[-1]) if months else None,
+            "by_month": monthly,
+        },
+        # post_date minus the bill's `created`; keys as JSON writes them.
+        "lag_days": {str(lag): lags[lag] for lag in sorted(lags)},
+        "documents": {
+            "skipped": {
+                reason.value: survey.skipped.get(reason, 0) for reason in paperless.SkipReason
+            },
+            "duplicates_dropped": survey.duplicates_dropped,
+            "outside_types": outside_types,
+        },
+        "residual": {
+            "residual_basis": "knn_abstentions",
+            "note": (
+                "a proxy for proposal 0002 D2's rows that 0001's cascade would abstain on:"
+                " the rule tiers do not exist yet"
+            ),
+            "abstained": abstained,
+            "paired": sum(split.values()),
+            "split": split,
+        },
+        "upper_bound": {
+            "associations": {
+                "derived_from": "the pairs of all months, the future included",
+                "agreement_bands": _agreement_bands(associations),
+            }
+        },
+    }
+
+
 def run_trial() -> None:
     """Entry point of the rest of the trial tooling (scenario 1) block."""
     raise NotImplementedError
@@ -405,6 +680,35 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         help="user normaliser directory (default: the user config directory)",
     )
+    link = commands.add_parser(
+        "linkage",
+        help="linkage backtest against paperless's bills; writes a counts-only JSON report",
+    )
+    link.add_argument("--corpus", required=True, type=Path, help="a `corpus` contract file")
+    link.add_argument("--out", required=True, type=Path, help="where to write the report")
+    # No `type=` on the numbers: argparse's refusal would quote the value.
+    link.add_argument("--max-distance", required=True, help="distance gate")
+    link.add_argument("--min-margin", required=True, help="margin gate")
+    link.add_argument(
+        "--normaliser-dir",
+        type=Path,
+        default=None,
+        help="user normaliser directory (default: the user config directory)",
+    )
+    link.add_argument("--currency", required=True, help="the currency of every corpus row")
+    link.add_argument("--before-days", required=True, help="window: days before `created`")
+    link.add_argument("--after-days", required=True, help="window: days after `created`")
+    link.add_argument("--paperless-url", required=True, help="the paperless instance's URL")
+    link.add_argument(
+        "--bill-type", required=True, action="append", help="a bill document type; repeatable"
+    )
+    link.add_argument(
+        "--credit-note-type",
+        action="append",
+        default=[],
+        help="a credit-note document type; repeatable",
+    )
+    link.add_argument("--total-field", required=True, help="the monetary custom field")
     return parser
 
 
@@ -419,8 +723,32 @@ _FIELD: Final = re.compile(r"(?P<root>[A-Za-z_]+)(?:\[\d+\])*(?:\.[A-Za-z_]+(?:\
 # Where a kNN error the command line can cause is located: the threshold it refused.
 _THRESHOLDS: Final = frozenset({"max_distance", "min_margin"})
 
+# Where the matcher's or paperless's refusal of a `linkage` setting can be located.
+_SETTINGS: Final = frozenset(
+    {
+        "currency",
+        "before_days",
+        "after_days",
+        "bill_types",
+        "credit_note_types",
+        "document_types",
+        "allowed_types",
+        "total_field",
+    }
+)
 
-def _refused(what: str, exc: ValueError, roots: Collection[str]) -> int:
+# The kind of each paperless or secret error; any other `PaperlessError` is an answer
+# the client could not understand.
+_PAPERLESS_KINDS: Final[dict[type[paperless.PaperlessError], str]] = {
+    paperless.PaperlessUnreachableError: "paperless is unreachable",
+    paperless.PaperlessRefusedError: "paperless refused the request",
+    paperless.AuditLogDisabledError: "paperless's audit log is disabled",
+    paperless.PaperlessConfigurationError: "the paperless settings were refused",
+    paperless.PaperlessSecretError: "no token could be read from the Secret Service",
+}
+
+
+def _refused(what: str, exc: Exception, roots: Collection[str]) -> int:
     """Say what was refused and where, never with the error's own text.
 
     Contract and index errors quote the value they refuse (an amount, a date, a field
@@ -438,18 +766,150 @@ def _refused(what: str, exc: ValueError, roots: Collection[str]) -> int:
     return _fail(f"{what} ({type(exc).__name__})")
 
 
+def _number(kind: Callable[[str], _N], text: str, error: type[ValueError], where: str) -> _N:
+    try:
+        return kind(text)
+    except ValueError:
+        raise error(f"{where}: not a number") from None
+
+
+class _UnwritableReportError(Exception):
+    """``--out`` cannot take the report: found before the token is read."""
+
+
+class _ReportFile:
+    """Where the report is written: a new file in ``--out``'s directory, moved over ``--out``.
+
+    The report is written whole, or ``--out`` is left as it was: a failure part way
+    (a full disk, a size limit) removes the new file, so a report already at ``--out``
+    is never replaced by a truncated one. ``discard`` removes a new file that was never
+    moved; `main` calls it however the run ends.
+    """
+
+    def __init__(self, out: Path) -> None:
+        self._out = out
+        self._new: tuple[TextIO, str] | None = None
+
+    def reserve(self) -> tuple[TextIO, str]:
+        """Make the new file now (once), so a directory that cannot take it fails here."""
+        if self._new is None:
+            descriptor, name = tempfile.mkstemp(
+                dir=self._out.parent, prefix=".report-", suffix=".tmp"
+            )
+            self._new = (open(descriptor, "w", encoding="utf-8"), name)  # noqa: SIM115
+        return self._new
+
+    def write(self, report: dict[str, Any]) -> None:
+        text = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+        stream, name = self.reserve()
+        with stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, self._out)
+        self._new = None
+
+    def discard(self) -> None:
+        if self._new is not None:
+            stream, name = self._new
+            self._new = None
+            stream.close()
+            with contextlib.suppress(OSError):
+                os.unlink(name)
+
+
+def _check_out(out: Path, report_file: _ReportFile) -> None:
+    """Refuse an ``--out`` the report cannot be moved to; called before the token.
+
+    ``lstat`` resolves the very name the report is moved to, so the kernel itself
+    refuses a name that is too long, a missing or looping directory, or a file used as
+    one. A directory cannot be replaced by a file, and in a sticky directory (``/tmp``)
+    only the owner of the file or of the directory may replace it. The new file is
+    then made in the directory, which shows that the directory takes it. What can still
+    fail later cannot be known now (the disk filling up), and fails as a write does.
+    """
+    try:
+        found, directory = out.lstat(), out.parent.stat()
+    except FileNotFoundError:
+        pass  # Nothing at `out` yet, or no directory: `reserve` tells which.
+    except OSError:
+        raise _UnwritableReportError from None
+    else:
+        sticky = directory.st_mode & stat.S_ISVTX
+        if stat.S_ISDIR(found.st_mode) or (
+            sticky and os.geteuid() not in {0, found.st_uid, directory.st_uid}
+        ):
+            raise _UnwritableReportError
+    try:
+        report_file.reserve()
+    except OSError:
+        raise _UnwritableReportError from None
+
+
+def _run_linkage(
+    args: argparse.Namespace,
+    corpus: CorpusContract,
+    normaliser: Normaliser,
+    report_file: _ReportFile,
+) -> dict[str, Any]:
+    """The `linkage` report. Every input is checked before the token is read."""
+    before_days = _number(int, args.before_days, BillMatchError, "before_days")
+    after_days = _number(int, args.after_days, BillMatchError, "after_days")
+    max_distance = _number(float, args.max_distance, KnnError, "max_distance")
+    min_margin = _number(float, args.min_margin, KnnError, "min_margin")
+    bill_types = tuple(args.bill_type)
+    credit_note_types = tuple(args.credit_note_type)
+    _linkage_config(
+        currency=args.currency,
+        before_days=before_days,
+        after_days=after_days,
+        bill_types=bill_types,
+        credit_note_types=credit_note_types,
+        total_field=args.total_field,
+        max_distance=max_distance,
+        min_margin=min_margin,
+    )
+    paperless.check_base_url(args.paperless_url)
+    _check_out(args.out, report_file)
+    token = paperless.lookup_token(args.paperless_url)
+    return linkage(
+        corpus,
+        normaliser,
+        paperless.PaperlessClient(args.paperless_url, token),
+        currency=args.currency,
+        before_days=before_days,
+        after_days=after_days,
+        bill_types=bill_types,
+        credit_note_types=credit_note_types,
+        total_field=args.total_field,
+        max_distance=max_distance,
+        min_margin=min_margin,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the command line; 0 on success, 2 on a refused input (no report is written)."""
+    """Run the command line; 0 on success, 2 on a failure (no report is written)."""
     args = _parser().parse_args(argv)
+    report_file = _ReportFile(args.out)
+    try:
+        return _run(args, report_file)
+    finally:
+        report_file.discard()
+
+
+def _run(args: argparse.Namespace, report_file: _ReportFile) -> int:  # noqa: PLR0911 - one per refusal
     try:
         corpus = corpus_from_json(args.corpus.read_text(encoding="utf-8"))
         normaliser = load_normaliser(args.normaliser_dir)
-        report = backtest(
-            corpus,
-            normaliser,
-            max_distance=args.max_distance,
-            min_margin=args.min_margin,
-        )
+        if args.command == "linkage":
+            report = _run_linkage(args, corpus, normaliser, report_file)
+        else:
+            report = backtest(
+                corpus,
+                normaliser,
+                max_distance=args.max_distance,
+                min_margin=args.min_margin,
+            )
     except ContractError as exc:
         return _refused("the corpus file is not a valid `corpus` contract", exc, {CORPUS_NAME})
     except NormaliserError as exc:
@@ -457,11 +917,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _refused("the normaliser profiles were refused", exc, ())
     except KnnError as exc:
         return _refused("the kNN index refused the thresholds or a row", exc, _THRESHOLDS)
+    except BillMatchError as exc:
+        return _refused("the bill matching settings were refused", exc, _SETTINGS)
+    except paperless.PaperlessError as exc:
+        what = _PAPERLESS_KINDS.get(type(exc), "paperless's answer was not understood")
+        return _refused(what, exc, _SETTINGS)
+    except _UnwritableReportError:
+        return _fail(
+            "cannot write the report there (a directory, or a name or directory that"
+            " cannot be used)"
+        )
     except (OSError, UnicodeDecodeError) as exc:
         return _fail(f"cannot read the corpus: {type(exc).__name__}")
     try:
-        text = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False)
-        args.out.write_text(text + "\n", encoding="utf-8")
+        report_file.write(report)
     except OSError as exc:
         return _fail(f"cannot write the report: {type(exc).__name__}")
     return 0

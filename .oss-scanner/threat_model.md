@@ -29,7 +29,8 @@ GnuCash book <── book process <── rows marked `a` <── review file ($
 
 - **Pipeline** (Python, no libgnucash): everything from statement to approved row. It
   stages proposals in SQLite (or PostgreSQL).
-- **paperless-ngx client** (`pipeline/paperless`, built; nothing calls it yet): reads
+- **paperless-ngx client** (`pipeline/paperless`, built; its one caller is the linkage
+  backtest, below): reads
   bill metadata, document history and a count of visible documents from the user's
   paperless-ngx over its REST API.
   - It issues `GET` only.
@@ -58,7 +59,8 @@ GnuCash book <── book process <── rows marked `a` <── review file ($
   admission.
 - **Correlation pass**: pairs the two sides of transfers between the user's own accounts
   so each transfer is booked once.
-- **Bill matcher** (`pipeline/bill_matcher`, built; nothing calls it yet): links a bank
+- **Bill matcher** (`pipeline/bill_matcher`, built; its one caller is the linkage
+  backtest, below, which writes no link): links a bank
   row to a paperless bill only on an exact amount in cents, a date window and a
   compatible correspondent, and only when the pairing is one-to-one across the batch.
   - Only `linked` is a link. The document ID on a `weak` row (a bill with no
@@ -71,6 +73,22 @@ GnuCash book <── book process <── rows marked `a` <── review file ($
     matcher cannot see (*Known gaps*).
   - A link changes no amount, date or account; it only makes document conditions
     available to rules and a document link available to the applier.
+- **Linkage backtest** (`pipeline/trial`, `python -m autobook.pipeline.trial linkage`;
+  proposal 0002 D2): run by hand over a corpus export, it matches the corpus's rows
+  against paperless's bills month by month and writes a report the user decides
+  proposal 0002 on.
+  - It reads paperless through the client above (`GET` only) and writes nothing but
+    `--out`: no link, no stamp, nothing to the book, staging or paperless.
+  - It checks every input first, the paperless URL and the report path included (the
+    name resolves, it is not a directory or another user's file in a sticky directory,
+    and the new file it is written to can be made beside it); only then does it read
+    the token and build the client. An error message
+    names the kind of error and at most a setting's name, never a value, the token or
+    the URL.
+  - The report holds counts, rates, versions, thresholds, window days, the currency
+    code, lag days and months only: no memo, token, amount, date, document ID,
+    correspondent or type name. It is written to a new file beside `--out` and moved
+    over it, so a failed write leaves what `--out` held.
 - **Classification cascade**: one precedence table (proposal 0002 §5.1): creditor-ID
   rules, then document-keyed rules (confirmed correspondent association, `auto: true`,
   shadow mode passed), then the ambiguity flag (forces review), then memo-pattern rules,
@@ -246,8 +264,9 @@ the model backend itself (report a bug in them only if Autobook's use of it is w
   it. A link changes no booking by itself; in scope if it changes an amount, date or
   account, or a document-keyed rule acts on it outside shadow mode.
 - **What the bill matcher cannot see.** It compares only the documents its two queries
-  return, each as it was returned. Nothing calls the matcher yet; each case below is
-  High once #41 writes links. The first two are deferred to staging (build step 3).
+  return, each as it was returned. Only the linkage backtest calls the matcher yet, and
+  it writes no link: there each case below can only skew the counts proposal 0002 is
+  decided on. Each is High once #41 writes links. The first two are deferred to staging (build step 3).
   Closing the other three needs more from the reader than #27's `PaperlessReader` gives
   (which documents it skipped, or one consistent read of paperless); where that goes is
   not decided yet.

@@ -438,12 +438,49 @@ to `normaliser.load`; omitted, the default user directory applies. A corpus file
 that is not a valid `corpus` contract, an unreadable file, a refused normaliser
 profile, thresholds or a row that the kNN index refuses, or a report that cannot
 be written gives a one-line message on stderr, exit code 2 and no report; success
-writes the JSON report and exits 0. The message names the kind of error and, at
+writes the JSON report and exits 0. The report is written to a new file in
+`--out`'s directory and then moved over `--out`, so a write that fails part way
+leaves what `--out` held before. The message names the kind of error and, at
 most, the corpus field or the threshold it was raised at
 (`corpus.rows[3].amount_cents`, `max_distance`), never the error's own text: that
 quotes the refused value (an amount, a date) or a profile path. A refused
 normaliser profile gets no location at all: its location is a path the user
-chose. The rule builder, rule mining (proposal 0004), pack
+chose.
+
+The **linkage backtest** (proposal 0002 D2) also reads paperless, and writes
+nothing there. It matches the corpus's rows against paperless's bills month by month,
+and counts how many of the rows the kNN abstains on gain a bill (section 5.2, *Trial
+tooling*). The command is
+
+```
+python -m autobook.pipeline.trial linkage --corpus <corpus.json> --out <report.json> \
+    --max-distance <x> --min-margin <y> [--normaliser-dir <dir>] \
+    --currency <code> --before-days <n> --after-days <n> --paperless-url <url> \
+    --bill-type <name> [--bill-type <name> …] [--credit-note-type <name> …] \
+    --total-field <name>
+```
+
+This too is the implemented entry point; the design lists it as `autobook trial
+linkage` (section 5.5).
+
+For `linkage`, every input is checked first, including the form of the paperless URL
+(`http` or `https`, no credentials, query or fragment) and that the report can be
+moved to `--out`: its name resolves (not too long, every directory on the way exists),
+it is not a directory, and in a sticky directory such as `/tmp` it is not someone
+else's file. The new file the report is written to is made in `--out`'s directory at
+this point, so a directory that does not take it is refused too, and the file is
+removed however the run ends. Only then is the token read from
+the Secret Service (section 8.8) and paperless asked. The window, the currency, the type
+names and the field name have no default either. A refused input, a secret error, a
+paperless error (unreachable, refused, audit log disabled, a name it does not show, an
+answer not understood) gives a one-line message on stderr, exit code 2 and no report.
+The message names the kind of error and at most the setting it was raised at, never a
+value, the token or the URL. Exit code 2 is provisional for these, as for every refusal
+of this module; the codes of proposal 0005 §4.3 are not implemented here. A missing
+flag is refused by the argument parser itself, also with code 2. A corpus or a
+normaliser profile is refused as for the backtest.
+
+The rule builder, rule mining (proposal 0004), pack
 validator and linkage backtest are the same machinery applied to a candidate
 rule, the user's history, a pack, or bill links. A successful trial records, with
 `autobook trial accept`, the version tuple that production will require.
