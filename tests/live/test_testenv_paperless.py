@@ -119,6 +119,30 @@ def test_custom_field_query_on_a_monetary_amount(seed: dict[str, Any]) -> None:
     assert docs["bill_market"] not in found
 
 
+def test_custom_field_query_on_a_date_range(seed: dict[str, Any]) -> None:
+    # The D0 date-field spike: the invoice date a custom field holds can be queried.
+    docs = seed["documents"]
+    # The second range is the two invoice dates themselves: both ends are included.
+    for first, last in (("2026-01-01", "2026-01-09"), ("2026-01-02", "2026-01-05")):
+        query = urllib.parse.quote(json.dumps(["Rechnungsdatum", "range", [first, last]]))
+        page = _get(f"/api/documents/?custom_field_query={query}", seed["autobook"])
+        found = {row["id"] for row in page["results"]}
+        assert found == {docs["bill_market"], docs["credit_note"]}, (first, last)
+
+
+def test_document_list_returns_only_the_named_fields_and_an_absolute_next(
+    seed: dict[str, Any],
+) -> None:
+    page = _get("/api/documents/?fields=id,created&page_size=1", seed["autobook"])
+    assert set(page["results"][0]) == {"id", "created"}
+    assert page["next"].startswith(os.environ["AUTOBOOK_PAPERLESS_URL"] + "/api/documents/?")
+
+
+def test_restricted_user_finds_only_the_granted_document_types(seed: dict[str, Any]) -> None:
+    found = _get("/api/document_types/", seed["autobook"])["results"]
+    assert {row["name"] for row in found} == {"Kontoauszug", "Rechnung", "Gutschrift"}
+
+
 def test_document_history_names_the_human_actor(seed: dict[str, Any]) -> None:
     doc = seed["documents"]["bill_market"]
     history = _get(f"/api/documents/{doc}/history/", seed["admin"])
