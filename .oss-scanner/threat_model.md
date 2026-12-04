@@ -29,9 +29,26 @@ GnuCash book <── book process <── rows marked `a` <── review file ($
 
 - **Pipeline** (Python, no libgnucash): everything from statement to approved row. It
   stages proposals in SQLite (or PostgreSQL).
-- **paperless-ngx client**: talks to the user's paperless-ngx over its REST API with a
-  token from the Secret Service. It lists statements and bills, downloads statement
-  originals, and, only if stamping is turned on, writes a tag and a custom field back.
+- **paperless-ngx client** (`pipeline/paperless`, built; nothing calls it yet): reads
+  bill metadata, document history and a count of visible documents from the user's
+  paperless-ngx over its REST API.
+  - It issues `GET` only.
+  - It sends the token only to the configured origin (scheme, host and port), never
+    across a `next` link or a redirect to another origin; it follows no redirect and
+    reads no proxy variable.
+  - It requests only metadata fields, never `content` or `title`, and never logs them
+    (it logs nothing). The document list is asked for the bill fields on every page,
+    whatever a `next` link says, and a row with any other field is an error. Two
+    answers carry more than was asked for, because paperless-ngx 3.3.0 cannot be told
+    to leave it out: `/metadata/` (file names, file metadata) and `/history/` (each
+    entry's changed values, which can include an old and new title or content). The
+    client keeps only the checksum, and a history entry's time and user name; the
+    rest is dropped unread, and no error quotes a response or chains to an exception
+    that holds one. Bill matching does not read history (#146).
+  - The token comes from the Secret Service, read with `secret-tool lookup` (the one
+    program Autobook starts); it is never on a command line, in a file or in an error,
+    nor on an error's `__context__`.
+  - It downloads no statement, and stamping does not exist yet.
 - **Statement admission**: downloads a statement's original file to `$XDG_RUNTIME_DIR`
   (mode `0600`, removed in a `finally`), verifies its checksum against paperless, runs
   the mapped ofxstatement plugin on it, and applies the balance check and the

@@ -22,7 +22,9 @@ See [`diagrams/c4-context.mermaid`](diagrams/c4-context.mermaid) for the diagram
   optionally with a **producer string** (for example the converter plugin's name
   and version), and calls Autobook's commands. It gets back an exit code,
   `--json` output and the review file, opens that file in an editor, and
-  notifies the user. Autobook starts no editor and no other program.
+  notifies the user. Autobook starts no editor and no other program; the one
+  exception is `secret-tool lookup`, which reads its own credential from the
+  Secret Service (section 8.8).
 - The **user** settles the rows marked `?` in the pre-filled review file and
   approves the file by saving it. The user also owns the ledger: the chart of
   accounts, the balance assertions, and the `include` line that makes the owned

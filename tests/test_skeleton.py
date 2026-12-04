@@ -24,6 +24,7 @@ IMPLEMENTED = {
     "autobook.book.reader",
     "autobook.pipeline.classifier",
     "autobook.pipeline.normaliser",
+    "autobook.pipeline.paperless",
     "autobook.pipeline.trial",
 }
 

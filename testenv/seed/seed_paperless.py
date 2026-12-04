@@ -197,6 +197,15 @@ def main():
         })["id"]
     admin_id = call("GET", "/api/users/?username__iexact=admin", admin)["results"][0]["id"]
 
+    # Autobook asks for document types by name, and paperless shows a user only the types
+    # it owns, the unowned ones and those it is granted. `Privat` stays hidden. Applied on
+    # every run, so an environment seeded earlier gets it too.
+    for name in ("Kontoauszug", "Rechnung", "Gutschrift"):
+        call("PATCH", f"/api/document_types/{types[name]}/", admin, data={
+            "set_permissions": {"view": {"users": [autobook_id], "groups": []},
+                                "change": {"users": [], "groups": []}},
+        })
+
     docs = {}
     if not seeded or not call("GET", "/api/documents/?page_size=1", admin)["count"]:
         for key, filename, lines, dtype, correspondent, money in PLAN:

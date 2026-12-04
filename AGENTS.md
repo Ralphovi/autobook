@@ -127,7 +127,10 @@ rule about writing in one place.
   behaviour across by convention.
 - **Autobook is not the driver.** It starts no editor and no other program, and
   it does not fetch statements. A driver, which is a separate project, calls
-  its commands and reads its exit codes and `--json` output.
+  its commands and reads its exit codes and `--json` output. The sole exception
+  to "no other program" is libsecret's `secret-tool lookup`, run to read
+  Autobook's own credential from the Secret Service (*Privacy rules*). Autobook
+  never runs it to store or clear a secret, and starts nothing else.
 
 ## Hard rules for anything touching a ledger (MUST)
 
@@ -678,7 +681,8 @@ When a defect class recurs, it graduates to a gate and drops out of review scope
 - *Boundary*: `beancount` imported outside the ledger package; `ofxstatement`
   or `gnucash` imported anywhere but the conversion's export half; ledger text
   parsed outside the ledger package; Autobook starting an editor, the
-  converter or any other program.
+  converter or any other program (the one `secret-tool lookup` that reads its
+  own credential excepted, *The ledger-package boundary*).
 - *Documents*: a statement line or amount taken from anything but the OFX
   file; a document link that changes an amount, date or account or creates a
   posting; a link written to a matched entry; a decision read from the

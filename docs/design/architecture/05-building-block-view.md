@@ -18,14 +18,15 @@ tags:
 
 All under `src/autobook/`, one module per building block. Each stub module sets
 `__all__` to the one name of its entry point; a block that has been built
-(`normaliser`, `classifier`, `trial`, `contracts`) exports its real API instead.
+(`normaliser`, `classifier`, `trial`, `contracts`, `paperless`) exports its real
+API instead.
 
 | Path | Block |
 |------|-------|
 | `contracts.py` | The versioned contracts (section 5.1). Standard library only. |
 | `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. |
 | `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export` is built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
-| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
+| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
 | `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. The directory name is historical: it dates from the earlier design, which booked into a GnuCash book. |
 
 The modules under `book/` are still the stubs of that earlier design today
@@ -418,11 +419,77 @@ as bills and which as credit notes is configuration, and part of the version
 tuple.
 
 This is the one place where Autobook still talks to paperless. Statements no
-longer come from there (they are the driver's), but bills do. Whether the driver
-should hand over bill candidates in a file instead is **[OPEN]** (proposal 0005,
-*Open questions*). The paperless client uses the standard library or an HTTP
-library whose licence is compatible with GPLv2
-([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)).
+longer come from there (they are the driver's), but bills do. Autobook keeps its
+own read client; bill candidates handed over by the driver in a file were
+considered and rejected (proposal 0005, *Relation to the other proposals* and
+*Alternatives considered*, #103).
+
+#### The paperless client (`pipeline/paperless`)
+
+The read side is built; the matcher itself is still a stub. It uses the standard
+library only ([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)) and is today
+the only module that opens a network connection. The matcher depends on the
+`PaperlessReader` protocol, which the live `PaperlessClient` implements and the
+tests' in-memory fake (`tests/fakes/paperless.py`) keeps to as well:
+
+| Method | Returns |
+|--------|---------|
+| `bills(document_types=, created_from=, created_to=, total_field=)` | For document types given by name, a `created` range that includes both ends and the name of a monetary custom field: one `Bill` per document (document ID, total in integer cents, currency, `created` date, correspondent ID or none, document type ID, tag IDs, original checksum), and a count of the skipped documents by reason |
+| `history(document_id)` | The history entries in paperless's order: timestamp and the actor's user name, or none |
+| `count_outside_types(allowed_types)` | How many documents the token sees that have no document type or one not named: does Autobook's user see anything but bills? |
+
+A total is read from paperless's prefixed form (`EUR42.90`) with `Decimal`. A
+document whose field is missing or empty, has no currency code, does not parse,
+has more than two decimals or is not above zero is skipped and counted under that
+reason; nothing is rounded or defaulted. The currency is carried as it is.
+
+The checksum is the `original_checksum` of `/api/documents/{id}/metadata/`
+without `?version=`, so it is the **current version's**: one stored file, one
+checksum, which is what deduplicating bills needs.
+
+The client is built from the instance's URL (`http` or `https`) and the token,
+which `lookup_token` reads from the Secret Service (section 8.8). Names are
+resolved to IDs on every call, ignoring case; there is no cache, no retry and no
+configuration of its own. It sends `GET` only, with the API version pinned to 10
+and a timeout on every request. It connects to the configured scheme, host and
+port and nowhere else: no redirect is followed, a `next` link to another origin
+is refused and proxy environment variables are not read. A list is asked for in
+paperless's largest page (`page_size=100000`), so in practice it is one request.
+Of a `next` link only the page number is used. Every page is requested with the
+client's own query, and the walk is bounded by the list's `count`: an empty page
+before the last, more or fewer rows than `count`, or an ID that comes back twice is
+an error. Those checks do not catch a longer list that changes between two of its
+pages: a document deleted from an earlier page while another is added moves a row
+onto the page already read, and the count stays the same. The document
+list is asked for the record's fields only, on every page, so no title or content
+is transferred, and a row with any other field is an error. `/metadata/` and
+`/history/` cannot be narrowed in 3.3.0. History entries carry the changed values,
+which can include a title or the content. The client keeps only the checksum and
+each entry's time and actor, and drops the rest unread. It logs nothing, and no
+error quotes the token, a configured name or anything paperless sent, or chains to
+an exception that does (`__cause__` and `__context__` are empty).
+
+Errors are all `PaperlessError`, raised as such when an answer is not what the
+API gives:
+
+| Error | Means |
+|-------|-------|
+| `PaperlessUnreachableError` | No HTTP answer: connection refused, timeout, name or TLS failure |
+| `PaperlessRefusedError` | A status other than 200, a redirect included, even when its body then breaks off; carries the status |
+| `AuditLogDisabledError` | History only: HTTP 400 `Audit log is disabled` (`PAPERLESS_AUDIT_LOG_ENABLED` is off) |
+| `PaperlessConfigurationError` | An unknown or invisible name, a field that is not monetary, an unusable URL or token (a URL with a space, a control or a non-ASCII character included), or a `next` link to another origin. Never an empty result instead |
+| `PaperlessSecretError` | No token could be read from the Secret Service |
+
+Two permission rules of paperless-ngx 3.3.0 matter here (`testenv/README.md`):
+
+- A user sees a **document type** by name only if it owns it, nobody does, or it
+  is granted. Autobook's paperless user needs that for every bill and credit-note
+  type, or the query fails with `PaperlessConfigurationError`.
+- A document's **history** needs the `auditlog.view_logentry` permission **and**
+  a document that is unowned or the user's own (or a superuser). A dedicated
+  view-only user therefore cannot read the history of bills someone else owns,
+  which proposal 0002 §5.2 tag provenance assumes it can. How to resolve that is
+  open (#146); bill matching does not read history.
 
 ### Classifier
 
