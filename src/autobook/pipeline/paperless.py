@@ -60,6 +60,7 @@ __all__ = [
     "PaperlessSecretError",
     "PaperlessUnreachableError",
     "SkipReason",
+    "check_base_url",
     "lookup_token",
     "parse_total",
 ]
@@ -355,6 +356,15 @@ def _base_url(base_url: str) -> tuple[urllib.parse.SplitResult, _Origin]:
     if url.query or url.fragment:
         raise PaperlessConfigurationError("the paperless URL carries a query or a fragment")
     return url, origin
+
+
+def check_base_url(base_url: str) -> None:
+    """Refuse ``base_url`` as :func:`lookup_token` and :class:`PaperlessClient` would.
+
+    For a caller that checks its settings before it reads the token. Raises
+    :class:`PaperlessConfigurationError`, whose message never quotes the URL.
+    """
+    _base_url(base_url)
 
 
 # --- Secret Service ---------------------------------------------------------------

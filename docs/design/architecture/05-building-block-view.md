@@ -36,9 +36,9 @@ replaced by the components of section 5.3 when the ledger package is built
 
 There is no launcher script: sequencing a run is the driver's job, and the
 driver is a separate project (section 5.4). The `autobook` command (section 5.5)
-is `cli.py`; so far it has one command, `autobook export`, and the backtest runs
-as `python -m autobook.pipeline.trial backtest`. `import autobook` does not
-import the subpackages.
+is `cli.py`; so far it has one command, `autobook export`, and the backtest and
+the linkage backtest run as `python -m autobook.pipeline.trial backtest` and
+`… linkage`. `import autobook` does not import the subpackages.
 
 ## 5.1 One process and one store
 
@@ -401,9 +401,9 @@ PayPal follows the configuration key `paypal_mode`:
 
 ### Bill matcher (proposal 0002)
 
-Links bills to bank rows **batch-wide** (`pipeline/bill_matcher`). It is built, but
-nothing calls it yet: staging (build step 3) and the review file's hint line come with
-later steps. It changes no amount, date or account. Its only downstream effects are to
+Links bills to bank rows **batch-wide** (`pipeline/bill_matcher`). It is built, and
+the linkage backtest calls it (*Trial tooling* below); staging (build step 3) and the
+review file's hint line come with later steps. It changes no amount, date or account. Its only downstream effects are to
 make document conditions (correspondent, document type, tag) available to rules, and a
 document URL available to the writer: a created entry with a linked bill carries it as
 `autobook-doc` metadata. On a `match_existing` row nothing is written to the ledger,
@@ -422,7 +422,8 @@ Its inputs:
 - a `MatchConfig`, every field required and none defaulted: `before_days` and
   `after_days` (not negative; their values come from D2's measurements, proposal 0002
   §4.2), the names of the bill and of the credit-note document types (disjoint,
-  ignoring case as paperless does), the name of the monetary custom field, and the
+  ignoring case as paperless does; at least one bill type, while the credit-note types
+  may be empty), the name of the monetary custom field, and the
   **confirmed associations**: for each paperless correspondent ID, the merchant tokens
   confirmed for it. They are keyed by correspondent ID, so no correspondent name
   reaches the matcher (section 8.5). How they are derived, confirmed and stored is
@@ -432,9 +433,9 @@ Its inputs:
 `read_and_match_bills` asks the reader twice per batch, **bills first**: once for the
 bill types, then once for the credit-note types, each for the documents created from
 the earliest posting date minus `after_days` to the latest plus `before_days` (both
-ends included, clamped to the calendar). A bill's kind (bill or credit note) is the
-query that returned it: a `Bill` carries its type's ID, not its name. An empty batch
-asks nothing. An error from the reader propagates unchanged; no document aborts the
+ends included, clamped to the calendar). With no credit-note type there is no second
+query. A bill's kind (bill or credit note) is the query that returned it: a `Bill`
+carries its type's ID, not its name. An empty batch asks nothing. An error from the reader propagates unchanged; no document aborts the
 batch.
 
 The rules are computed for the whole batch at once, so whether a row is linked depends
@@ -479,10 +480,11 @@ file's hint line (proposal 0002 §7) and is never input to a rule. This refines 
 0002 §4.3, which deduplicates bill candidates by `original_checksum`: copies are grouped
 by checksum or by document ID, and a conflicting invoice never pairs.
 
-The other results are for the linkage report (#29): `duplicates_dropped` is the number
-of distinct document IDs read minus the number of invoices, `conflicts` the number of
-conflicting invoices, consumed ones included, and `bills` the lowest-ID `Bill` of every
-consistent, unconsumed invoice, in order of document ID.
+The other results: `duplicates_dropped` is the number of distinct document IDs read
+minus the number of invoices, `conflicts` the number of conflicting invoices, consumed
+ones included, and `bills` the lowest-ID `Bill` of every consistent, unconsumed invoice,
+in order of document ID. The linkage report uses `duplicates_dropped` and `bills`; it
+does not report `conflicts`.
 
 The matcher sees only what its two queries return, each document as it was returned.
 That leaves five residuals. The first two are left to staging (build step 3). Closing
@@ -521,8 +523,8 @@ considered and rejected (proposal 0005, *Relation to the other proposals* and
 
 #### The paperless client (`pipeline/paperless`)
 
-The read side is built, and so is the matcher, which reads bills through it; nothing
-calls the matcher yet. The client uses the standard library only
+The read side is built, and so is the matcher, which reads bills through it; of the
+pipeline, only the linkage backtest calls the matcher so far. The client uses the standard library only
 ([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)) and is today the only module
 that opens a network connection. The matcher depends on the
 `PaperlessReader` protocol, which the live `PaperlessClient` implements and the
@@ -544,7 +546,9 @@ without `?version=`, so it is the **current version's**: one stored file, one
 checksum, which is what grouping the copies of a bill into one invoice needs.
 
 The client is built from the instance's URL (`http` or `https`) and the token,
-which `lookup_token` reads from the Secret Service (section 8.8). Names are
+which `lookup_token` reads from the Secret Service (section 8.8). Both refuse a
+URL with credentials, a query or a fragment; `check_base_url` applies the same
+check alone, for a caller that checks its settings before it reads the token. Names are
 resolved to IDs on every call, ignoring case; there is no cache, no retry and no
 configuration of its own. It sends `GET` only, with the API version pinned to 10
 and a timeout on every request. It connects to the configured scheme, host and
@@ -821,7 +825,8 @@ writer exists (build step 5) that is all saving the file can do.
 ### Trial tooling (scenario 1)
 
 Never writes to a ledger; it reads one only through the reader's contracts
-(`autobook export`). Until the conversion from GnuCash is done, the backtest
+(`autobook export`). The linkage backtest also reads paperless, through the read-only
+client, and changes nothing there. Until the conversion from GnuCash is done, the backtest
 can run on a `corpus` document from the GnuCash export, because the `corpus`
 contract is unchanged (proposal 0005 §16).
 Contains the **backtest**, which is **rolling-origin**: for each calendar month m
@@ -840,8 +845,10 @@ the **pack validator**, and from proposal 0002 the **linkage backtest**.
 Recurring debits get no special treatment: they are mined like any other group
 and mostly become creditor-ID rules.
 
-Built so far: the backtest and its command line (`python -m
-autobook.pipeline.trial backtest`, section 6.6). Its method:
+Built so far: the backtest and the linkage backtest, with their command lines
+(`python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6).
+
+The backtest's method:
 
 - **Methods.** `knn` is the gated kNN of the classifier (confidence is the vote
   share of the winner); `token_bayes`, the negative control, is multinomial naive
@@ -872,6 +879,63 @@ autobook.pipeline.trial backtest`, section 6.6). Its method:
   versions, thresholds and months only; no memo, token, merchant, account, amount
   or day, and no per-account breakdown (ch.8 section 8.5).
 - **Not yet:** per-cluster results (they come with the rule builder).
+
+The linkage backtest's method (`trial.linkage`, proposal 0002 §8 *D2*):
+
+- **Inputs.** A `corpus`, the normaliser, a `PaperlessReader`, the currency, the
+  window (`before_days`, `after_days`), the bill and credit-note type names, the
+  monetary field's name and the kNN thresholds. None has a default.
+- **One currency.** The `corpus` contract carries no currency, so every row is taken
+  to be in the one given, and a bill in another currency matches no row. Multi-currency
+  corpora are out of scope (the FX milestone).
+- **Rows to the matcher.** One bank row per corpus row: its position as the key, the
+  amount, sign and posting date, the token as `index_rows` normalises it, and the
+  currency. No association is confirmed (proposal 0002 §4.4: historical links use
+  amount and date alone), so every pair is `weak`.
+- **Batches.** Rows are matched one calendar month at a time, in date order, as a
+  monthly run would see them: a bill paired in an earlier month is passed to the
+  matcher as already linked. A bill two months' rows could take is paired once, in the
+  earlier month.
+- **Counts.** `matching`: `rows`, `paired` (linked or weak), `ambiguous`, `none`, and
+  `rates`, each of the three over `rows`. `months`: the same four counts for every
+  calendar month from the first to the last.
+- **Lag.** `lag_days`: for every paired row, `post_date − created` in whole days,
+  signed, as `{lag: count}`.
+- **Documents.** `skipped` (the reader's skipped documents by reason) and
+  `duplicates_dropped` come from one further read over the range of all rows, so a
+  document that two months' ranges both hold is counted once; a document outside that
+  range is not counted. `outside_types` is the visibility probe: the visible documents
+  of neither a bill nor a credit-note type.
+- **Residual** (`residual`, `residual_basis: knn_abstentions`). The rows the gated kNN
+  abstains on, over the backtest's test months (every month after the first, with the
+  rows dated before the month's first day as history). Rule tiers (creditor IDs, the
+  ambiguity flag, memo rules) do not exist yet, so this is a proxy for proposal 0002
+  D2's "rows that 0001's cascade would abstain on": it is the **kNN's abstentions, not
+  the full cascade's**. It gives `abstained`, how many of those gained a pair
+  (`paired`), and `split`, those pairs four ways: the bill has no correspondent
+  (`no_correspondent`); the correspondent has no pair in an earlier month
+  (`no_earlier_pair`); its dominant token, derived **only from the pairs of months
+  before the row's month**, is the row's token (`agrees`) or is not (`disagrees`). No
+  future pair speaks for a row.
+- **Associations** (`upper_bound.associations`). For every correspondent with a pair in
+  the whole corpus, its *dominant* token is its most frequent paired token (a tie goes
+  to the smallest in code-point order) and its *agreement* is dominant pairs over
+  pairs. The report gives the correspondents and pairs per agreement band (the edges of
+  `trial.BANDS`). It is derived from all months, the future included: an upper bound,
+  like the backtest's `upper_bound`. The token of a memo the normaliser strips
+  entirely is blank, and counts here like any other.
+- **Report** (JSON): `report` (`linkage`), `report_version`, `normaliser_version`,
+  `thresholds` (with `half_life_days`), `window`, `currency`, `matching`, `months`
+  (`first`, `last`, `by_month`), `lag_days`, `documents`, `residual`, `upper_bound`.
+  **Privacy:** counts, rates, versions, thresholds, window days, the currency code, lag
+  days and months only; no memo, token, account, amount, date, document or
+  correspondent ID, or type name (ch.8 section 8.5).
+- **Limits.** The months are read one after another, so a change in paperless during a
+  run can show in some figures and not in others. The matcher's residuals (*Bill
+  matcher*) apply.
+- **Not yet:** the split by whether a document-keyed rule could resolve a row needs
+  confirmed associations and those rules; the agreement split above is what can be
+  measured without them. Tag provenance and document history are not read.
 
 ### Staging store
 
@@ -1114,6 +1178,7 @@ editor or another program (proposal 0005 §4.2).
 | `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed. | read |
 | `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |
 | `autobook trial backtest …` | Rolling-origin backtest | read |
+| `autobook trial linkage …` | Linkage backtest, proposal 0002 D2; reads paperless | none |
 | `autobook trial mine` | Mine rule candidates from history (proposal 0004) | read |
 | `autobook trial accept` | Record this trial's version tuple for production | none |
 | `autobook rules cluster` · `test RULE` · `accept RULE` | Cluster unresolved rows; score a candidate rule against history; add a scored rule to the rules file | read |
@@ -1133,8 +1198,9 @@ Exit codes (proposal 0005 §4.3):
 
 The numbering is fixed when the first command that returns 3–7 lands.
 
-Of these commands, two exist today: `autobook export` (below) and the
-backtest, which still runs as `python -m autobook.pipeline.trial backtest`
+Of these commands, three exist today: `autobook export` (below), and the
+backtest and the linkage backtest, which for now run as `python -m
+autobook.pipeline.trial backtest` and `python -m autobook.pipeline.trial linkage`
 (section 6.6).
 
 ### `autobook export`

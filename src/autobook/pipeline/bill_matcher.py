@@ -22,7 +22,8 @@ fit another row by every rule, it links there.
 
 :func:`match_bills` is the pure part. :func:`read_and_match_bills` reads a batch's
 bills through a :class:`~autobook.pipeline.paperless.PaperlessReader` and calls it.
-Nothing calls either yet: staging (build step 3) records the links.
+The linkage backtest (:func:`~autobook.pipeline.trial.linkage`) calls it; staging
+(build step 3), which records the links, does not exist yet.
 
 Errors name the field, never a merchant token, a row key or a configured name: those
 are personal data (ch.8 section 8.5).
@@ -103,9 +104,10 @@ def _choice(value: object, where: str, allowed: tuple[str, ...]) -> None:
         _fail(where, f"expected one of {list(allowed)}")
 
 
-def _type_names(value: object, where: str) -> None:
-    if type(value) is not tuple or not value:
-        _fail(where, "expected a non-empty tuple of document type names")
+def _type_names(value: object, where: str, *, non_empty: bool) -> None:
+    if type(value) is not tuple or (non_empty and not value):
+        kind = "a non-empty tuple" if non_empty else "a tuple"
+        _fail(where, f"expected {kind} of document type names")
     for position, name in enumerate(value):
         _text(name, f"{where}[{position}]", non_empty=True)
 
@@ -176,7 +178,9 @@ class MatchConfig:
     The window is ``created - before_days <= post_date <= created + after_days``, both
     ends included; its values come from D2's measurements (proposal 0002 section 4.2).
     ``bill_types`` and ``credit_note_types`` name paperless document types and must be
-    disjoint, ignoring case as paperless does. ``total_field`` names the monetary custom
+    disjoint, ignoring case as paperless does. There is at least one bill type;
+    ``credit_note_types`` is empty where paperless has no type for credit notes, and then
+    no row that enters the account finds a bill. ``total_field`` names the monetary custom
     field. ``associations`` maps a paperless correspondent ID to the merchant tokens
     confirmed for it (proposal 0002 section 4.4): it is keyed by ID, so no correspondent
     name reaches the matcher (ch.8 section 8.5). It is copied when the configuration is
@@ -201,8 +205,8 @@ def _check_config(config: MatchConfig) -> None:
         _fail("config", f"expected a MatchConfig, got {type(config).__name__}")
     _integer(config.before_days, "before_days", minimum=0)
     _integer(config.after_days, "after_days", minimum=0)
-    _type_names(config.bill_types, "bill_types")
-    _type_names(config.credit_note_types, "credit_note_types")
+    _type_names(config.bill_types, "bill_types", non_empty=True)
+    _type_names(config.credit_note_types, "credit_note_types", non_empty=False)
     bill_types = {name.casefold() for name in config.bill_types}
     for position, name in enumerate(config.credit_note_types):
         # paperless resolves a type name ignoring case, so this is the same type.
@@ -535,8 +539,8 @@ def read_and_match_bills(
 
     Two queries per batch, bills first: the bill types, then the credit-note types, each
     for the ``created`` range a candidate of some row can have. A bill's kind is the
-    query that returned it. An empty batch asks nothing. Errors from the reader propagate
-    unchanged.
+    query that returned it. With no credit-note type there is no second query. An empty
+    batch asks nothing. Errors from the reader propagate unchanged.
     """
     batch = _batch(rows)
     _check_config(config)
@@ -550,6 +554,8 @@ def read_and_match_bills(
     if batch:
         created_from, created_to = _created_range(batch, config)
         for kind, document_types in queries:
+            if not document_types:
+                continue  # the reader refuses an empty list rather than ask for all
             result = reader.bills(
                 document_types=document_types,
                 created_from=created_from,
