@@ -18,8 +18,8 @@ tags:
 
 All under `src/autobook/`, one module per building block. Each stub module sets
 `__all__` to the one name of its entry point; a block that has been built
-(`normaliser`, `classifier`, `trial`, `contracts`, `paperless`) exports its real
-API instead.
+(`normaliser`, `classifier`, `trial`, `contracts`, `paperless`, `bill_matcher`)
+exports its real API instead.
 
 | Path | Block |
 |------|-------|
@@ -401,22 +401,117 @@ PayPal follows the configuration key `paypal_mode`:
 
 ### Bill matcher (proposal 0002)
 
-Reads bill metadata from paperless and links bills to bank rows **batch-wide**:
-exact amount in cents, date within an asymmetric window, and a **confirmed
-correspondent association** between the bill's correspondent and the row's
-merchant token (proposal 0002 §4.4). Candidate bills are first deduplicated by
-`original_checksum`, because paperless accepts duplicate documents by default; a
-link exists only when the remaining pairing is one-to-one. It changes no amount,
-date or account. Its only downstream effects are to make document conditions
-(correspondent, document type, tag) available to rules, and a document URL
-available to the writer: a created entry with a linked bill carries it as
-`autobook-doc` metadata. On a `match_existing` row nothing is written to the
-ledger, and the link is recorded in staging only.
+Links bills to bank rows **batch-wide** (`pipeline/bill_matcher`). It is built, but
+nothing calls it yet: staging (build step 3) and the review file's hint line come with
+later steps. It changes no amount, date or account. Its only downstream effects are to
+make document conditions (correspondent, document type, tag) available to rules, and a
+document URL available to the writer: a created entry with a linked bill carries it as
+`autobook-doc` metadata. On a `match_existing` row nothing is written to the ledger,
+and the link is recorded in staging only.
 
-A bill without a correspondent, or whose correspondent has no confirmed association, can only produce `doc_match = weak`: a hint line
-in the review file, never input to a rule. Which paperless document types count
-as bills and which as credit notes is configuration, and part of the version
-tuple.
+| Function | Does |
+|----------|------|
+| `match_bills(rows, forms, config=, already_linked=)` | Pure, no I/O. Pairs the batch's rows with its bills, each given with its kind, and returns one `BillMatch` per row, in the order of the rows: the row's key, `doc_match`, `doc_id` and `doc_candidates`, and nothing else. Also returns `duplicates_dropped`, `conflicts` and `bills` (below) |
+| `read_and_match_bills(reader, rows, config=, already_linked=)` | Reads the batch's bills through a `PaperlessReader` and calls `match_bills`. Returns the same, and `skipped`: the reader's skip counts, summed over both queries |
+
+Its inputs:
+
+- a `BankRow` per row: an opaque hashable key, unique in the batch, the amount in
+  cents (above zero) with its sign (`out` or `in`, as in the contracts), the currency,
+  the posting date and the normalised merchant token;
+- a `MatchConfig`, every field required and none defaulted: `before_days` and
+  `after_days` (not negative; their values come from D2's measurements, proposal 0002
+  §4.2), the names of the bill and of the credit-note document types (disjoint,
+  ignoring case as paperless does), the name of the monetary custom field, and the
+  **confirmed associations**: for each paperless correspondent ID, the merchant tokens
+  confirmed for it. They are keyed by correspondent ID, so no correspondent name
+  reaches the matcher (section 8.5). How they are derived, confirmed and stored is
+  proposal 0002 §4.4's;
+- the IDs of the bills that earlier batches linked.
+
+`read_and_match_bills` asks the reader twice per batch, **bills first**: once for the
+bill types, then once for the credit-note types, each for the documents created from
+the earliest posting date minus `after_days` to the latest plus `before_days` (both
+ends included, clamped to the calendar). A bill's kind (bill or credit note) is the
+query that returned it: a `Bill` carries its type's ID, not its name. An empty batch
+asks nothing. An error from the reader propagates unchanged; no document aborts the
+batch.
+
+The rules are computed for the whole batch at once, so whether a row is linked depends
+only on the rows and the bills as sets, never on their order:
+
+1. **Invoices.** Paperless keeps duplicate uploads, so the bills are first grouped into
+   invoices. Two documents are one invoice when they share an `original_checksum` or a
+   document ID, transitively: a document returned with two checksums joins both
+   groups. An invoice is **conflicting** when one of its documents was returned in
+   more than one form (by both queries, or as two different records), or when two of
+   its documents disagree on the total, the currency, `created`, the correspondent or
+   the kind. Copies that differ only in their tags or their document type ID, with the
+   same kind, agree. Every other invoice is **consistent**, and is represented by its
+   lowest document ID. An invoice with a document among the already linked IDs is
+   **consumed**. A consumed consistent invoice is dropped, whichever copy carried the
+   link. A consumed conflicting invoice is kept, because dropping a candidate can turn
+   an ambiguous row into a linked one.
+2. An invoice is a **candidate** for a row when one of its forms has the row's
+   currency, exactly its amount in cents, the kind its sign takes (a bill for `out`, a
+   credit note for `in`), `created − before_days ≤ post_date ≤ created + after_days`
+   (both ends included), and a compatible correspondent. The fit is **strong** when the
+   correspondent's confirmed associations include the row's token, and **weak** when
+   the bill has no correspondent or its correspondent has no confirmed association (an
+   empty set counts as none). A correspondent whose confirmed associations hold only
+   other tokens is not compatible.
+3. A row and an invoice **pair** when the row has exactly one candidate, strong or
+   weak, that invoice is a candidate for no other row of the batch, and it is
+   consistent. A strong pair is `linked`, a weak pair `weak`. A conflicting invoice
+   never pairs.
+4. A row with candidates but no pair is `ambiguous`; a row with no candidate is `none`.
+5. `doc_candidates` counts the row's candidate invoices.
+6. `doc_id` is the invoice's lowest document ID for `linked` and for `weak`, and empty
+   otherwise.
+
+So weak candidates count toward ambiguity. Among the documents the two queries return,
+copies that disagree, or a document that changed between the queries and came back in
+two forms, make a conflicting invoice, which can only make a row ambiguous. The matcher
+compares nothing else: a copy that neither query returns cannot conflict, and a change
+between the queries shows only in a document returned twice (see the residuals below).
+Only `linked` is a link: the `doc_id` of a `weak` row names the document for the review
+file's hint line (proposal 0002 §7) and is never input to a rule. This refines proposal
+0002 §4.3, which deduplicates bill candidates by `original_checksum`: copies are grouped
+by checksum or by document ID, and a conflicting invoice never pairs.
+
+The other results are for the linkage report (#29): `duplicates_dropped` is the number
+of distinct document IDs read minus the number of invoices, `conflicts` the number of
+conflicting invoices, consumed ones included, and `bills` the lowest-ID `Bill` of every
+consistent, unconsumed invoice, in order of document ID.
+
+The matcher sees only what its two queries return, each document as it was returned.
+That leaves five residuals. The first two are left to staging (build step 3). Closing
+the other three needs more from the reader than #27's `PaperlessReader` gives: which
+documents it skipped, or one consistent read of paperless. Where that goes is not
+decided yet.
+
+- If the copy that carries an earlier link is missing from a batch's read for any
+  reason (deleted, retyped to an unconfigured type, its total no longer readable, or
+  its `created` date moved out of the range), or has since been given a new checksum,
+  the matcher cannot see that the invoice was used, and another copy can link again.
+  Storing the linked checksums belongs to staging.
+- Bills are read first, so a bill retyped to a credit note between the two queries is
+  returned by both queries and becomes a conflict. A credit note retyped to a bill
+  between them is returned by neither, so the matcher never sees it.
+- A copy that disagrees with its twin but is missing from the read, for any of the
+  reasons above, makes no conflict: the copies that were read agree, and the invoice
+  can link. Which copies are read depends on the range the batch's posting dates span,
+  so a row's link can depend on the other rows of the batch, though still only on the
+  batch as a set.
+- A bill the reader skips (its total missing, or not one the reader accepts) is no
+  candidate, so a row whose other candidate was skipped can link. `skipped` counts
+  such documents but does not name them.
+- A bill and a credit note that share a checksum are one conflicting invoice. If both
+  get a new checksum between the two queries, the matcher reads the bill with the old
+  one and the credit note with the new one: two consistent invoices, and each can link.
+
+Which paperless document types count as bills and which as credit notes is
+configuration, and part of the version tuple.
 
 This is the one place where Autobook still talks to paperless. Statements no
 longer come from there (they are the driver's), but bills do. Autobook keeps its
@@ -426,9 +521,10 @@ considered and rejected (proposal 0005, *Relation to the other proposals* and
 
 #### The paperless client (`pipeline/paperless`)
 
-The read side is built; the matcher itself is still a stub. It uses the standard
-library only ([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)) and is today
-the only module that opens a network connection. The matcher depends on the
+The read side is built, and so is the matcher, which reads bills through it; nothing
+calls the matcher yet. The client uses the standard library only
+([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)) and is today the only module
+that opens a network connection. The matcher depends on the
 `PaperlessReader` protocol, which the live `PaperlessClient` implements and the
 tests' in-memory fake (`tests/fakes/paperless.py`) keeps to as well:
 
@@ -445,7 +541,7 @@ reason; nothing is rounded or defaulted. The currency is carried as it is.
 
 The checksum is the `original_checksum` of `/api/documents/{id}/metadata/`
 without `?version=`, so it is the **current version's**: one stored file, one
-checksum, which is what deduplicating bills needs.
+checksum, which is what grouping the copies of a bill into one invoice needs.
 
 The client is built from the instance's URL (`http` or `https`) and the token,
 which `lookup_token` reads from the Secret Service (section 8.8). Names are
