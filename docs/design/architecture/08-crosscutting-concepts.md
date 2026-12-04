@@ -263,6 +263,32 @@ file. Secrets are never in the configuration; they go in the Secret Service.
 Every configuration value that can change a classification is part of the
 version tuple.
 
+The **paperless token** is the Secret Service entry with exactly these
+attributes:
+
+| Attribute | Value |
+|-----------|-------|
+| `service` | `autobook` |
+| `paperless` | The configured paperless base URL, without any trailing `/` |
+
+The user stores it once with libsecret's `secret-tool`, which asks for the token
+so that it never appears on a command line:
+
+```sh
+secret-tool store --label='Autobook paperless token' \
+  service autobook paperless https://paperless.example.org
+```
+
+In paperless, Autobook's user (the one the token belongs to) must also own, or be
+granted view on, the `Rechnung`, `Gutschrift` and `Kontoauszug` document types:
+the bill, credit-note and statement types Autobook asks for by name. paperless-ngx
+3.3.0 shows a user a document type only if the user owns it, nobody does, or it is
+granted (`testenv/README.md`; the test environment's seed grants view). Otherwise
+name resolution raises `PaperlessConfigurationError`.
+
+Autobook reads the token with `secret-tool lookup` and the same attributes. It is
+the one program Autobook starts, and Autobook never stores or clears a secret.
+
 The normaliser reads its user profiles and the `accounts.toml` that maps source
 accounts to profiles from `$XDG_CONFIG_HOME/autobook/normaliser/` (or
 `~/.config/autobook/normaliser/` when `XDG_CONFIG_HOME` is unset, empty or not
