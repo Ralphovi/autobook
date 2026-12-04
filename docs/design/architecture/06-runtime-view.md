@@ -201,18 +201,33 @@ writes that entry by hand, a later run resolves the line as `match_existing`
 Once per batch, after the initial `match_existing` search and before
 classification (trade lines take no part, proposal 0005 §18.1):
 
-1. Query paperless for bill and credit-note documents (document types from
-   configuration) whose created date falls in the batch's date range widened by
-   the window. Paperless's `created` is the first date found in the text from optical character recognition (OCR), so
-   the window must allow for it.
-2. Drop duplicate documents with the same `original_checksum`; paperless accepts
-   duplicates by default.
-3. For every row, collect candidate bills: exact amount and sign, date in window,
-   a confirmed correspondent association, not already linked in staging.
-4. Keep only one-to-one pairs. Everything else is unlinked.
-5. A bill without a correspondent (or whose correspondent has no confirmed association) that would otherwise pair is recorded as
+1. Query paperless twice, **bills first**: once for the bill document types, then
+   once for the credit-note types (both from configuration), each for the documents
+   whose created date falls in the batch's date range widened by the window. A
+   document's kind is the query that returned it. Paperless's `created` is the first
+   date found in the text from optical character recognition (OCR), so the window
+   must allow for it.
+2. Group the bills into invoices: documents that share an `original_checksum` or a
+   document ID are one invoice, because paperless accepts duplicates by default. An
+   invoice whose copies disagree on total, currency, `created`, correspondent or kind,
+   or one of whose documents was returned in two forms (by both queries, or as two
+   different records, because it changed while it was read), is conflicting. An
+   invoice with a document already linked in staging is used up: dropped if it is
+   consistent, kept if it is conflicting. Only what the two queries return is grouped;
+   ch.5 *Bill matcher* names the residuals that leaves.
+3. For every row, collect candidate invoices: exact amount, currency and sign, date in
+   window, and a compatible correspondent. That is one whose confirmed associations
+   include the row's merchant token (a strong fit), or no correspondent, or one with
+   no confirmed association (a weak fit). A correspondent associated only with other
+   tokens is not compatible.
+4. Keep only one-to-one pairs with a consistent invoice: the row has exactly one
+   candidate, weak ones included, and that invoice is a candidate for no other row.
+   Everything else is unlinked: `ambiguous` with candidates, `none` without.
+5. A strong pair is linked. A weak pair, with a bill that has no correspondent or
+   whose correspondent has no confirmed association, is recorded as
    `doc_match = weak`: a hint line in the review file, never input to a rule.
-6. Record `doc_id`, `doc_match`, `doc_candidates` on the row.
+6. Record `doc_id` (the invoice's lowest document ID, for `linked` and `weak` only),
+   `doc_match` and `doc_candidates` on the row.
 
 Unlinked rows continue exactly as if documents did not exist.
 

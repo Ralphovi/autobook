@@ -22,6 +22,7 @@ MINIMUM_MODULES = {"autobook.pipeline": 11, "autobook.book": 6}
 IMPLEMENTED = {
     "autobook.book.identity",
     "autobook.book.reader",
+    "autobook.pipeline.bill_matcher",
     "autobook.pipeline.classifier",
     "autobook.pipeline.normaliser",
     "autobook.pipeline.paperless",
