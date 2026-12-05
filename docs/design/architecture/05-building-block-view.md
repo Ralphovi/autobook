@@ -171,7 +171,7 @@ job (section 5.4).
   sign-on `ORG`/`FID`, and from S2 the investment `INVACCTFROM` identity;
   proposal 0005 §4.5 and §18.2 are authoritative), the ledger account (the *source account*), whether the line IDs
   are bank-supplied or synthesised, the statement currency or currencies, the
-  normalisation profile, `paypal_mode` where relevant, and for a broker the
+  normalisation profile, the payment-provider settings where relevant (below), and for a broker the
   clearing account, a replaced one kept as retired (proposal 0005 §4.5, §7, §18.1); and `known_currencies`, commodities the user declares to be currencies beyond the statement currencies (§18.1); from S2 the investment account, the gains account and where fees go, and from FX the account pairs that may transfer between currencies (phase-gated, proposal 0005 §4.5). Autobook cannot learn any of these from
   the file. Today the implemented normaliser reads its account-to-profile
   mapping from its own `accounts.toml` (below).
@@ -391,13 +391,16 @@ from one side records a `transfers_pending` entry (counterpart account, amount, 
 date window, the first side's proposal ID). An unmatched second side whose
 counterpart is pending, with the same amount and currency, is queued as "pending transfer": still classified, so both proposals can be compared, but never pre-marked or booked while the reservation stands.
 
-PayPal follows the configuration key `paypal_mode`:
+A **payment provider** (a wallet that pays merchants and is funded from a bank
+account) is configured per provider, with the memo pattern that marks a bank line
+paid through it and a `mode`:
 
-- `account` (default): PayPal is its own ledger account and its statement is
-  imported. Bank lines to PayPal are transfers, resolved here.
-- `pass_through`: PayPal statements are never imported. The bank line is
-  classified by the merchant parsed from its memo (`PAYPAL .VENDORX` →
-  `VENDORX`).
+- `account` (default): the provider is a source account of its own and its
+  statements are imported. Bank lines that match its pattern are transfers to
+  it, resolved here.
+- `pass_through`: the provider's statements are never imported. A bank line that
+  matches its pattern is classified by the merchant the pattern captures from
+  the memo (`PROVIDER .VENDORX` → `VENDORX`).
 
 ### Bill matcher (proposal 0002)
 

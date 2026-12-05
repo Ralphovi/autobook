@@ -31,7 +31,7 @@ from tests.fakes.paperless import FakePaperless, SyntheticDocument
 from tests.fakes.paperless_world import DOCUMENT_TYPES
 
 GIRO = ("Aktiva", "Girokonto")
-REVOLUT = ("Aktiva", "Revolut")
+ZWEITKONTO = ("Aktiva", "Zweitkonto")
 LEBENSMITTEL = ("Ausgaben", "Lebensmittel")
 STROM = ("Ausgaben", "Strombezug")
 GASBEZUG = ("Ausgaben", "Gasbezug")
@@ -90,9 +90,9 @@ ROWS: tuple[contracts.CorpusRow, ...] = (
     _row("SCHUHHAUS ZWIRN", 2, 20, 181913),  # novel; no bill
     _row("BEISPIELMARKT", 2, 21, 202127, LEBENSMITTEL, sign="in"),  # a credit note
     # March: paired 4, ambiguous 2, none 1
-    _row("BEISPIELMARKT", 3, 4, 222329, LEBENSMITTEL, source=REVOLUT),  # agrees
+    _row("BEISPIELMARKT", 3, 4, 222329, LEBENSMITTEL, source=ZWEITKONTO),  # agrees
     _row("RADWERK UHU", 3, 6, 242537),  # disagrees so far, agrees over all months
-    _row("APOTHEKE VIOLA", 3, 7, 262743, source=REVOLUT),  # agrees, by the tie rule
+    _row("APOTHEKE VIOLA", 3, 7, 262743, source=ZWEITKONTO),  # agrees, by the tie rule
     _row("MUSTER ENERGIE AG", 3, 10, 282949, STROM),  # kNN: no margin; no bill
     _row("FITNESS KOBRA", 3, 15, 303153),  # two rows, one bill
     _row("FITNESS KOBRA", 3, 16, 303153),

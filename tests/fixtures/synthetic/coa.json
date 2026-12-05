@@ -3,7 +3,7 @@
   "version": 2,
   "accounts": [
     {"path": ["Aktiva", "Girokonto"], "root": "assets", "open": "2020-01-01", "close": null, "currencies": ["EUR"]},
-    {"path": ["Aktiva", "Revolut"], "root": "assets", "open": "2020-01-01", "close": null, "currencies": ["EUR"]},
+    {"path": ["Aktiva", "Zweitkonto"], "root": "assets", "open": "2020-01-01", "close": null, "currencies": ["EUR"]},
     {"path": ["Ausgaben", "Altvertrag"], "root": "expenses", "open": "2020-01-01", "close": "2025-12-31", "currencies": ["EUR"]},
     {"path": ["Ausgaben", "Lebensmittel"], "root": "expenses", "open": "2020-01-01", "close": null, "currencies": []},
     {"path": ["Ausgaben", "Miete"], "root": "expenses", "open": "2020-01-01", "close": null, "currencies": ["EUR"]},

@@ -85,13 +85,13 @@ decomposition), not a threshold change — and a new ADR first.
 
 ### Splits denominated in a currency other than the account's
 
-Narrower than "FX" or "Revolut". Three cases, only two excluded:
+Narrower than "FX" or "multi-currency accounts". Three cases, only two excluded:
 
 | Case | Status |
 |---|---|
-| Foreign-currency spending debited in the book currency ($30 → €28.15) | **In scope.** FX happened at the bank; an ordinary EUR two-split arrives. Probably most Revolut volume. |
+| Foreign-currency spending debited in the book currency ($30 → €28.15) | **In scope.** FX happened at the bank; an ordinary EUR two-split arrives. Probably most of a multi-currency account's volume. |
 | Account denominated in a non-book currency (USD balance spent against EUR expense accounts) | Out. Needs rate handling. |
-| Conversion between the user's own currency accounts (EUR→USD in Revolut) | Out — though it is a transfer, so the correlation pass already owns half of it. |
+| Conversion between the user's own currency accounts (EUR→USD within one multi-currency account) | Out — though it is a transfer, so the correlation pass already owns half of it. |
 
 The original justification cited known GnuCash CSV importer problems with
 multi-currency. **That evidence is void** — the CSV path was dropped. The
@@ -106,7 +106,7 @@ into.
 These still arrive through ofxstatement. They need explicit detection and an
 `out_of_scope` disposition:
 
-- Excluded from the review queue — otherwise every Scalable statement leaves a
+- Excluded from the review queue — otherwise every broker statement leaves a
   permanent residue of proposals that look like work and never resolve.
 - **Excluded from coverage and drift metrics.** Otherwise the drift detector sees
   permanently low rules + k-nearest-neighbour (kNN) coverage and either misfires constantly or gets its
@@ -402,8 +402,8 @@ formats and preserve the raw memo. Otherwise normalisation cannot be changed and
 re-backtested without touching four plugins — and it is the thing that gets tuned
 most.
 
-**Profiles are per source account, not per user.** Consorsbank is SEPA, Revolut is
-multi-currency and partly not, PayPal has its own format. One user needs several
+**Profiles are per source account, not per user.** One bank is SEPA, another is
+multi-currency and partly not, a payment provider has its own format. One user needs several
 simultaneously.
 
 Profiles load from a **user directory**, not only the installed package —
@@ -418,7 +418,7 @@ vector means.
 
 ## Correlation pass
 
-**Not optional.** With Consorsbank, Revolut, Scalable and PayPal all feeding in,
+**Not optional.** With bank, broker and payment-provider statements all feeding in,
 every inter-account transfer appears in two statements. Import both sides and you
 double-book; balances drift.
 
@@ -433,13 +433,14 @@ double-book; balances drift.
   account, amount, date window, its proposal ID and, once applied, its
   transaction GUID). An unmatched second side whose counterpart is pending is
   queued with reason "pending transfer" — never classified.
-- **PayPal** is set by `paypal_mode`, default `"account"`:
-  - `account`: PayPal is its own GnuCash account and its statement is imported.
-    Bank lines to PayPal are **transfers**, resolved here, not expenses.
-    Classifying them as expenses double-counts.
-  - `pass_through`: PayPal statements are never imported. The bank line is
-    classified by the merchant parsed from its memo (`PAYPAL .VENDORX` →
-    `VENDORX`).
+- A **payment provider** is set per provider by a memo pattern and a `mode`,
+  default `"account"`:
+  - `account`: the provider is its own GnuCash account and its statement is
+    imported. Bank lines that match its pattern are **transfers**, resolved
+    here, not expenses. Classifying them as expenses double-counts.
+  - `pass_through`: the provider's statements are never imported. The bank line
+    is classified by the merchant the pattern captures from its memo
+    (`PAYPAL .VENDORX` → `VENDORX`).
 
 The staging table is the only component with a cross-account view, which is why
 this lives there.
@@ -764,9 +765,9 @@ a1f3e9    a   2026-07-14   -42,90   Expenses:Lebensmittel      REWE SAGT DANKE
 9de441    ?   2026-07-16   -18,50   Expenses:Freizeit          PAYPAL .VENDORX
 ```
 
-(IDs shortened for the example. The PayPal row shows `paypal_mode =
-"pass_through"`; in the default `account` mode that bank line is a transfer to
-the PayPal account, resolved by the correlation pass, and never appears here
+(IDs shortened for the example. The PayPal row shows a payment provider in
+`pass_through` mode; in the default `account` mode that bank line is a transfer
+to the provider's account, resolved by the correlation pass, and never appears here
 with an expense account.)
 
 Status: `a` accept, `?` needs decision, `s` skip, `x` reject (records negative

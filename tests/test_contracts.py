@@ -113,7 +113,7 @@ def test_corpus_object_round_trips_through_dict_and_json_text() -> None:
                 raw_memo="MUSTERBAECKEREI REF 17",
                 amount_cents=420,
                 sign="out",
-                source_account=("Aktiva", "Revolut"),
+                source_account=("Aktiva", "Zweitkonto"),
                 destination_account=("Ausgaben", "Lebensmittel"),
                 post_date=datetime.date(2026, 3, 9),
             ),
@@ -366,7 +366,7 @@ def _corpus_row(**changes: object) -> Any:
         "raw_memo": "MUSTERBAECKEREI REF 17",
         "amount_cents": 420,
         "sign": "out",
-        "source_account": ("Aktiva", "Revolut"),
+        "source_account": ("Aktiva", "Zweitkonto"),
         "destination_account": ("Ausgaben", "Lebensmittel"),
         "post_date": datetime.date(2026, 3, 9),
     }

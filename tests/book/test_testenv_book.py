@@ -116,7 +116,7 @@ def test_postgres_uri_with_non_default_port() -> None:
     synthetic_book.build(uri)
     session = _open(uri, SessionOpenMode.SESSION_READ_ONLY)
     try:
-        assert synthetic_book.balance_cents(session.book, "Aktiva:Revolut") == 10000
+        assert synthetic_book.balance_cents(session.book, "Aktiva:Zweitkonto") == 10000
     finally:
         session.end()
 

@@ -19,7 +19,7 @@ here looks like it came from a real statement, it does not belong here.
 | `corpus_builder.py` | `build_corpus(seed)` returns a `corpus` contract object. The same seed gives an equal corpus; a different seed gives a different one. It holds near-duplicate memos and exactly one novel merchant, on the latest date. |
 | `ledger.beancount` | A synthetic Beancount ledger with renamed roots (`Aktiva`, `Passiva`, `Eigenkapital`, `Einnahmen`, `Ausgaben`), a closed account, and entries that are not corpus rows (a transfer between source accounts, a `!` entry, a split, one that touches no source account). |
 | `coa.json` | The `coa` contract document (version 2) the reader emits for `ledger.beancount`: 7 accounts, paths as component lists. |
-| `corpus.json` | The `corpus` contract document the reader emits for `ledger.beancount`, with `Aktiva:Girokonto` and `Aktiva:Revolut` as source accounts: 3 rows. |
+| `corpus.json` | The `corpus` contract document the reader emits for `ledger.beancount`, with `Aktiva:Girokonto` and `Aktiva:Zweitkonto` as source accounts: 3 rows. |
 
 `tests/ledger/test_reader.py` compares the reader's output for `ledger.beancount` with
 `coa.json` and `corpus.json`, so the three stay in step.

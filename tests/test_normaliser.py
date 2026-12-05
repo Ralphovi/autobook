@@ -25,7 +25,7 @@ from autobook.pipeline import normaliser
 from tests.fixtures.synthetic import corpus_builder
 
 GIROKONTO = corpus_builder.GIROKONTO
-REVOLUT = corpus_builder.REVOLUT
+ZWEITKONTO = corpus_builder.ZWEITKONTO
 
 # A synthetic value for each SEPA tag whose value is kept.
 KEPT_VALUES = {
@@ -260,7 +260,7 @@ def test_card_payments_that_differ_only_in_the_timestamp_get_the_same_token(
 
 def test_an_unmapped_account_uses_the_default_profile(tmp_path: Path) -> None:
     memo = "EREF+NOTPROVIDEDSVWZ+BEISPIELMARKT"
-    result = _sepa(tmp_path).normalise(memo, REVOLUT)
+    result = _sepa(tmp_path).normalise(memo, ZWEITKONTO)
     assert (result.profile, result.token) == ("default", memo)
 
 
@@ -297,7 +297,7 @@ def test_profile_names_are_case_sensitive(tmp_path: Path) -> None:
     _map(tmp_path, "Default")
     norm = normaliser.load(tmp_path)
     mapped = norm.normalise(NOISY, GIROKONTO)
-    unmapped = norm.normalise(NOISY, REVOLUT)
+    unmapped = norm.normalise(NOISY, ZWEITKONTO)
     assert (mapped.profile, mapped.token) == ("Default", "BEISPIELMARKT 4711")
     assert (unmapped.profile, unmapped.token) == ("default", "BEISPIELMARKT")
 
@@ -337,7 +337,7 @@ def test_changing_one_rule_changes_the_version(tmp_path: Path) -> None:
 
 def test_changing_one_line_of_the_mapping_changes_the_version(tmp_path: Path) -> None:
     versions: set[str] = set()
-    for profile, account in (("sepa", GIROKONTO), ("sepa", REVOLUT), ("default", GIROKONTO)):
+    for profile, account in (("sepa", GIROKONTO), ("sepa", ZWEITKONTO), ("default", GIROKONTO)):
         _map(tmp_path, profile, account)
         versions.add(normaliser.load(tmp_path).version)
     assert len(versions) == 3
@@ -356,7 +356,7 @@ def test_every_result_carries_the_version_and_the_unchanged_memo(tmp_path: Path)
     memos = [row.raw_memo for row in corpus_builder.build_corpus(0).rows]
     memos += ["  Beispielmarkt\tsagt danke 4711 ", "EREF+NOTPROVIDEDSVWZ+BEISPIELMARKT", ""]
     for memo in memos:
-        for account in (GIROKONTO, REVOLUT):
+        for account in (GIROKONTO, ZWEITKONTO):
             result = norm.normalise(memo, account)
             assert result.raw_memo == memo
             assert result.version == norm.version

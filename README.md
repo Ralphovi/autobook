@@ -94,13 +94,12 @@ already debited in the account's currency is an ordinary line.
 
 ## Related projects
 
-Statements are converted to OFX by separate
-[ofxstatement](https://github.com/kedder/ofxstatement) plugins, run by the
-driver, not by this repository:
-
-- [ofxstatement-consorsbank](https://github.com/Ralphovi/ofxstatement-consorsbank)
-- [ofxstatement-revolut](https://github.com/Ralphovi/ofxstatement-revolut)
-- [ofxstatement-scalable](https://github.com/Ralphovi/ofxstatement-scalable)
+Autobook reads OFX statements and books them to a Beancount ledger. It does
+not convert statements and is not tied to any bank: statements are converted
+to OFX by [ofxstatement](https://github.com/kedder/ofxstatement) plugins, run
+by the driver, not by this repository. Any plugin works whose output meets the
+OFX profile Autobook reads
+([#150](https://github.com/Ralphovi/autobook/issues/150)).
 
 Memo normalisation deliberately lives in Autobook rather than in the plugins, so
 it can be changed and re-backtested in one place.

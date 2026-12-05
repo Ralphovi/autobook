@@ -15,7 +15,7 @@ from typing import NamedTuple
 from autobook.contracts import CorpusContract, CorpusRow, Sign
 
 GIROKONTO = ("Aktiva", "Girokonto")
-REVOLUT = ("Aktiva", "Revolut")
+ZWEITKONTO = ("Aktiva", "Zweitkonto")
 LEBENSMITTEL = ("Ausgaben", "Lebensmittel")
 MIETE = ("Ausgaben", "Miete")
 GEHALT = ("Einnahmen", "Gehalt")
@@ -33,7 +33,7 @@ class Merchant(NamedTuple):
 MERCHANTS: tuple[Merchant, ...] = (
     Merchant("BEISPIELMARKT", GIROKONTO, LEBENSMITTEL, "out", (1500, 9500), (2, 4)),
     Merchant("MUSTERBAECKEREI", GIROKONTO, LEBENSMITTEL, "out", (300, 1800), (2, 4)),
-    Merchant("TESTHOF GEMUESE", REVOLUT, LEBENSMITTEL, "out", (800, 4200), (1, 2)),
+    Merchant("TESTHOF GEMUESE", ZWEITKONTO, LEBENSMITTEL, "out", (800, 4200), (1, 2)),
     Merchant("MUSTER HAUSVERWALTUNG", GIROKONTO, MIETE, "out", (75000, 75000), (1, 1)),
     Merchant("BEISPIEL ARBEITGEBER GMBH", GIROKONTO, GEHALT, "in", (240000, 260000), (1, 1)),
 )
