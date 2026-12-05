@@ -14,7 +14,7 @@ from gnucash import Account, GncNumeric, Session, Split, Transaction  # noqa: TI
 ACCOUNTS: list[tuple[str, int]] = [
     ("Aktiva", gnucash.ACCT_TYPE_ASSET),
     ("Aktiva:Girokonto", gnucash.ACCT_TYPE_BANK),
-    ("Aktiva:Revolut", gnucash.ACCT_TYPE_BANK),
+    ("Aktiva:Zweitkonto", gnucash.ACCT_TYPE_BANK),
     ("Ausgaben", gnucash.ACCT_TYPE_EXPENSE),
     ("Ausgaben:Lebensmittel", gnucash.ACCT_TYPE_EXPENSE),
     ("Ausgaben:Miete", gnucash.ACCT_TYPE_EXPENSE),
@@ -51,13 +51,13 @@ TRANSACTIONS: list[tuple[int, int, int, str, str, str, int]] = [
         "Aktiva:Girokonto",
         250000,
     ),
-    (5, 2, 2026, "UEBERTRAG REVOLUT", "Aktiva:Girokonto", "Aktiva:Revolut", 10000),
+    (5, 2, 2026, "UEBERTRAG ZWEITKONTO", "Aktiva:Girokonto", "Aktiva:Zweitkonto", 10000),
 ]
 
 # Expected balances in cents after TRANSACTIONS (assets positive, spending positive).
 BALANCES: dict[str, int] = {
     "Aktiva:Girokonto": 250000 - 4290 - 75000 - 10000,
-    "Aktiva:Revolut": 10000,
+    "Aktiva:Zweitkonto": 10000,
     "Ausgaben:Lebensmittel": 4290,
     "Ausgaben:Miete": 75000,
 }

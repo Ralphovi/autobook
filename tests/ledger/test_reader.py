@@ -30,7 +30,7 @@ from autobook.book import reader
 _READ_ENCRYPTED = encryption.read_encrypted_file
 _IS_ENCRYPTED = encryption.is_encrypted_file
 SYNTHETIC = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic"
-SOURCES = (("Aktiva", "Girokonto"), ("Aktiva", "Revolut"))
+SOURCES = (("Aktiva", "Girokonto"), ("Aktiva", "Zweitkonto"))
 
 ROOT_OPTIONS = """\
 option "name_assets" "Aktiva"

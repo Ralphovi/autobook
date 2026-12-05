@@ -86,7 +86,7 @@ def test_coa_json_is_a_valid_coa_document_for_the_synthetic_ledger() -> None:
     assert contracts.serialise_coa(coa) == document
     assert [(a.path, a.root) for a in coa.accounts] == [
         (("Aktiva", "Girokonto"), "assets"),
-        (("Aktiva", "Revolut"), "assets"),
+        (("Aktiva", "Zweitkonto"), "assets"),
         (("Ausgaben", "Altvertrag"), "expenses"),
         (("Ausgaben", "Lebensmittel"), "expenses"),
         (("Ausgaben", "Miete"), "expenses"),

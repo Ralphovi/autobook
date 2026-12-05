@@ -258,7 +258,7 @@ TOML in `$XDG_CONFIG_HOME/autobook/`; data, including the default SQLite staging
 store, in `$XDG_DATA_HOME/autobook/`. The configuration names the main ledger
 file and the owned file, and per source: the OFX account ID, the ledger account,
 whether the line IDs are bank-supplied or synthesised, the normalisation profile,
-and `paypal_mode` where relevant. Autobook cannot learn any of these from the
+and for a payment provider its memo pattern and `mode` where relevant. Autobook cannot learn any of these from the
 file. Secrets are never in the configuration; they go in the Secret Service.
 Every configuration value that can change a classification is part of the
 version tuple.

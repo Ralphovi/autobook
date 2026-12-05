@@ -176,10 +176,10 @@ A configured mapping identifies statements and binds them to source accounts:
 
 ```toml
 [[paperless.statements]]
-correspondent  = "Consorsbank"        # paperless correspondent name, resolved to ID at start
+correspondent  = "Examplebank"        # paperless correspondent name, resolved to ID at start
 document_type  = "Kontoauszug"
-source_account = "Aktiva:Girokonto:Consorsbank"
-plugin         = "consorsbank"        # ofxstatement plugin name
+source_account = "Aktiva:Girokonto:Examplebank"
+plugin         = "examplebank"        # ofxstatement plugin name
 ```
 
 Mapping is explicit, never guessed. A document of a statement type whose

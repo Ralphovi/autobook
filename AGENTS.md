@@ -670,9 +670,9 @@ When a defect class recurs, it graduates to a gate and drops out of review scope
   runs without the writer lock; an undo that removes
   without checking both the staged `create` row and the owned file.
 - *Double-booking*: a transfer booked from both statements, or a second side
-  classified instead of matched or queued as "pending transfer"; a PayPal row
-  classified as an expense rather than matched to its funding transaction (in
-  `account` mode); a `match_existing` search on the target account, or one
+  classified instead of matched or queued as "pending transfer"; a bank line
+  paid through a payment provider in `account` mode classified as an expense
+  rather than matched to the provider's statement; a `match_existing` search on the target account, or one
   that picks between several candidates; a match on the amount without the
   currency, or one not re-checked against the date window at apply; a claim that is not per source account
   (the second side of a transfer unable to match, or one posting matched

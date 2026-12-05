@@ -59,7 +59,7 @@ run against a PostgreSQL store from a host other than the one that created it.
 | The ledger | The user's own files | A main file and the files it includes, named in the configuration. `autobook init` creates the owned file and prints the `include` line; the user adds that line to the main file. Keeping the ledger in git is recommended, never required |
 | Normalisation profiles, rule packs | Package, user directory, pack repository | Data, not code |
 | Staging store | SQLite file in `$XDG_DATA_HOME/autobook/`, or a PostgreSQL URI | PostgreSQL is optional, never required |
-| Configuration | TOML in `$XDG_CONFIG_HOME/autobook/` | Names the main ledger file and the owned file, and per source the OFX account ID, the ledger account, whether line IDs are bank-supplied, the normalisation profile, and `paypal_mode` where relevant (§4.5). No secrets |
+| Configuration | TOML in `$XDG_CONFIG_HOME/autobook/` | Names the main ledger file and the owned file, and per source the OFX account ID, the ledger account, whether line IDs are bank-supplied, the normalisation profile, and for a payment provider its memo pattern and `mode` where relevant (§4.5). No secrets |
 | Secrets | Secret Service via libsecret | paperless token, model API key (remote backend only), the password of a PostgreSQL staging store if one is used |
 
 What is **not** part of an Autobook installation:
@@ -107,8 +107,8 @@ The author's setup, which the first milestones are validated against:
   forwarding) and bank statements (however they are acquired — outside
   Autobook). Whether its own AI features are enabled, and against which model,
   is paperless configuration **[OPEN]**.
-- Statements from Consorsbank, Revolut, Scalable and PayPal, with PayPal as its
-  own account (`paypal_mode = "account"`). In which form each arrives, and how
+- Statements from bank, card, broker and payment-provider accounts, the payment
+  provider in `account` mode. In which form each arrives, and how
   it becomes an OFX file, is the driver's concern; Autobook receives OFX.
 - A local model backend for the large-language-model (LLM) tail, or none.
 

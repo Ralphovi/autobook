@@ -23,7 +23,7 @@ from autobook.pipeline import normaliser, trial
 from tests.fixtures.synthetic import corpus_builder
 
 GIROKONTO = corpus_builder.GIROKONTO
-REVOLUT = corpus_builder.REVOLUT
+ZWEITKONTO = corpus_builder.ZWEITKONTO
 LEBENSMITTEL = corpus_builder.LEBENSMITTEL
 MIETE = corpus_builder.MIETE
 GEHALT = corpus_builder.GEHALT
@@ -221,7 +221,7 @@ def test_cli_writes_a_report_without_identifying_data(tmp_path: Path) -> None:
     names = {m.token for m in corpus_builder.MERCHANTS} | {corpus_builder.NOVEL_MERCHANT}
     for merchant in names:
         assert merchant.lower() not in lowered
-    for path in (GIROKONTO, REVOLUT, LEBENSMITTEL, MIETE, GEHALT):
+    for path in (GIROKONTO, ZWEITKONTO, LEBENSMITTEL, MIETE, GEHALT):
         for part in path:
             assert part.lower() not in lowered
     # Only month labels carry a date: no day, no ISO date.
@@ -374,7 +374,7 @@ def test_seen_is_decided_within_the_source_account_and_sign(tmp_path: Path) -> N
     corpus = _corpus(
         *[_row("ALPHA", LEBENSMITTEL, 2025, 1, d) for d in (3, 10, 17)],
         _row("ALPHA", LEBENSMITTEL, 2025, 2, 5),
-        _row("ALPHA", LEBENSMITTEL, 2025, 2, 6, source=REVOLUT),
+        _row("ALPHA", LEBENSMITTEL, 2025, 2, 6, source=ZWEITKONTO),
         _row("ALPHA", GEHALT, 2025, 2, 7, sign="in"),
     )
     report = _run(corpus, tmp_path)

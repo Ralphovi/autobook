@@ -1,6 +1,6 @@
 ; A synthetic Beancount ledger. Every account, payee, memo and amount is invented.
 ; The reader tests load it (tests/ledger/test_reader.py); coa.json and corpus.json
-; are what the reader emits for it with Aktiva:Girokonto and Aktiva:Revolut as the
+; are what the reader emits for it with Aktiva:Girokonto and Aktiva:Zweitkonto as the
 ; configured source accounts.
 
 option "title" "Synthetic ledger"
@@ -12,7 +12,7 @@ option "name_income" "Einnahmen"
 option "name_expenses" "Ausgaben"
 
 2020-01-01 open Aktiva:Girokonto          EUR
-2020-01-01 open Aktiva:Revolut            EUR
+2020-01-01 open Aktiva:Zweitkonto         EUR
 2020-01-01 open Ausgaben:Lebensmittel
 2020-01-01 open Ausgaben:Miete            EUR
 2020-01-01 open Einnahmen:Gehalt          EUR
@@ -33,18 +33,18 @@ option "name_expenses" "Ausgaben"
   Einnahmen:Gehalt       -2500.00 EUR
 
 ; Between two source accounts: matched, never classified, so not a corpus row.
-2026-02-05 * "UEBERTRAG REVOLUT"
+2026-02-05 * "UEBERTRAG ZWEITKONTO"
   Aktiva:Girokonto        -100.00 EUR
-  Aktiva:Revolut           100.00 EUR
+  Aktiva:Zweitkonto        100.00 EUR
 
 ; Flagged "!": not confirmed, so not a corpus row.
 2026-02-06 ! "BEISPIELCAFE KARTENZAHLUNG"
-  Aktiva:Revolut            -3.20 EUR
+  Aktiva:Zweitkonto         -3.20 EUR
   Ausgaben:Lebensmittel      3.20 EUR
 
 ; Three postings: a split, not a corpus row.
 2026-02-07 * "BEISPIELMARKT UND BAECKEREI"
-  Aktiva:Revolut           -12.00 EUR
+  Aktiva:Zweitkonto        -12.00 EUR
   Ausgaben:Lebensmittel      8.00 EUR
   Ausgaben:Miete             4.00 EUR
 

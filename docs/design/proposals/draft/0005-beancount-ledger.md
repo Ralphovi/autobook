@@ -289,7 +289,7 @@ institution (`ORG`/`FID`), a card statement whose issuer cannot be
 established or matches several sources being rejected whole), since an
 `ACCTID` alone is not unique across banks — the ledger account, whether the line IDs are bank-supplied or
 synthesised, the statement currency or currencies, the normalisation profile,
-and `paypal_mode` where relevant; for a
+and for a payment provider its memo pattern and `mode` where relevant; for a
 broker, the clearing account, and from S2 the investment account, the gains
 account and where fees go; from FX, the account pairs that may transfer
 between currencies (§18); and `known_currencies`, the commodities the user
@@ -791,10 +791,11 @@ accounts appears in two statements. Booking both sides double-books.
   would write a first candidate; **which** of the two is queued is decided
   by §18.1's fixed selection order (date, then proposal ID), the
   authoritative rule for every projected conflict.
-- **PayPal** follows `paypal_mode`. `account` (default): PayPal is its own
-  ledger account and its statement is imported; bank lines to PayPal are
-  transfers, not expenses. `pass_through`: PayPal statements are never
-  imported and the bank line is classified by the merchant in its memo.
+- **Payment providers** follow their configured `mode` (§4.5). `account`
+  (default): the provider is its own ledger account and its statement is
+  imported; bank lines that match its memo pattern are transfers, not
+  expenses. `pass_through`: its statements are never imported and the bank
+  line is classified by the merchant its memo pattern captures.
 
 ### 8. Dispositions
 

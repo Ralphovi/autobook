@@ -24,7 +24,7 @@ from autobook.pipeline import classifier, normaliser
 from tests.fixtures.synthetic import corpus_builder
 
 GIROKONTO = corpus_builder.GIROKONTO
-REVOLUT = corpus_builder.REVOLUT
+ZWEITKONTO = corpus_builder.ZWEITKONTO
 LEBENSMITTEL = corpus_builder.LEBENSMITTEL
 MIETE = corpus_builder.MIETE
 
@@ -250,7 +250,7 @@ def test_partition_with_no_rows_abstains_on_distance(tmp_path: Path) -> None:
 
     result = index.query(
         "TESTHOF GEMUESE",
-        REVOLUT,
+        ZWEITKONTO,
         "in",
         as_of=as_of,
         normaliser_version=norm.version,
@@ -265,7 +265,7 @@ def test_partition_with_no_rows_abstains_on_distance(tmp_path: Path) -> None:
 def test_a_query_never_sees_another_partition() -> None:
     index = _build([_row("BEISPIELMARKT", LEBENSMITTEL, source=GIROKONTO)])
 
-    other_source = _query(index, "BEISPIELMARKT", source=REVOLUT)
+    other_source = _query(index, "BEISPIELMARKT", source=ZWEITKONTO)
     other_sign = _query(index, "BEISPIELMARKT", sign="in")
 
     for result in (other_source, other_sign):
@@ -454,7 +454,7 @@ def test_exclude_is_checked_before_any_result_is_returned() -> None:
     with pytest.raises(classifier.KnnError, match="exclude"):
         _query(index, "", exclude=absent)
     with pytest.raises(classifier.KnnError, match="exclude"):
-        _query(index, "MUSTER VERMIETER", source=REVOLUT, exclude=absent)
+        _query(index, "MUSTER VERMIETER", source=ZWEITKONTO, exclude=absent)
 
 
 @pytest.mark.parametrize(

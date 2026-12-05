@@ -22,8 +22,8 @@ re-argue, and the ADR index lists revisiting it as needing an ADR.
 
 What is true regardless of the choice:
 
-- **The lines arrive anyway.** A broker's settlement account (Consorsbank's
-  Verrechnungskonto, Scalable's broker cash) carries a debit for every purchase, a credit
+- **The lines arrive anyway.** A broker's settlement account (a bank's
+  Verrechnungskonto, a broker's cash account) carries a debit for every purchase, a credit
   for every sale, and the dividends, withholding tax, fees and interest. Proposal 0005 gives
   each of these the disposition `out_of_scope`. The user then books both the cash side and
   the units by hand, and Autobook's closing-balance check on that account is permanently

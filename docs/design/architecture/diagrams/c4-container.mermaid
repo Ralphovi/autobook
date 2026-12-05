@@ -14,7 +14,7 @@ graph TB
         subgraph pipeline["Pipeline — never imports beancount"]
             norm["Normaliser<br/>(profile per source account)"]
             dedup["Dedup<br/>(bank ID | statement checksum + ordinal)"]
-            corr["Correlator<br/>(transfers incl. transfers_pending, match_existing,<br/>PayPal per paypal_mode)"]
+            corr["Correlator<br/>(transfers incl. transfers_pending, match_existing,<br/>payment providers per mode)"]
             docs["Bill matcher<br/>(exact amount, confirmed correspondent, batch-wide)"]
             cls["Classifier<br/>rules → kNN → LLM (one precedence table)"]
             adapter["Model adapter<br/>(redaction boundary, account indices,<br/>local by default)"]
