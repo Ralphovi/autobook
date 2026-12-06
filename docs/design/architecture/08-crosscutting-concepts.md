@@ -107,7 +107,7 @@ Failures are classified by granularity and never mixed:
 
 | Tier | Examples | Effect |
 |------|----------|--------|
-| Statement | The file does not parse as OFX; a line lacks a date, an amount or a currency, or an amount is not a whole number of cents; the account ID is not in the configuration; the currency is not one the ledger account's `open` directive declares; the lines do not reconcile with the closing balance chained from the previous statement, or a day is missing before it; a line dated after the closing balance; an overlap that does not match both ways or that the overlap rule cannot resolve (proposal 0005 §5) | That statement is rejected at admission, the reason and any source hold recorded, no line of it staged (exit 7); other statements proceed — unless the batch or version gate refuses the run (exit 3, only the source holds kept, proposal 0005 §9.3) |
+| Statement | The file does not parse as OFX; a line lacks a date, an amount or a currency, or an amount is not a whole number of cents; the account ID is not in the configuration; the currency is not one the ledger account's `open` directive declares; the lines do not reconcile with the closing balance chained from the previous statement, or a day is missing before it (for a periodless source, it does not follow its predecessor); a line dated after the closing balance; an overlap that does not match (both ways in a currency both carry) or that the overlap rule cannot resolve (proposal 0005 §5) | That statement is rejected at admission, the reason and any source hold recorded, no line of it staged (exit 7); other statements proceed, one at a time, each as if handed over alone (except that a file rejected only as a missing statement is retried after the others, and a periodless source's first call admits all its files or none, proposal 0005 §5) — unless the batch or version gate refuses the run (exit 3, only the source holds kept, proposal 0005 §9.3) |
 | Row | Low confidence, no rule and kNN distance over the cutoff, proposed account not open on the line's date, a currency the account does not allow, ambiguous or absent `match_existing`, split sum mismatch, a payment whose parts change every period (a loan instalment), pending transfer | That row is queued with its reason; the batch proceeds |
 | Batch, before writing | Coverage drop, spike in large-language-model (LLM) fallbacks, unusual share of rarely used target accounts, version tuple changed (exit 3); owned file not included, root-name options differ from the main file's, a ledger file changed between read and replace (exit 4); review file does not parse (exit 5); paperless unreachable | Nothing is written (a refused `propose` still records source holds, proposal 0005 §9.3); the reason is reported; the ledger is a text file and stays usable |
 | Batch, after writing | The read-back does not find every created row's proposal ID exactly once as approved, or a matched row's entry is gone; the load reports a new error; another ledger file changed while the owned file still holds exactly the rendered content; an account's balance did not move by exactly the sum of the postings written to it; the closing-balance check fails | The previous content of the owned file is restored, nothing is marked applied (exit 6) |
@@ -151,7 +151,10 @@ proposal 0005 §9.3 adds more and is the authoritative list (among them the
 source mappings, statement currencies, clearing accounts and
 `known_currencies`).
 Production refuses to write (exit 3) if the current tuple differs from the last
-validated one.
+validated one, and whatever any trial validated, if a source's periodless
+setting differs from the mode recorded on its admitted statements, or a
+periodless source's currency from theirs
+(proposal 0005 §9.3).
 
 A **producer string** is an optional text the driver hands over per OFX file,
 for example the converter plugin's name and version. Autobook does not run the

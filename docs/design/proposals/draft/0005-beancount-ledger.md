@@ -256,7 +256,7 @@ starts an editor or another program.
 | 4 | The ledger is not writable as expected: the owned file is not included, its root-name options differ from the main file's, a ledger file changed during the run, another Autobook run holds the writer lock — or a **conflict**: the owned file was saved, or its permissions changed, during the write | nothing, in a refusal. In a conflict, staging records nothing as applied, but the entries may still be in the ledger (a save that kept them, such as an edited narration, stays at the owned path): the user's saved version is at the owned path, every displaced version is kept as a file beside the journal, and `autobook status` names them; the driver reports a conflict for the user to resolve, not a clean refusal, and must not retry until `autobook status` shows it resolved |
 | 5 | The review file did not parse; the line number is on standard error | nothing |
 | 6 | The read-back or an assertion failed; no row of the batch was committed | nothing of Autobook's remains: the owned file holds its previous content again. A change to another included file that caused the failure is someone else's edit and is left as it is. If the batch was exchanged in, the previous file was restored and the rejected batch is kept as a pre-image beside the owned file and recorded in staging; a matched-only batch wrote nothing, so there is nothing to restore and no pre-image |
-| 7 | A statement was rejected at admission; the reason is reported per file | no line staged from that statement; its rejection and any source hold it raises are recorded (§5); the other statements of the call proceed |
+| 7 | A statement was rejected at admission; the reason is reported per file | no line staged from that statement; its rejection and any source hold it raises are recorded (§5); the other statements of the call proceed (a periodless source's first call: all or none, its holds against a discarded statement discarded too, §5) |
 
 The numbering is fixed when the first command that returns 3–7 lands.
 
@@ -289,7 +289,8 @@ institution (`ORG`/`FID`), a card statement whose issuer cannot be
 established or matches several sources being rejected whole), since an
 `ACCTID` alone is not unique across banks — the ledger account, whether the line IDs are bank-supplied or
 synthesised, the statement currency or currencies, the normalisation profile,
-and for a payment provider its memo pattern and `mode` where relevant; for a
+whether the bank prints no statement period (a **periodless** source,
+§4.6 rule 3, §5), and for a payment provider its memo pattern and `mode` where relevant; for a
 broker, the clearing account, and from S2 the investment account, the gains
 account and where fees go; from FX, the account pairs that may transfer
 between currencies (§18); and `known_currencies`, the commodities the user
@@ -316,7 +317,9 @@ breaking it is rejected at admission (§5).
    `BALAMT` and `DTASOF`) wherever the statement shows one. No opening
    balance is required in the file: OFX 1.x has no field for one in a bank
    statement, so Autobook derives it by **chaining** statements (§5). A
-   `LEDGERBAL` without a usable `DTASOF` counts as no closing balance for
+   `LEDGERBAL` whose `BALAMT` is empty is no closing balance at all (its
+   `DTASOF` is still checked for a time of day, rule 9, but dates
+   nothing); one without a usable `DTASOF` counts as no closing balance for
    chaining (its `BALAMT` is still checked for whole cents). A
    statement without a closing balance is within the profile; its own
    balance check is recorded as not possible, and it is admitted unless
@@ -324,12 +327,20 @@ breaking it is rejected at admission (§5).
    statements whose check it makes possible).
 3. **Period.** `DTSTART` and `DTEND` are the period the statement itself
    prints, not its first and last line; no line is dated after the closing
-   balance's as-of date (`DTASOF`); and a converter never moves a line's
+   balance's as-of date (`DTASOF`) or after `DTEND`; and a converter never moves a line's
    date, since the date is part of what the overlap rule compares.
-   How Autobook treats a line dated outside its statement's period is
-   settled with milestone 3a. A converter that cannot read the
+   In v1 a line dated before `DTSTART` rejects the statement (§5), like
+   one after the cutoff; whether such lines may be admitted is settled
+   with milestone 3a. A converter that cannot read the
    period fails, unless the driver supplies it (some statements of a period
-   without transactions print none). A statement **without lines** is valid
+   without transactions print none). Where the bank prints **no period at
+   all**, only its balances (an old one and a dated new one), the converter
+   checks that the old balance plus the lines equals the new one and fails
+   otherwise, writes the earliest line date as `DTSTART` and the new
+   balance's date as `DTEND` and `DTASOF` (that date for all three in a
+   statement without lines), and never infers an earlier start; the source
+   is configured **periodless** (§4.5) and its statements are chained one
+   after another (§5). A statement **without lines** is valid
    and is written when it has a closing balance and an end date: it carries
    the account, its balance and the period, and continues the chain.
 4. **Amounts.** Exact: the driver runs the converter with ofxstatement's
@@ -368,17 +379,20 @@ breaking it is rejected at admission (§5).
    the line), so every current source is configured with synthesised IDs
    (§4.5) and goes through the count-aware overlap rule.
 9. **Dates.** `DTPOSTED` and `DTUSER` are dates; a time or time zone, where
-   present, is ignored. Against a closing cutoff only the line's date
-   counts: a line dated after the cutoff's date is rejected (§5), and a
-   line on an intraday cutoff's day is not placed before or after it (that
-   statement's check is not possible, §5). ofxstatement writes a date as that day at
+   present, is ignored. The line's date is `DTPOSTED` (the booking date)
+   everywhere Autobook uses one; `DTUSER` is not read. Against a closing cutoff only the line's date
+   counts: a line dated after the cutoff's date is rejected (§5).
+   ofxstatement writes a date as that day at
    `000000`, so the profile reads `000000` in any field as a date without
    a time: a converter never writes a real midnight closing cutoff in
    `DTEND` or `DTASOF`; it writes the day whose lines the balance includes,
    as a date (a balance at midnight that includes no line of the new day is
    the previous day's), and a `DTSTART` of `000000` is simply the start of
-   that day. Other times on `DTSTART`,
-   `DTEND` and `DTASOF` are cutoffs (§5).
+   that day, and `235959` on `DTEND` or `DTASOF` is the end of the day.
+   Any other time on `DTSTART`, `DTEND` or `DTASOF` (a cutoff during the
+   day) is outside the v1 profile and rejects the statement (§5); no
+   current converter writes one, and admitting such statements is settled
+   with milestone 3a.
 
 ### 5. Statement input and admission
 
@@ -404,24 +418,24 @@ reason recorded and no line staged, if:
   or not one the configuration lists as that source's statement currencies
   (§4.5), so an admitted statement never contradicts the list the FX-leg gate
   relies on (§7);
-- a bank, card or settlement statement's closing balance is dated (with
-  its time, where both carry one) before its period starts, or one of its
-  lines is dated after that cutoff's date: such a statement lists the lines booked up to
-  that cutoff;
+- its `DTSTART` is after its `DTEND` ("period ends before it starts"), or
+  a bank, card or settlement statement's closing balance is dated before
+  its period starts, or one of its lines is dated after that date or after
+  its period end (such a statement lists the lines booked up to the earlier
+  of the two) or, in v1, before its period starts (§4.6 rule 3);
 - an overlap does not match **both ways**. A statement **covers** the whole
   days of its printed period up to its closing balance's as-of date where
   that is earlier (it lists the lines booked up to that cutoff, in each
-  currency it carries; overlap is judged per currency, below); without a closing balance, its whole period. A time of
-  `000000` (midnight) is a date without a time. For a cutoff (`DTASOF`,
-  `DTEND`) a time of `235959` is the end of the day too, as in §10.3 step
-  7; for `DTSTART` any time other than `000000` starts the day partly. A day a statement cuts off
-  **intraday** (its `DTSTART`, `DTASOF` or `DTEND` carries another time) is
-  not covered by it; v1 does not reason about partial days: an overlap with
-  another statement on such a day, in a currency both carry, is rejected as
-  unresolved, and how such statements are admitted is settled with
-  milestone 3a. Where this statement and an admitted statement of the same
+  currency it carries; overlap is judged per currency, below); without a closing balance, its whole period;
+  a statement of a periodless source covers instead the days since its
+  predecessor's closing balance (*A periodless source*, below). Coverage
+  is in whole days: a statement without a usable `DTSTART` or `DTEND` is
+  rejected ("period missing"), and one whose `DTSTART`, `DTEND` or
+  `DTASOF` carries a time other than `000000` (or `235959` on a cutoff) is rejected
+  ("intraday cutoff not supported", §4.6 rule 9). Where this statement and an admitted statement of the same
   source both cover a day, the lines of that day in a currency both carry
-  (as `CURDEF` or as a balance's currency) must match count-aware in both
+  (as `CURDEF` or as the currency of a balance with a usable date, *Overlap
+  is judged per currency*) must match count-aware in both
   directions (on the bank's line ID where the source's IDs are
   bank-supplied, else on the overlap rule's tuple),
   whether or not either states a balance, so an incomplete re-export is
@@ -432,22 +446,33 @@ reason recorded and no line staged, if:
   end-of-day closing balance (`LEDGERBAL`) of the same source and balance
   currency, from an admitted statement that covers its as-of day, dated
   before this statement's period starts, so every line of this statement
-  is inside the interval (an intraday balance, or one dated after its
-  statement's period, never anchors). The **interval** is the days
+  is inside the interval (one dated after its statement's period never
+  anchors). The **interval** is the days
   after that date up to this statement's as-of date. Every day of it must
   be covered wholly by this statement or an admitted statement of the
-  source whose `CURDEF` or balance is in that currency; where this
-  statement's own closing balance is intraday, its check is not possible. The lines in the
+  source that **carries** that currency (its `CURDEF`, or a balance with a
+  usable date in it, *Overlap is judged per currency*). The lines in the
   balance currency over the interval must sum exactly to closing minus
   opening: on the days this statement covers, its own lines; on the other
   days, the admitted statements' lines, each counted once as the overlap
   rule matched it, so a line this statement omits is never supplied by
   another export of the same days. The check runs after dedup and the
   overlap rule.
-  - **A missing statement:** a day of the interval before this statement
-    starts that is not covered rejects it ("previous statement not
-    admitted"), so a gap is caught even when nothing moved in it, wherever
-    in the chain it lies; a rejected file is checked again from the start,
+  - **A missing statement:** in each currency this statement carries, a
+    day that is not covered before the first day it covers that no
+    admitted statement already covers, after the latest earlier day
+    admitted statements of the source cover in that currency, rejects it
+    ("previous statement not admitted"), whether or not it states a
+    balance or a balance can anchor its check, so a gap is caught even
+    when nothing moved in it. An uncovered day of the interval before that
+    latest covered day (a gap further back in the chain) makes this
+    statement's check not possible instead, as for a recheck, and the
+    statement is admitted with it so recorded. A
+    statement admitted before its predecessor (it had none then) stays
+    admitted when the predecessor reveals a gap: its recheck is recorded as
+    not possible and step 7 defers its assertion until the gap is covered.
+    Either order stages each line once and loses none; only when the
+    later statement's lines are staged differs. A rejected file is checked again from the start,
     so it is admitted on a later run once the missing statement is. A day
     after its period end (up to a later as-of date) that is not covered
     makes its check not possible, and its closing-balance assertion
@@ -474,23 +499,108 @@ reason recorded and no line staged, if:
     step 7), also on rows approved before it was raised.
   - **Conflicting balances:** where an admitted statement of the source and
     currency states an end-of-day closing balance for the same date as this
-    statement's end-of-day closing balance, the two must be equal (intraday
-    balances are not compared: they never anchor), or the statement is rejected ("conflicting closing
+    statement's end-of-day closing balance (one with a valid amount in
+    whole cents, a usable date, and a currency the admitted statement's
+    balance is in, so a source found only in staging is checked too), the two must be
+    equal, or the statement is rejected ("conflicting closing
     balance"), whether or not an older balance exists, and the source is
     held as for a failed recheck, since either file may be the wrong one.
     Like the correction markers, this is checked for every statement that
     parses, even one rejected for another reason first (an unresolved
-    overlap, say).
-  - **No predecessor:** a source's first statement in a currency, a
-    statement that ends before the earliest admitted one starts, a closing
-    balance without a date, or a gap the user declares: the check is
+    overlap, say); the same scan also compares such a statement's valid
+    end-of-day closing balance (as above) with every admitted end-of-day
+    closing balance where admitted statements
+    alone cover every day between them in that currency, by the pair rule
+    below (not for a periodless source, whose chained days are inferred:
+    there only the same-date comparison applies). The scan resolves the
+    file's identity against the identities staged with admitted statements
+    as well as against the configuration, so a source the configuration no
+    longer maps is still held. More generally, **any two end-of-day
+    closing balances** of the source and currency, this statement's or
+    admitted ones, must agree wherever every day strictly after the earlier
+    one's date through the later one's date is covered in that currency
+    (by statements carrying it) once this statement
+    is admitted, including a pair of two admitted balances whose days this
+    statement's coverage completes: the later minus the earlier equals the sum of the lines on
+    those days, counted as the balance check counts them, from statements
+    that carry the pair's currency (a statement that only observes it
+    contributes no lines). The pair the
+    balance check itself compares (this statement's opening and closing
+    balance) is that check, whose failure is the ordinary rejection
+    without a hold. The pairs use the coverage of the admitted statements
+    and, tentatively, this statement's. The statement's own check runs
+    first: if it fails, the statement is rejected without a hold and no
+    pair and no recheck of another statement is evaluated (the scan above,
+    same-date and over admitted coverage alone, still runs and holds). Otherwise every pair is evaluated, and if any fails, this statement is rejected and none of its coverage is
+    kept. This runs with the balance check, for a statement no earlier
+    rule rejected, and a failing pair holds the source in the same way. A pair with an uncovered day between them is compared once
+    a later admission covers it, so two exports are never both admitted
+    with balances their lines contradict. The rechecks and the pairs run in
+    every currency this statement carries or whose days it covers, not
+    only in its own balance currency.
+  - **A periodless source** (§4.5) prints no period that would cover its
+    days without bookings, so its statements are chained one after
+    another instead of by coverage, and the rules above that compare
+    periods (missing statement, out of order) do not apply to it;
+    *Conflicting balances* does. A periodless source has one statement
+    currency (§4.5); every statement must state an end-of-day closing
+    balance, with every line in that currency, and have the date shape of
+    §4.6 rule 3 (`DTEND` equal to `DTASOF`, `DTSTART` the earliest line
+    date or, without lines, that same date), else it is rejected. Within
+    one call its files are admitted one at a time in the fixed order of all
+    files (below), which for a valid periodless file is its closing date, so once one with a given closing date is
+    admitted, a second with that date is rejected as out of order, and
+    where its balance differs it is reported as a conflicting closing
+    balance and holds the source (*Conflicting balances* applies). A source with no admitted statement starts its
+    chain only from a call in which all its files are admitted: if any of
+    them is rejected, for any reason, all are ("previous statement not
+    admitted"), and a call holding a file that is rejected without being
+    attributed to exactly one source (it does not parse, its identity is
+    not configured, or it holds statements of several) starts no
+    periodless chain; a hold raised only against a
+    statement this discards is discarded with it, as on a gate refusal
+    (§9.3). Its
+    **predecessor** is the source's admitted statement in that currency
+    with the latest closing date; a source's periodless setting and
+    currency cannot change once it has an admitted statement (a changed
+    configuration is refused, §9.3; changing it is settled with milestone
+    3a, with seeding); a statement whose closing date is not after that one's is
+    rejected ("periodless statement out of order"), and one whose closing
+    date is after it but with a line dated on or before it is rejected
+    ("line before the previous statement's closing date"). The check runs from the predecessor's
+    closing balance over this statement's own lines and must pass, else
+    the statement is rejected ("previous statement not admitted, or lines
+    do not reconcile") without a hold, since a missing statement is the
+    likely cause; a rejected file is checked again from the start, so the
+    chain resumes once the missing statement is admitted. An admitted
+    statement covers every day after its predecessor's closing date up to
+    its own (recorded as `coverage_start`, §11), so step 7 sees no gap.
+    A failed check against the predecessor is this rejection, never a hold;
+    the pair rule above adds nothing for a periodless source, whose links
+    are each checked, and does not apply to it. A statement is admitted
+    only onto the chain's latest statement: a later one that reconciles to
+    it skips missing or rejected statements only where their lines
+    together net to zero, the risk below. The source's first
+    statement covers its own period and its check is not possible (*No
+    predecessor*); a statement arriving later that would
+    come before it is rejected as out of order, and starting a chain from
+    an earlier statement is settled with milestone 3a, with seeding. A
+    run of missing or rejected statements whose lines together sum to zero
+    is skipped without notice (*Risks*).
+  - **No predecessor:** where no admitted end-of-day closing balance can
+    anchor the statement (a source's first statement in a currency, one
+    that ends before the earliest admitted one starts, one whose earlier
+    admitted statements state no dated balance), where its own closing
+    balance has no date, or across a gap the user declares, the check is
     recorded as not possible rather than failed. Whether the ledger's
     balance on the start date may seed a source's first statement, and how
     a gap is declared, are settled with milestone 3a;
 - it overlaps an admitted statement in a way the overlap rule cannot
   resolve (proposal 0002 §3.4); two statements overlap on the days both
-  **cover** (above), not on their printed periods, in every currency either
-  carries or observes (*Overlap is judged per currency*, below);
+  **cover** (above), not on their printed periods, per currency as
+  *Overlap is judged per currency* (below) defines it: both ways in a
+  currency both carry, and for a currency only one carries, its lines must
+  include every line the other only observes;
 - for an account whose IDs the configuration declares **bank-supplied**: a
   line repeats a known bank ID with a different date, amount or currency, or
   a bank ID occurs twice in the statement (see *Dedup*). Synthesised IDs can
@@ -505,6 +615,32 @@ the file — and every intact transaction record of a statement that is
 itself incomplete or truncated — for cash correction markers and for
 end-of-day closing balances that conflict with an admitted one (above),
 and records their holds (§5, below) before stopping; no line is staged.
+The files of one call are admitted **one at a time**, in a fixed order: by
+the last day each covers (for any file that parses, valid or not, the
+earlier of the dates of `DTEND` and of a stated balance's `DTASOF`, else
+`DTEND`'s date; for sorting, a date is read without its time, even a time
+admission rejects), then by
+usable closing date (a file without one after
+those with one), then by checksum, files already admitted skipped; a file
+whose order cannot be read (it does not parse, or holds several
+statements, or has no usable `DTEND`) comes after all others, by
+checksum, and its scan for holds runs there. Copies of one file (one
+checksum) in a call are one file; if they come with different producer
+strings and the checksum is not yet admitted, all are rejected ("one file,
+two producers"); an admitted checksum is skipped as always, whatever
+producer string comes with it, and its admission stands. Each is
+checked against staging as the files before it left it, as if each were
+handed over in its own call in that order, and a statement admitted
+earlier in the call counts as admitted like any other. Three exceptions,
+all deliberate: copies of one unadmitted file with different producer
+strings are all rejected (below); a file rejected only as a missing statement is tried
+again after the others, until a pass admits none, so a valid file is never
+rejected for coverage a later file of the same call supplies; and a
+periodless source's first call admits all its files or none (*A
+periodless source*). Where files disagree, the order decides which
+one is admitted first, and the later one is then rejected (with a hold
+where the rules above raise one), as if they had been handed over in two
+calls.
 Every decision is recorded in `statements` with the file's checksum. Handing
 over a file that was already **admitted** changes nothing. A file that was
 **rejected** is checked again from the start, so a statement rejected for a
@@ -512,7 +648,9 @@ reason outside the file (an account ID missing from the configuration, an
 account not yet opened in the ledger) is admitted once that is fixed.
 
 **Dedup.** A line is identified within its source account by the bank's ID
-when the configuration says the IDs are bank-supplied. A bank ID that occurs
+when the configuration says the IDs are bank-supplied; there, a line
+without a `FITID` rejects the statement ("bank ID missing"), so no line
+falls back to another key. A bank ID that occurs
 twice **within one statement** rejects the statement whole ("duplicate bank ID
 in the statement"): the two lines would collide on one staging key. A later statement that
 repeats a bank ID reuses its proposal only if the date, amount and currency
@@ -534,14 +672,14 @@ another currency is a different line, and the OFX `NAME`, since a
 converter may carry the counterparty there and leave the memo empty.
 
 **Overlap is judged per currency.** For the lines of a currency both
-**carry** — a statement's `CURDEF` and every currency it states a balance
-in — two statements are compared as above, so separate EUR and GBP
+**carry** — a statement's `CURDEF` and every currency it states a
+balance with a usable date in (an undated balance carries nothing, as it
+anchors nothing, §4.6 rule 2) — two statements are compared as above, so separate EUR and GBP
 statements for one month are both admitted. A currency merely **observed**
 on a line is not carried, and fails closed: in either arrival order, a
 statement that carries it over the same days must contain each observed
 line on the days it covers (§5; by bank ID where the IDs are
-bank-supplied, count-aware by the tuple otherwise), on a day either cuts
-off intraday the overlap is rejected as unresolved, and where two
+bank-supplied, count-aware by the tuple otherwise), and where two
 overlapping statements only observe a currency and the IDs are
 synthesised, any observed line in it rejects the incoming statement, since
 neither can show whether two such lines are one. Investment records are
@@ -1169,12 +1307,29 @@ with its statement currencies and clearing accounts, and `known_currencies`. Pro
 from the last validated one — at `propose`, and again at `decide` and `apply`
 before any decision is recorded (§10.3). A changed producer string means a converter
 plugin was updated; that can change every memo without any Autobook code
-changing.
+changing. Whether a source is periodless is never revalidated by a
+trial, nor a periodless source's statement currency: for every source
+with an admitted statement, whatever its current setting, the setting is
+compared with the `periodless` mode recorded on its admitted statements
+(and, where that mode is periodless, the currency with their balance
+currency, §11), not with the tuple, and a configuration that differs is
+refused (exit 3) until milestone 3a settles how a chain is restarted
+(§5); a source the configuration no longer maps at all is not compared
+(removing it is allowed, §7), and is compared again if it returns.
 
 A refusal writes nothing, with one exception: a `propose` refused by
 this gate or the batch gate (exit 3) still runs admission far enough to
 record the source holds it would raise (§5: cash correction markers,
-conflicting closing balances, failed rechecks), and records only those,
+conflicting closing balances, failed rechecks), with the last validated
+configuration (before any trial is accepted, the current one), except that a source's periodless mode and currency are
+taken from its admitted statements as above (a cash correction, a closing
+balance compared over admitted coverage alone, and a closing balance on a date an
+admitted statement already states, are matched against staged identities
+too, so a source removed from it is still held), and records only those,
+recording a balance-conflict hold only where at least one of the two
+balances is from a statement admitted by an earlier run (a conflict
+between two files of the refused run alone raises no hold, since neither
+is admitted; it is found again when they are handed over again),
 so a refusal never leaves a disputed source bookable. The ledger is a text file and stays
 usable.
 
@@ -1515,6 +1670,12 @@ check, changes nothing, staging included.
    - First, if a correction hold (§5, passed in `apply-in`) covers the
      account, its closing-balance assertions are **deferred** and reported,
      in apply and in recovery alike, before any calculation below.
+   - **Which balances.** Every admitted statement's stated closing balance
+     for the source account of every validated row, matched rows included
+     (an investment statement's cash balance excepted: the settlement
+     statement supplies that assertion, §18.2),
+     and for every account a posting of a create moves (a statement without
+     lines included) is passed in `apply-in` and asserted as below.
    - Where the statement states a closing balance: the ledger's balance in
      `balance_currency` at the end of `closing_balance_date` (as staged; the
      OFX file is not needed at apply) equals it, minus the lines not yet applied
@@ -1569,13 +1730,12 @@ check, changes nothing, staging included.
      likewise **deferred** while the account's
      history in `balance_currency` is not **covered** (§5) by admitted
      statements of the source: every day from the earlier of the earliest
-     of them and the account's earliest staged line in that currency up to
+     `coverage_start` of those carrying `balance_currency` and the
+     account's earliest staged line in that currency up to
      the day before `closing_balance_date` must be covered, and so must the
-     closing date itself unless it is the statement's own intraday cutoff
-     day, with `DTEND` not before that cutoff and `DTSTART` not on that day
-     with a time (which the intraday rule below handles); in particular a statement whose `DTEND` ends before its
-     closing balance's cutoff (an earlier date, or an earlier time on the
-     same day) defers until the time in between is covered, since the
+     closing date itself; in particular a statement whose `DTEND` ends
+     before its closing balance's date defers until the days in between are
+     covered, since the
      balance on that date may include lines Autobook has not seen. Every other assertion still runs.
      A matched line counts as
      applied only when its matched posting is dated on or before
@@ -1600,9 +1760,11 @@ check, changes nothing, staging included.
      statements of this account in the posting's currency cover every date
      the bank could have booked it on** (a EUR-only statement proves nothing
      about a GBP posting; and a statement **covers** a currency for this
-     only if it is its `CURDEF` or it states a balance in it — a currency
+     only if it is its `CURDEF` or it states a balance with a usable date
+     in it — a currency
      merely seen on a line is observed, for the gate and overlap, not
-     covered) — from the posting's date minus the match window through the
+     covered; and a periodless statement covers no day for this, since a
+     skipped statement whose lines cancel can share any of its days, §5) — from the posting's date minus the match window through the
      closing date — and none has a line for it: then the bank provably
      had not booked it by then. Where that span is not covered (this
      account's first statement starts June 1 and the posting is June 2, so
@@ -1611,12 +1773,6 @@ check, changes nothing, staging included.
      or before the closing date, it would have matched; if it exists but is
      still unapplied, the candidate rule above defers. Both arrival orders of
      the two statements give the same result.
-     **An intraday cutoff.** Where `closing_balance_time` is set and is not
-     the end of the day, the bank's balance may exclude some of that day's
-     movements, and a date-only ledger cannot say which. If the account has
-     any posting **in `balance_currency`** on `closing_balance_date` — in the
-     ledger or among the lines not yet applied — the assertion is deferred with the reason "intraday
-     cutoff" and reported; otherwise it runs as above.
      A closing balance is cumulative, so "the lines" are **every staged line
      of that source account** up to the closing date, from every admitted
      statement, earlier or later (a later one may cover days up to a closing
@@ -2041,16 +2197,18 @@ statements(
   checksum,                                    -- PK; of the OFX file
   source_account, producer,                    -- producer string from the driver, or NULL
   period_start, period_end,                    -- DTSTART, DTEND as dates
-  period_start_time, period_end_time,          -- DTSTART's and DTEND's times where they carry
-                                               -- one other than midnight, else NULL (coverage, §5)
+  periodless,                                  -- whether the source was periodless when it was
+                                               -- admitted (§4.5, §5; the version gate, §9.3)
+  coverage_start,                              -- the first day it covers: period_start (also for a
+                                               -- periodless source's first statement), or for a
+                                               -- later periodless one the day after its
+                                               -- predecessor's closing date (§5)
   opening_balance, closing_balance,            -- integer cents; the opening is derived by
                                                -- chaining (§5), NULL without a predecessor;
                                                -- the closing NULL if the file states none
   balance_currency,                            -- the stated balances' currency
   closing_balance_date,                        -- the closing balance's as-of date (OFX
                                                -- LEDGERBAL DTASOF), which may differ from period_end
-  closing_balance_time,                        -- its time of day if DTASOF carries one other
-                                               -- than midnight (§5), else NULL
   ofx_identity,                                -- the qualified OFX account identity admitted
                                                -- (§4.5); a remap to another one is refused (§7)
   statement_currency,                          -- the statement's declared currency (CURDEF),
@@ -2099,8 +2257,9 @@ correction_holds(
   hold_id,                                     -- PK; a source hold (§5)
   kind,                                        -- cash_correction | balance_conflict (a failed
                                                -- recheck or a conflicting closing balance)
-  other_checksum,                              -- balance_conflict: the admitted statement it
-                                               -- conflicts with; else NULL
+  balance_checksums,                           -- balance_conflict: the statements whose two
+                                               -- balances disagree (the raising file's own where
+                                               -- it is one of them); else NULL
   ofx_identity, checksum, ts                   -- the identity as carried and the file that raised it;
                                                -- no clearing path in v1 and S1. The full shape
                                                -- (bindings, attribution, re-exports) is the
@@ -3098,7 +3257,7 @@ chose, so it changes when an earlier lot does.
 |---|---|
 | §3.1 Discovery: Autobook finds and downloads statements from paperless | The driver's. Milestone D1 leaves Autobook. |
 | §2: statement lines come from the original file parsed by its plugin, never from OCR text | Outside Autobook, which sees only the OFX (principle 6). |
-| §3.2–3.4 Admission, balance check, dedup, overlap rule | Stay, applied to the OFX file (§5). |
+| §3.2–3.4 Admission, balance check, dedup, overlap rule | Stay, applied to the OFX file, except where §5 replaces them: the balance check chains statements instead of reading an opening balance from the file, and the overlap must match both ways, not only the incoming lines (§5). |
 | §6.1: a document link on `create` and on `match_existing` | `autobook-doc` on created entries. On a match nothing is written; the link is in staging only. |
 | §6.2: the optional paperless stamp holds the transaction GUID | It holds the proposal ID. |
 | §4.3: recurring fixed-amount charges go to Scheduled Transactions | Ordinary rule candidates. |
@@ -3238,6 +3397,12 @@ What misreports silently if this is subtly wrong:
   balance spans its days (that statement's recheck, or its assertion after
   writing; §5, §10.3 step 7); elsewhere only the user's own `balance`
   assertions catch it.
+- **A missing statement that nets to zero.** A periodless source (§4.5)
+  prints no period, so its statements are chained by balance alone (§5).
+  Statements missing from that chain, or rejected, whose lines together
+  sum to zero in the currency (a payment and its refund) are skipped
+  without notice when the next statement reconciles; if it arrives later it is
+  rejected as out of order.
 - **A driver that changes memos.** Classification degrades quietly. The drift
   gates and the producer string are the only defence.
 - **An edit lost under an open editor.** If the owned file is open with
