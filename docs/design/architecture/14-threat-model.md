@@ -127,7 +127,8 @@ driver hands over.
   overlap match) or a later admitted closing balance spans the file's days
   (its recheck at admission, or its closing-balance assertion after writing,
   proposal 0005 §5 and §10.3 step 7); elsewhere only the user's own `balance`
-  assertions can detect it.
+  assertions can detect it. A whole statement missing from a periodless source's
+  chain (proposal 0005 §5) goes undetected when its lines sum to zero.
 - **A matched entry edited afterwards.** Its claim is kept as an orphaned claim,
   which queues later lines until the user resolves it; this costs a manual step.
 - **A remote model backend sees allowlisted business-name tokens, account

@@ -8,12 +8,12 @@ graph TB
 
         subgraph inp["Input — never imports ofxstatement"]
             ofx["OFX parser<br/>(standard library only)"]
-            adm["Admission<br/>(whole statement or nothing, balance check, overlap rule)"]
+            adm["Admission<br/>(whole statement or nothing; dedup, overlap rule, then balance check)"]
         end
 
         subgraph pipeline["Pipeline — never imports beancount"]
             norm["Normaliser<br/>(profile per source account)"]
-            dedup["Dedup<br/>(bank ID | statement checksum + ordinal)"]
+            dedup["Line keys<br/>(bank ID | statement checksum + ordinal; resolved in admission)"]
             corr["Correlator<br/>(transfers incl. transfers_pending, match_existing,<br/>payment providers per mode)"]
             docs["Bill matcher<br/>(exact amount, confirmed correspondent, batch-wide)"]
             cls["Classifier<br/>rules → kNN → LLM (one precedence table)"]
@@ -39,7 +39,7 @@ graph TB
 
     driver --> cli
     cli --> ofx
-    ofx --> adm --> norm --> dedup --> corr --> docs --> cls --> disp --> gate --> staging
+    ofx --> dedup --> adm --> norm --> corr --> docs --> cls --> disp --> gate --> staging
     cls --> adapter
     staging --> review
     review --> staging

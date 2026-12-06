@@ -38,7 +38,7 @@ program. A run is those commands chained by the driver.
 | Step | Who | What |
 |------|-----|------|
 | 1 | Driver | Obtains the statements and converts each to an OFX file. Hands the files to Autobook, optionally with a **producer string** per file (for example the converter plugin's name and version) |
-| 2 | Autobook | `autobook propose FILE…`: the reader loads the ledger and supplies the chart of accounts, the corpus of historical transactions, the existing Autobook IDs and the match candidates. Each statement is admitted whole or not at all (6.2). The admitted lines are normalised, deduplicated, recognised as trade lines or not (proposal 0005 §18.1: a trade uses the trade screens and never takes part in bill linking), searched for existing entries (`match_existing`), linked to bills, classified, passed through the FX-leg gate, paired as transfers and given a disposition — the match search and bill linking before classification, pairing, side choice and reservations after the gate (6.3, 6.4). The batch gate then decides whether the batch may go on, and the proposals are staged |
+| 2 | Autobook | `autobook propose FILE…`: the reader loads the ledger and supplies the chart of accounts, the corpus of historical transactions, the existing Autobook IDs and the match candidates. Each statement is admitted whole or not at all, its lines keyed (dedup) and matched against overlapping statements during admission (6.2). The admitted lines are normalised, recognised as trade lines or not (proposal 0005 §18.1: a trade uses the trade screens and never takes part in bill linking), searched for existing entries (`match_existing`), linked to bills, classified, passed through the FX-leg gate, paired as transfers and given a disposition — the match search and bill linking before classification, pairing, side choice and reservations after the gate (6.3, 6.4). The batch gate then decides whether the batch may go on, and the proposals are staged |
 | 3 | Autobook | `autobook review-file`: writes the review file to standard output, with the rows that passed the gates pre-marked `a` and the rest `?` |
 | 4 | Driver and user | The driver decides where the review file lives and opens it in an editor. The user corrects it and saves |
 | 5 | Autobook | `autobook apply --from FILE` (a decision on an `unverified` row is staging-only: an `a` there records a fresh approval and books nothing; `autobook resolve` then validates the existing entry, proposal 0005 §10.4, §18.1): parses the saved file strictly by ID, runs the FX-leg gate on the writer's step 1 snapshot (proposal 0005 §7), and only then records the decisions to staging. Every row marked `a` in the saved file is approved, exactly as shown, and every `m` on a listed candidate — a **chosen match** as proposal 0005 §8.2 defines it: an orphaned row's rebind, a choice under a row the trade screens queued (§18.1), or a §7 FX confirmation (a multi-currency candidate, any row the FX-leg gate holds back, or any line of a multi-currency source account) — approves that match; nothing else is. The writer then books the approved rows into the owned file, reads the ledger back and runs the assertions (6.5) |
@@ -55,7 +55,7 @@ What ends a run early, and what it leaves behind:
 - A refusal by the batch gate or the version gate gives exit code 3 and writes
   nothing (6.8), except that a refused `propose` still records the source holds
   its admission would raise (correction markers, conflicting closing balances,
-  failed rechecks; proposal 0005 §9.3). Proposals stay pending.
+  failed rechecks) (proposal 0005 §9.3). Proposals stay pending.
 - A review file that does not parse gives exit code 5 with a line number.
   Nothing is recorded and nothing is booked.
 - `autobook pending` exits 1 when there is nothing to review, so the driver can
@@ -114,18 +114,30 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    line takes the key `(statement checksum, ordinal)`, and the period-overlap
    rule (proposal 0002 §3.4), matching lines count-aware, decides whether a
    later statement repeats it. For every source, whatever its line IDs, over
-   whole days an admitted statement also covers in a currency, the lines
-   must match both ways (proposal 0005 §5).
-5. Balance check where the statement states a closing balance, on the
-   matched lines (a day not covered before its period start rejects it, as
-   a missing statement; one after its period end makes the check not
-   possible): the opening balance is the latest admitted closing balance of the
+   whole days an admitted statement also covers, the lines must match both
+   ways in a currency both carry; in a currency only one carries, its lines
+   must include every line the other only observes; in a currency both
+   only observe, with synthesised IDs, any observed line in the overlap
+   rejects the incoming statement (proposal 0005 §5).
+5. Missing statement, then the balance check. For a source that is not
+   periodless (a periodless source chains instead, below), whether or not
+   the statement states a balance, in each currency it carries, an uncovered day between
+   the latest earlier day admitted statements cover and the first day it
+   newly covers rejects
+   it as a missing statement. Then, where it states a closing balance, the
+   balance check on the matched lines (a day after its period end not
+   covered makes the check not possible; a periodless source's statements instead chain one after
+   another, each from its predecessor's closing balance, proposal 0005 §5): the opening balance is the latest admitted closing balance of the
    same source **and balance currency** before it that can anchor the
    interval (chaining);
    the lines in that currency within the interval (within its period its
    own, before and after it the admitted statements', each counted once) sum exactly
-   to closing minus opening, in cents. Whether or not this statement states
-   a closing balance, every admitted statement of the
+   to closing minus opening, in cents. If that fails, the statement is
+   rejected without a hold and nothing below runs but the hold scan (same
+   date, and pairs over admitted coverage alone).
+   Otherwise, whether or not this statement states
+   a closing balance, in every currency it carries or whose days it covers
+   (each checked on its own), every admitted statement of the
    source and currency whose check this statement changes (one that becomes
    possible, or whose opening balance or interval now includes this
    statement) is checked again, in date order; a failing sum rejects this
@@ -133,16 +145,33 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    for the same date as an admitted one's but different, with or without a
    predecessor; that conflict is checked, like the correction markers, for
    every readable statement of the file, even in a file an earlier step
-   rejects. Before this, a bank, card or settlement statement whose
-   closing balance is dated before its period starts, or with a line dated
-   after that as-of date, is rejected (proposal 0005 §5).
+   rejects. For a source that is not periodless, any two dated closing balances of the source and currency with
+   every day after the earlier one's date through the later one's covered
+   must agree with the lines between them,
+   or the same happens, except this statement's own opening-to-closing
+   check, whose failure only rejects it. A **periodless** source instead
+   chains each statement to its predecessor's closing balance: each must
+   state a dated end-of-day closing balance in the source's one currency,
+   with `DTEND` equal to it and `DTSTART` its earliest line date (its
+   closing date without lines), close after its predecessor and have no line
+   dated on or before its predecessor's close, and a failed link only
+   rejects the statement, without a hold. A call's files are admitted one at a time in a fixed order, each as if
+   handed over alone, except that a file rejected only as a missing
+   statement is retried after the others (proposal 0005 §5). Before this, a bank, card or settlement statement whose
+   closing balance is dated before its period starts, with a line dated
+   after that as-of date or its period end or before its period start, or
+   with a time of day on `DTSTART` other than `000000`, or on `DTEND` or
+   `DTASOF` other than `000000` or `235959`, or without a usable `DTSTART`
+   or `DTEND`, is rejected (proposal 0005 §5).
 6. Record the statement with status `admitted`, together with its producer
    string if the driver gave one; stage its rows. These writes are committed
    only once the batch and version gates pass; a refusal (exit 3) keeps only
    the source holds (6.8).
 
 Any failure in 2–5 — including an overlap the rule cannot resolve — rejects
-that statement only: it is recorded with status `rejected` and the reason, no
+that statement only (a periodless source's first call admits all its files
+or none, and none at all where a file of the call cannot be attributed to
+a source; proposal 0005 §5): it is recorded with status `rejected` and the reason, no
 line of it is staged, and the command reports exit code 7 with the reason per
 file — unless the batch or version gate refuses the run, which then exits 3
 and keeps only the source holds (6.8).
@@ -336,24 +365,30 @@ whole or not at all.
    - The balance of every account the batch wrote postings to moved by exactly
      the sum of those postings, and no other account's balance moved. A matched
      row writes no posting and moves nothing.
-   - Where the statement states a closing balance with a usable as-of date
+   - For every admitted statement's stated closing balance on the source
+     account of a validated row, matched rows included, or on an account a
+     create's posting moves (a statement without lines included; an
+     investment statement's cash balance excepted, proposal 0005 §18.2),
+     where it has a usable as-of date
      (one without is never asserted, proposal 0005 §10.3 step 7): the ledger's balance in the
      staged balance currency at the end of the staged closing-balance date (the
-     OFX `LEDGERBAL` as-of date, not necessarily the period end) equals it, minus the account's staged lines up to that date not yet
-     applied (queued, out of scope, pending transfer), from every admitted
+     OFX `LEDGERBAL` as-of date, not necessarily the period end) equals it, minus the account's staged lines in that currency up to that date not yet
+     applied (queued, skipped, out of scope, pending transfer), from every admitted
      statement, each counted once, with the counterpart and date-crossing
-     adjustments of proposal 0005 §10.3 step 7. A matched line counts as applied
+     adjustments of proposal 0005 §10.3 step 7 (a counterpart posting is
+     added only where statements carrying its currency cover, by their own
+     periods, every day the bank could have booked it; a periodless
+     statement counts for none, and
+     otherwise the assertion is deferred). A matched line counts as applied
      only if its matched posting is dated on or before that date; a later line
      matched to a posting dated by that date adds that posting to the expected
      balance. A line not yet
-     applied that has any match candidate may already be in the ledger, or
-     the cutoff is intraday on a day with postings in that currency, or
-     the time after the period end (`DTEND`, with its time) up to the
-     closing balance's cutoff, or any
-     day from the account's earliest admitted statement or staged line in
-     the balance currency to the day before that date (and that date itself
-     where its cutoff is end of day, after the period end, or on a day the
-     statement starts at a time), are not yet
+     applied that has a match candidate in the balance currency dated on or
+     before that date, not accounted for by another validated row, may
+     already be in the ledger (proposal 0005 §10.3 step 7), or
+     any day from the earliest `coverage_start` of the account's admitted
+     statements carrying the balance currency, or its earliest staged line
+     in that currency if earlier, up to that date is not yet
      covered by admitted statements in that currency, or the source is held
      (proposal 0005 §5); then the assertion is deferred for that
      statement and reported, not failed.
