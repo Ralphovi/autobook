@@ -56,8 +56,10 @@ What ends a run early, and what it leaves behind:
   nothing (6.8), except that a refused `propose` still records the source holds
   its admission would raise (correction markers, conflicting closing balances,
   failed rechecks) (proposal 0005 §9.3). Proposals stay pending.
-- A review file that does not parse gives exit code 5 with a line number.
-  Nothing is recorded and nothing is booked.
+- A review file that does not parse, or is not private, gives exit code 5
+  with a line number or the reason. No decision from it is recorded and
+  nothing of it is booked; for `apply`, a journal recovery that ran before
+  the parse stands and is reported.
 - `autobook pending` exits 1 when there is nothing to review, so the driver can
   skip steps 3 to 5.
 
@@ -77,15 +79,40 @@ nothing (exit 4).
 
 ## 6.2 Admitting a statement
 
-Before admitting anything, `autobook propose` takes the writer lock and re-hashes the kept
+First of all, `autobook propose` checks its arguments (step 0 below; a
+malformed one is exit 2, before the lock). Then, before admitting anything,
+it takes the writer lock and re-hashes the kept
 pre-images; a changed or missing one stops it with exit code 4, because the ledger is then
 missing a displaced save and would be incomplete history to match and classify against.
 Admission is then the first thing `autobook propose` does with each OFX file.
 
+0. Before any file is read, and before the writer lock, the arguments are
+   checked (proposal 0005 §4.2):
+   a malformed original checksum (read from standard input, never the
+   arguments, proposal 0005 §4.2), even one given for a file already
+   admitted, is a usage error that refuses the whole call (exit 2, nothing
+   written).
 1. Compute the file's checksum. A file already recorded in `statements` as
    **admitted** changes nothing: handing over the same file twice is harmless.
    A file recorded as **rejected** goes through every step again, so that a
    rejection for a reason outside the file can be cleared.
+   Copies of one file in the call are merged first; copies not yet admitted
+   that disagree on producer string or original checksum are rejected
+   together ("one file, two producers" or "one file, two originals",
+   storing neither value) before anything below; they are still parsed,
+   attributed and scanned for holds, like any rejected file. Then the original
+   checksum, if the driver gave one (a malformed one is a usage error that
+   refuses the whole call, exit 2): one already carried
+   by an admitted statement (earlier call, or earlier in this call) of the
+   same source and currency with a different OFX checksum, rejects the
+   file. This check needs the file's source and `CURDEF`, so it is made
+   right after the parse and the identity check of steps 2–3 and before
+   their other content checks, whose reasons it takes precedence over; it
+   rejects the file before any recheck
+   or overlap uses its coverage; the file is still parsed and attributed
+   (steps 2–3), and scanned for holds, like any rejected file (proposal
+   0005 §5). The admitted statements counted include those admitted
+   earlier in the same call, in its fixed order.
 2. Parse the file with Autobook's own OFX parser (standard library only). It
    reads the account ID, the currency, the statement period, the ledger
    balance, and per line the ID, date, amount, name and memo. The memo is taken
@@ -157,24 +184,30 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    dated on or before its predecessor's close, and a failed link only
    rejects the statement, without a hold. A call's files are admitted one at a time in a fixed order, each as if
    handed over alone, except that a file rejected only as a missing
-   statement is retried after the others (proposal 0005 §5). Before this, a bank, card or settlement statement whose
+   statement is retried after the others, and copies of one file not yet
+   admitted with conflicting producer strings or original checksums are all rejected
+   (proposal 0005 §5). Before this, a bank, card or settlement statement whose
    closing balance is dated before its period starts, with a line dated
    after that as-of date or its period end or before its period start, or
    with a time of day on `DTSTART` other than `000000`, or on `DTEND` or
    `DTASOF` other than `000000` or `235959`, or without a usable `DTSTART`
    or `DTEND`, is rejected (proposal 0005 §5).
 6. Record the statement with status `admitted`, together with its producer
-   string if the driver gave one; stage its rows. These writes are committed
+   string and original checksum if the driver gave them (a file whose
+   original checksum an admitted statement of the same source and currency already carries
+   with a different OFX checksum was rejected before this step, proposal
+   0005 §5); stage its rows. These writes are committed
    only once the batch and version gates pass; a refusal (exit 3) keeps only
    the source holds (6.8).
 
-Any failure in 2–5 — including an overlap the rule cannot resolve — rejects
+Any failure in 1–5 — including an original-checksum rejection and an overlap the rule cannot resolve — rejects
 that statement only (a periodless source's first call admits all its files
 or none, and none at all where a file of the call cannot be attributed to
 a source; proposal 0005 §5): it is recorded with status `rejected` and the reason, no
 line of it is staged, and the command reports exit code 7 with the reason per
-file — unless the batch or version gate refuses the run, which then exits 3
-and keeps only the source holds (6.8).
+file — unless the batch or version gate refuses the run, which then exits 3 and
+keeps only the source holds (6.8), or the call is a usage error (a malformed original
+checksum, exit 2, nothing written).
 
 Autobook does not second-guess a well-formed statement. Fetching the original
 document, verifying it against its source, running the converter and removing
@@ -291,7 +324,9 @@ stays in staging only.
 
 ## 6.5 Applying a batch, and recovering from a crash
 
-`autobook apply --from FILE` first takes the writer lock (step 0), recovers any
+`autobook apply --from FILE` first opens and checks the review file (proposal
+0005 §12: a refusal there is exit 5 and touches nothing; the file is read
+later, under the lock, and refused if it changed since), then takes the writer lock (step 0), recovers any
 journal and checks the kept pre-images (see *Recovery*), and only then does what
 `decide` does (6.1, step 5) and books the approved rows (§10.3). A run that
 cannot take the lock, or refuses in recovery or the pre-image check, changes
@@ -449,7 +484,7 @@ A scratch file left by a crash holds only content Autobook rendered and never
 reached the ledger, so recovery removes it. The journal's removal is likewise followed by an `fsync` of its
 directory, after staging has committed.
 
-Every `propose`, `apply` and `undo` first looks for a journal, under the writer lock. `propose` refuses (exit 4) while one exists, so it never classifies against an unvalidated batch; `apply` and `undo` recover it. Every `apply` and `undo` first looks for a journal, under the writer lock:
+Every `propose`, `apply` and `undo` first looks for a journal, under the writer lock (for `apply`, after only the review file's first check, which opens and inspects it; a refusal there leaves any journal for the next run). `propose` refuses (exit 4) while one exists, so it never classifies against an unvalidated batch; `apply` and `undo` recover it. Every `apply` and `undo` first looks for a journal, under the writer lock:
 
 - The owned file has the journal's *before* hash: either the exchange never
   happened, or the batch was exchanged back after a failed check. Before the
@@ -591,9 +626,11 @@ file.
 
 ## 6.8 Refusal
 
-A refusal writes nothing — not to the ledger, and no row is marked applied;
-the one write is that a `propose` refused with exit code 3 still records the
-source holds its admission would raise (proposal 0005 §9.3) — and gives the specific reason on standard error and in the `--json` output.
+A refusal writes nothing of its own — not to the ledger, and no row is
+marked applied by it; the one write is that a `propose` refused with exit
+code 3 still records the source holds its admission would raise (proposal
+0005 §9.3), and a journal recovery that `apply` completed before refusing
+its review file stands and is reported (proposal 0005 §12) — and gives the specific reason on standard error and in the `--json` output.
 There are two kinds:
 
 | Exit code | Refused by | Example reasons |

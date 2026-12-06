@@ -220,7 +220,8 @@ ordinary dependency with wheels for Linux, macOS and Windows on Python
 |---|---|
 | One or more OFX files | Bank and credit-card statements; from S2 also investment statements (`INVSTMTRS`, §18.2). Parsed by Autobook's own parser (standard library only). It reads the account ID, the currency, the statement period, the ledger balance, and per line the ID, date, amount, name and memo. The memo must arrive unmodified: normalisation is Autobook's. |
 | Optionally, a producer string per file | The converter plugin's name, version and memo-format version (§4.6). Recorded with the statement and part of the version tuple (§9.3). |
-| The saved review file | To `autobook decide` or `autobook apply`. |
+| Optionally, an original checksum per file | The checksum of the original statement the file was converted from (the PDF or CSV the converter read), as the driver states it: an opaque string of 1 to 128 printable ASCII characters without spaces, compared only for equality. The driver must compute it the same way on every run (one algorithm, one encoding, for example the lower-case hex SHA-256 of the original file's bytes); a value in another form is simply a different value, and only the overlap rule then catches a repeat. Recorded with the statement. It lets admission recognise a statement **converted twice** (§5): a new converter version or different whitespace changes the OFX file's checksum but not the original's. Autobook never sees the original and cannot verify the value, so it is used only to reject a file, never to admit or skip one. |
+| The saved review file | To `autobook decide` or `autobook apply`, only after the editor that saved it has exited; checked when it is parsed (§12). |
 
 #### 4.2 Commands
 
@@ -230,7 +231,7 @@ starts an editor or another program.
 | Command | Does | Touches the ledger |
 |---|---|---|
 | `autobook init` | Create the owned file with its header; print the `include` line for the user to add | creates the owned file |
-| `autobook propose FILE…` | Admit the statements, dedup, correlate, classify, dispose, run the batch gate, stage | read |
+| `autobook propose [--producer FILE STRING]… [--originals-from -] FILE…` | Each `--producer` names one of the `FILE` arguments by the same path string and attaches its value to that file. Original checksums are not passed as arguments, which other users of the machine can see: with `--originals-from -`, `propose` reads them from standard input as records ended by a NUL byte (a path cannot contain one), at most one per file: the checksum, a tab, then the path exactly as given as a `FILE` argument, as raw bytes compared byte for byte with the argument as the system passed it (no encoding is assumed); a file without a record has no original checksum. A checksum that is not 1 to 128 printable ASCII characters without spaces, a record without a tab or not ended by a NUL byte (bytes after the last NUL included), a record or `--producer` naming no `FILE` argument, a second record (or second `--producer`) for the same file, or the same path string given twice as a `FILE` argument, is a usage error (exit 2); the message names the record's position and what is wrong with it, never the checksum. Admit the statements, dedup, correlate, classify, dispose, run the batch gate, stage | read |
 | `autobook pending` | Count and list pending proposals; exit 1 when there are none | none |
 | `autobook review-file` | Write the review file to standard output | read (account list) |
 | `autobook decide --from FILE` | Parse a saved review file and record its decisions to staging; `--check` parses only | read (account list) |
@@ -254,7 +255,7 @@ starts an editor or another program.
 | 2 | Usage or configuration error | nothing |
 | 3 | The batch gate or the version gate refused (§9.2, §9.3) | nothing, except the source holds a refused `propose` records (§9.3) |
 | 4 | The ledger is not writable as expected: the owned file is not included, its root-name options differ from the main file's, a ledger file changed during the run, another Autobook run holds the writer lock — or a **conflict**: the owned file was saved, or its permissions changed, during the write | nothing, in a refusal. In a conflict, staging records nothing as applied, but the entries may still be in the ledger (a save that kept them, such as an edited narration, stays at the owned path): the user's saved version is at the owned path, every displaced version is kept as a file beside the journal, and `autobook status` names them; the driver reports a conflict for the user to resolve, not a clean refusal, and must not retry until `autobook status` shows it resolved |
-| 5 | The review file did not parse; the line number is on standard error | nothing |
+| 5 | The review file did not parse, or is not private (§12); the line number or the reason is on standard error | nothing from the review file; for `apply`, a journal recovery that ran before the parse (§10.3) stands and is reported |
 | 6 | The read-back or an assertion failed; no row of the batch was committed | nothing of Autobook's remains: the owned file holds its previous content again. A change to another included file that caused the failure is someone else's edit and is left as it is. If the batch was exchanged in, the previous file was restored and the rejected batch is kept as a pre-image beside the owned file and recorded in staging; a matched-only batch wrote nothing, so there is nothing to restore and no pre-image |
 | 7 | A statement was rejected at admission; the reason is reported per file | no line staged from that statement; its rejection and any source hold it raises are recorded (§5); the other statements of the call proceed (a periodless source's first call: all or none, its holds against a discarded statement discarded too, §5) |
 
@@ -371,7 +372,8 @@ breaking it is rejected at admission (§5).
    records it with the statement. Because the overlap rule compares memos
    (§5), a statement whose overlap with an admitted one would fail only
    because the memo-format version differs is rejected with that reason
-   ("memo format changed from N to M"), not as an unresolved overlap; how
+   ("memo format changed from N to M", unless an original-checksum match
+   is recorded instead, §5), not as an unresolved overlap; how
    such a statement is then admitted is settled with milestone 3a. Without a
    producer string the version is unknown, and such a statement fails as an
    ordinary unresolved overlap.
@@ -400,6 +402,43 @@ A statement is **admitted whole or not at all**. It is rejected, with the
 reason recorded and no line staged, if:
 
 - the file does not parse as OFX;
+- the driver passed an original checksum (§4.1) that is already recorded
+  for an **admitted** statement (one admitted in an earlier call, or
+  already admitted in this call when this file is judged, including on a
+  retry after the others) of the same source and `CURDEF` with a different OFX checksum
+  ("already admitted from the same original statement"). One original can
+  hold several statements (several accounts, a settlement and an
+  investment statement, or one account's sections in several currencies),
+  so a match across sources or currencies means nothing and is not made;
+  a re-conversion that changes a statement's `CURDEF` is therefore not
+  recognised by this guard, only by the checks below. A re-conversion
+  never doubles or replaces an admitted statement, whatever the overlap
+  rule would say (replacing an admitted statement with a corrected
+  conversion is settled with milestone 3a). The rejection itself raises
+  no source hold (for an investment statement, from S2, it still counts
+  as a lot-history gap, §18.2, like any rejected investment statement;
+  whether a correction record it carries is also queued with its target
+  is settled with S2);
+  like any rejected file, the file is still scanned for correction
+  markers and conflicting balances, which can (below). Where another
+  reason also applies, this one is recorded (it is checked first, after
+  only the merging of copies, whose "one file, two producers" or "one
+  file, two originals" comes before it; the guard applies only to a file
+  that holds one statement attributed to one source, so a file that does
+  not parse, holds several statements or is not attributable is rejected
+  for that reason instead) and the hold the scan raises is
+  recorded with it. An OFX checksum
+  already admitted is skipped before this check, as always, whatever
+  original checksum comes with it. A file without an original checksum is
+  admitted or rejected exactly as before, and a repeat is caught only
+  where the overlap rule or the balance checks catch it (on days both
+  files cover), not by its identity. Of two different conversions of one
+  original in one call, whichever is admitted first (in the call's fixed
+  order, retries included) is kept and the other is then rejected against
+  it; where neither is admitted, both are rejected for their own reasons.
+  One rejected so stays rejected, with this reason, even where a
+  periodless source's first call then discards the statement it was
+  rejected against (it is handed over again later, and judged then);
 - a cash statement holds a correction or reversal record (below);
 - the statement states balances in more than one currency (§11 keeps one
   balance currency per statement; the S2 proposal may widen this);
@@ -551,10 +590,12 @@ reason recorded and no line staged, if:
     files (below), which for a valid periodless file is its closing date, so once one with a given closing date is
     admitted, a second with that date is rejected as out of order, and
     where its balance differs it is reported as a conflicting closing
-    balance and holds the source (*Conflicting balances* applies). A source with no admitted statement starts its
+    balance (unless an earlier reason, such as an original-checksum match,
+    §5 above, is recorded instead) and holds the source (*Conflicting balances* applies). A source with no admitted statement starts its
     chain only from a call in which all its files are admitted: if any of
     them is rejected, for any reason, all are ("previous statement not
-    admitted"), and a call holding a file that is rejected without being
+    admitted", for those not already rejected for a reason of their own,
+    which they keep), and a call holding a file that is rejected without being
     attributed to exactly one source (it does not parse, its identity is
     not configured, or it holds statements of several) starts no
     periodless chain; a hold raised only against a
@@ -626,14 +667,22 @@ whose order cannot be read (it does not parse, or holds several
 statements, or has no usable `DTEND`) comes after all others, by
 checksum, and its scan for holds runs there. Copies of one file (one
 checksum) in a call are one file; if they come with different producer
-strings and the checksum is not yet admitted, all are rejected ("one file,
-two producers"); an admitted checksum is skipped as always, whatever
-producer string comes with it, and its admission stands. Each is
+strings, or different original checksums (one with and one without counts
+as different), and the checksum is not yet admitted, all are rejected
+("one file, two producers", or "one file, two originals" where only the
+original checksums differ; the rejection
+records neither conflicting value in its row, and the recorded reason is
+only that phrase; the per-file report on standard error names the
+argument positions that disagree, never paths or values); an admitted
+checksum is skipped as always, whatever producer string or original
+checksum comes with it, and its admission stands. Each file of a call is read once, into memory, after the writer lock and
+the pre-image check and before any admission step, and every step of the
+call uses that copy. Each is
 checked against staging as the files before it left it, as if each were
 handed over in its own call in that order, and a statement admitted
 earlier in the call counts as admitted like any other. Three exceptions,
-all deliberate: copies of one unadmitted file with different producer
-strings are all rejected (below); a file rejected only as a missing statement is tried
+all deliberate: copies of one unadmitted file with different producer strings or
+original checksums are all rejected (below); a file rejected only as a missing statement is tried
 again after the others, until a pass admits none, so a valid file is never
 rejected for coverage a later file of the same call supplies; and a
 periodless source's first call admits all its files or none (*A
@@ -1398,7 +1447,7 @@ never queued as its own conflicting evidence), which replace the
 cash-amount match and duplicate searches at apply, read-back and recovery; every other check
 of these steps applies to it unchanged.
 
-`apply` first takes the writer lock (§10.6), then recovers any journal and
+`apply` first opens and checks the review file (§12), then takes the writer lock (§10.6), then recovers any journal and
 checks the kept pre-images (§10.4, §10.6), and only then parses the review file
 and records decisions. Before it records any decision it checks the
 **version gate** (§9.3) again: the current version tuple must equal the last
@@ -1882,7 +1931,9 @@ reached the ledger, so recovery removes it. The journal's removal is likewise fo
 directory, after staging has committed.
 
 Every `propose`, `apply` and `undo` first looks for a journal, under the
-writer lock — `propose` too, so that it never classifies against a batch that
+writer lock (for `apply`, after only the review file's first check, §12,
+which opens and inspects the file and nothing else; a refusal there leaves
+any journal for the next run that takes the lock) — `propose` too, so that it never classifies against a batch that
 was written but not yet validated. `propose` does not recover a journal
 itself: it refuses with exit code 4 until `apply` or `undo` has. So does a
 `decide` that would record a decision, before it parses the review file: the
@@ -2196,6 +2247,12 @@ take a different lock on it.
 statements(
   checksum,                                    -- PK; of the OFX file
   source_account, producer,                    -- producer string from the driver, or NULL
+  original_checksum,                           -- of the original statement, from the driver, or NULL
+                                               -- (§4.1, §5); indexed, not unique: a rejected
+                                               -- re-conversion records it too. Like the producer,
+                                               -- set by the handover that last decided the row:
+                                               -- a rejected file admitted on a later handover
+                                               -- keeps only what came with that handover
   period_start, period_end,                    -- DTSTART, DTEND as dates
   periodless,                                  -- whether the source was periodless when it was
                                                -- admitted (§4.5, §5; the version gate, §9.3)
@@ -2385,8 +2442,56 @@ gates are pre-marked `a`; everything else is `?`.
   signal; both are recorded per row.
 
 The file holds counterparty names. `review-file` writes it to standard output
-and the driver decides where it lives; it should be private to the user and
-short-lived.
+and the driver decides where it lives; it must be private to the user and
+short-lived: mode `0600`, under `$XDG_RUNTIME_DIR` (a driver run without
+one, or whose `$XDG_RUNTIME_DIR` is on a file system the check below
+refuses, uses a fresh directory of mode `0700` it creates, and removes,
+for the run, on a file system the check accepts), removed when the run ends, never directly in `/tmp` or in a shared,
+synced or world-readable location. Autobook cannot see where its standard output goes,
+but it checks the file it is handed back, in two steps.
+
+- **Before the writer lock**, as the command's first step (so a file that
+  hangs or is refused never holds the lock, and a refusal recovers and
+  records nothing), `decide` and `apply` first inspect `--from FILE` with
+  `lstat` and refuse anything but a regular file without opening it (so a
+  device found there is never opened; a path replaced between the `lstat`
+  and the open is in the driver's directory, its duty), then open it once,
+  with
+  `O_NOFOLLOW | O_NONBLOCK` (a symbolic link as the last path component is
+  refused, and a FIFO cannot block; the directories on the path are the
+  driver's), and check the open descriptor with `fstat` and `fstatfs`. A
+  file that is not a regular file, is not owned by the user running
+  Autobook, grants any permission to group or others (mode `& 0o077` not
+  zero), carries any access ACL entry beyond the mode bits (a POSIX ACL,
+  even one the mask disables, or an NFSv4-style ACL; other extended
+  attributes, such as a security label, are allowed), or lies on a file
+  system not on a fixed list of local types whose permissions the mode and
+  ACL describe (by `fstatfs` type value: `tmpfs`, which `$XDG_RUNTIME_DIR`
+  is, the ext2/3/4 family, which shares one value, `xfs` and `btrfs`; any
+  other type, a network, FUSE or overlay mount included, is refused) is
+  refused like one
+  that does not parse (exit 5), naming the reason.
+- **Under the lock**, and for `apply` after any journal recovery (§10.3),
+  the command reads the whole file through that same descriptor, never
+  reopening it by its path, `fstat`s it again and parses only that copy;
+  if owner, mode, size, modification time or change time differ from the
+  first check, or the path `--from FILE` now names (looked up again without
+  following a final symbolic link) is not the same file (device and inode)
+  as the descriptor, the file changed or was replaced in between and is
+  refused (exit 5, no
+  decision recorded; a recovery that ran stands). The comparison is a
+  defence in depth, not a proof: an edit of the same length within the
+  file system's timestamp granularity can pass it, so that nothing writes
+  the file once it is handed back stays the driver's duty. The content parsed is
+  therefore read after any `decide` that ran before this command. The
+  comparison does not catch an editor paused in the middle of an in-place
+  save, so the driver hands the file back only after the editor that saved
+  it has exited, a duty of the driver contract (§4.1).
+
+Only Linux is supported (architecture chapter 7); where the check cannot be
+made, the file is refused, never parsed unchecked. Where the file lives, and that it is removed, stay
+the driver's duty, stated in the driver contract; Autobook does not check
+them.
 
 Whether anything richer than this file is built is an open question.
 
@@ -2626,8 +2731,10 @@ full. The classification, privacy and review-file rules there are unchanged.
 - **The exchange keeps the ledger's mode.** The scratch file is created `0600`
   and given the owned file's mode before the exchange, checked with `fstat`;
   the journal and staging are `0600` in a `0700` directory.
-- **A refusal writes nothing** (a refused `propose` records only the source
-  holds its admission would raise, §9.3).
+- **A refusal writes nothing** of its own (a refused `propose` records only
+  the source holds its admission would raise, §9.3; a journal recovery
+  that `apply` completed before refusing its review file, §12, stands, as
+  the recovery of an earlier batch, and is reported).
 
 ### 18. Securities and foreign currency
 
@@ -3110,7 +3217,8 @@ the units the broker states as positions.
   that could change lot selection or cost basis and is not booked and
   verified — a corporate action whose effect is unknown, a return of
   capital, an unresolved reversal or correction, a rejected investment
-  statement of the account (or one that cannot be attributed), an
+  statement of the account (or one that cannot be attributed; one rejected
+  as already admitted from the same original statement, §5, included), an
   unreconciled settlement trade line, a trade from a producer that does
   not mark reversals — holds the account's trades and position assertions
   until the user resolves it. A create that would fall before an existing
@@ -3257,7 +3365,8 @@ chose, so it changes when an earlier lot does.
 |---|---|
 | §3.1 Discovery: Autobook finds and downloads statements from paperless | The driver's. Milestone D1 leaves Autobook. |
 | §2: statement lines come from the original file parsed by its plugin, never from OCR text | Outside Autobook, which sees only the OFX (principle 6). |
-| §3.2–3.4 Admission, balance check, dedup, overlap rule | Stay, applied to the OFX file, except where §5 replaces them: the balance check chains statements instead of reading an opening balance from the file, and the overlap must match both ways, not only the incoming lines (§5). |
+| §3.2–3.4 Admission, balance check, dedup, overlap rule | Stay, applied to the OFX file, except where §5 replaces them: the balance check chains statements instead of reading an opening balance from the file, and the overlap must match both ways, not only the incoming lines (§5); and a second conversion whose original checksum an admitted statement of the same source and `CURDEF` already carries is rejected, not skipped (§5): only the same OFX file is skipped. |
+| §3.5 Changed documents: an admitted statement whose original checksum changes is a batch-level failure | The driver's: Autobook does not read the archive. It compares original checksums only as §5 says, and an admitted OFX file handed over again is skipped whatever original checksum comes with it. |
 | §6.1: a document link on `create` and on `match_existing` | `autobook-doc` on created entries. On a match nothing is written; the link is in staging only. |
 | §6.2: the optional paperless stamp holds the transaction GUID | It holds the proposal ID. |
 | §4.3: recurring fixed-amount charges go to Scheduled Transactions | Ordinary rule candidates. |
@@ -3305,7 +3414,17 @@ like any other group and mostly become creditor-ID rules.
 4. **Step 3, admission** — by test: each rejection reason in §5 rejects the
    whole statement and stages nothing; an admitted file handed over again
    changes nothing; a file rejected for an unconfigured account is admitted
-   after the configuration is fixed.
+   after the configuration is fixed; a second conversion of an admitted
+   statement, handed over with the same original checksum and a different
+   OFX checksum, is rejected as already admitted even where its lines would
+   pass the overlap rule, and without an original checksum it is judged by
+   the other admission rules alone (the overlap rule, or for a periodless
+   source the chain).
+   **Step 6, the review file** — by test: `decide` and `apply` refuse with
+   exit 5, recording no decision, a review file of mode `0640`, one owned by
+   another user, a `0600` file carrying a named-user POSIX ACL entry (even
+   one the mask disables), and a symbolic link to a `0600` file, and accept
+   a `0600` regular file owned by the user without an ACL.
 5. **Step 5, the writer** — by test, on synthetic ledgers:
    - a batch with one row that fails the reload leaves every ledger file
      byte-identical, and keeps the rejected batch only as a recorded
@@ -3492,9 +3611,6 @@ What misreports silently if this is subtly wrong:
   with the raw memo as narration.
 - **File layout.** One owned file, or one per year behind a glob `include`. A
   glob that matches nothing is a load error, so the first file must exist.
-- **The driver contract.** Whether OFX files and a producer string are enough,
-  or whether `propose` should also take the original statement's checksum, so
-  that a statement converted twice is recognised.
 - **A richer review surface.** None, a Fava extension, or a terminal UI.
   Decide at step 9 (order 14), on what the review file has turned out to lack.
 - **Expected transactions.** Third-party tools (beanahead, beanschedule) add

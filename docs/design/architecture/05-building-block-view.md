@@ -188,9 +188,21 @@ Autobook does not second-guess a well-formed statement. It cannot know how an
 OFX file was produced; it checks the file for consistency and its own work for
 correctness.
 
-**[OPEN]** whether OFX files and a producer string are enough, or whether
-`propose` should also take the checksum of the original statement, so that a
-statement converted twice is recognised (proposal 0005, *Open questions*).
+The driver may pass, per file, the checksum of the **original statement**
+the file was converted from (proposal 0005 §4.1). It is recorded with the
+statement, and a file whose original checksum is already recorded for an
+admitted statement (from an earlier call, or earlier in the same call) of the same source and currency with a different OFX checksum is rejected as already
+admitted ("already admitted from the same original statement"; the rejection
+itself raises no hold, though the file is scanned for holds like any rejected
+file). Of two conversions of one original for the same source and currency
+in one call, the one admitted first (in the call's fixed order, retries
+included) is kept (unless a periodless source's first call then discards
+it, proposal 0005 §5) and the other is rejected against it; conversions of one
+original for different sources or currencies are judged independently. So a statement
+converted twice is never admitted twice. Autobook cannot verify
+the value, so it only ever rejects; without it, a repeat is caught only
+where the overlap rule or the balance checks catch it, on days both files
+cover.
 
 ### Admission and dedup
 
@@ -244,7 +256,9 @@ configuration) must not block the file for good. `propose` exits
 with code 7 and reports the reason per file. Other statements in the same call
 are admitted one at a time in a fixed order, each as if handed over alone
 (a file rejected only as a missing statement is retried after the others; a
-periodless source's first call admits all its files or none; proposal 0005 §5). Where the batch or version gate refuses the
+periodless source's first call admits all its files or none; copies of one
+file not yet admitted with conflicting producer strings or original
+checksums are all rejected; proposal 0005 §5). Where the batch or version gate refuses the
 run, it exits 3 instead and keeps only the source holds (proposal 0005 §9.3).
 
 Where a statement states no closing balance or has no predecessor, the
@@ -843,7 +857,9 @@ rejected whole at admission (exit code 7).
 Generates a `git rebase -i`-style text file listing the batch's in-scope rows.
 `autobook review-file` writes it to standard output; the driver decides where
 it lives and opens the editor. The file holds counterparty names, so it should
-be private to the user and short-lived. Each row has a status: `a` accept, `?`
+be private to the user and short-lived; `decide` and `apply` refuse (exit 5)
+a review file that is not a regular file owned by the user with no group or
+other permission (proposal 0005 §12). Each row has a status: `a` accept, `?`
 needs a decision, `s` skip, `x` reject (recorded as a negative example), and
 `m` on a listed candidate line for a chosen match: an orphaned row, a row the
 trade screens queued, a §7 FX confirmation, or any line of a multi-currency
@@ -985,6 +1001,7 @@ of proposal 0002 §7.
 ```
 statements(checksum PK,                   -- of the OFX file
            source_account, producer,      -- producer string from the driver, or NULL
+           original_checksum,             -- of the original statement, from the driver, or NULL
            period_start, period_end,
            periodless,                          -- the source's periodless mode at admission (proposal 0005 §5, §9.3)
            coverage_start,                      -- the first day it covers: period_start (also for a periodless source's first statement), or for a later periodless one the day after its predecessor's closing date (proposal 0005 §5)
@@ -1185,8 +1202,10 @@ The driver does what Autobook does not (proposal 0005 §1):
 3. decides when to run;
 4. calls Autobook's commands (section 5.5) and reads their exit codes and
    `--json` output;
-5. puts the review file somewhere private, opens it in an editor, and hands the
-   saved file back;
+5. puts the review file somewhere private (a per-user directory such as
+   `$XDG_RUNTIME_DIR`, mode `0600`, never a shared or synced folder), opens
+   it in an editor, hands the saved file back only after the editor has
+   exited, and removes it when the run ends; Autobook refuses a file it can tell is not private;
 6. notifies the user, for example when a gate refuses or a statement is
    rejected.
 
@@ -1196,7 +1215,8 @@ What the driver hands over (proposal 0005 §4.1):
 |----|-------|
 | One or more OFX files | To `autobook propose`. Parsed by Autobook's own parser. The memo must arrive unmodified. |
 | Optionally, a producer string per file | The plugin's name, version and memo-format version (`MEMO_FORMAT_VERSION`). Recorded with the statement and part of the version tuple. |
-| The saved review file | To `autobook decide` or `autobook apply`. |
+| Optionally, an original checksum per file | The checksum of the statement the file was converted from, opaque to Autobook. A file whose original checksum is already recorded for an admitted statement of the same source and currency with a different OFX checksum is rejected as already admitted. |
+| The saved review file | To `autobook decide` or `autobook apply`, which refuse one that is not a private regular file of the user, or whose privacy they cannot check. |
 
 What it gets back: an exit code, `--json` output on standard output, and the
 review file from `autobook review-file`.
@@ -1218,7 +1238,7 @@ editor or another program (proposal 0005 §4.2).
 | Command | Does | Touches the ledger |
 |---------|------|--------------------|
 | `autobook init` | Create the owned file with its header; print the `include` line for the user to add | creates the owned file |
-| `autobook propose FILE…` | Admit the statements, dedup, correlate, classify, dispose, run the batch gate, stage | read |
+| `autobook propose [--producer FILE STRING]… [--originals-from -] FILE…` | Attach a producer string to the named `FILE`; original checksums are read from standard input, never from the arguments, which other users can see (proposal 0005 §4.2). Admit the statements, dedup, correlate, classify, dispose, run the batch gate, stage | read |
 | `autobook pending` | Count and list pending proposals; exit 1 when there are none | none |
 | `autobook review-file` | Write the review file to standard output | read (account list) |
 | `autobook decide --from FILE` | Parse a saved review file and record its decisions to staging; `--check` parses only | read (account list) |
@@ -1242,7 +1262,7 @@ Exit codes (proposal 0005 §4.3):
 | 2 | Usage or configuration error | nothing |
 | 3 | The batch gate or the version gate refused | nothing, except the source holds a refused `propose` records (proposal 0005 §9.3) |
 | 4 | The ledger is not writable as expected: the owned file is not included, its root-name options differ from the main file's, a ledger file changed during the run, another Autobook run holds the writer lock — or a **conflict**: the owned file was saved, or its permissions changed, during the write | nothing, in a refusal. In a conflict, staging records nothing as applied, but the entries may still be in the ledger (a save that kept them, such as an edited narration, stays at the owned path): the user's saved version is at the owned path, every displaced version is kept as a file beside the journal, and `autobook status` names them; the driver reports a conflict for the user to resolve, not a clean refusal, and must not retry until `autobook status` shows it resolved |
-| 5 | The review file did not parse; the line number is on standard error | nothing |
+| 5 | The review file did not parse, or is not private (proposal 0005 §12); the line number or the reason is on standard error | nothing from the review file; for `apply`, a journal recovery that ran before the parse stands and is reported |
 | 6 | The read-back or an assertion failed; no row of the batch was committed | nothing of Autobook's remains: the owned file holds its previous content again. A change to another included file that caused the failure is someone else's edit and is left as it is. If the batch was exchanged in, the previous file was restored and the rejected batch is kept as a pre-image beside the owned file and recorded in staging; a matched-only batch wrote nothing, so there is nothing to restore and no pre-image |
 | 7 | A statement was rejected at admission; the reason is reported per file | no line staged from that statement; its rejection and any source hold it raises are recorded (proposal 0005 §5); the other statements of the call proceed (a periodless source's first call: all or none, its holds against a discarded statement discarded too, proposal 0005 §5) |
 
