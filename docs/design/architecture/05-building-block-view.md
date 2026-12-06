@@ -163,7 +163,9 @@ job (section 5.4).
   normaliser, below), never the converter's.
 - The files follow the **OFX profile** (proposal 0005 §4.6): the OFX 1.0.2
   header with ofxstatement's body, the closing balance wherever the statement
-  shows one, the period the statement prints, exact amounts, a real account identity (cards as `CCSTMTRS` with the
+  shows one, the period the statement prints (for a bank that prints none,
+  a **periodless** source, the dates the profile fixes, chained one statement
+  after another), exact amounts, a real account identity (cards as `CCSTMTRS` with the
   issuer in `<FI>`, loans as `CREDITLINE`), byte-identical re-conversion and a
   versioned memo format.
 - The driver may pass a **producer string** per file: the converter plugin's
@@ -175,7 +177,8 @@ job (section 5.4).
   qualifier, for a credit card the configured issuer matched against the
   sign-on `ORG`/`FID`, and from S2 the investment `INVACCTFROM` identity;
   proposal 0005 §4.5 and §18.2 are authoritative), the ledger account (the *source account*), whether the line IDs
-  are bank-supplied or synthesised, the statement currency or currencies, the
+  are bank-supplied or synthesised, the statement currency or currencies,
+  whether the source is periodless (proposal 0005 §4.5, §5), the
   normalisation profile, the payment-provider settings where relevant (below), and for a broker the
   clearing account, a replaced one kept as retired (proposal 0005 §4.5, §7, §18.1); and `known_currencies`, commodities the user declares to be currencies beyond the statement currencies (§18.1); from S2 the investment account, the gains account and where fees go, and from FX the account pairs that may transfer between currencies (phase-gated, proposal 0005 §4.5). Autobook cannot learn any of these from
   the file. Today the implemented normaliser reads its account-to-profile
@@ -211,11 +214,24 @@ recorded and no line staged, if:
   check**, after dedup and the overlap rule): the opening balance is the
   latest admitted closing balance of the same source and currency before it
   that can anchor the interval (**chaining**), and the lines in between (within its period its own, before
-  and after it the admitted statements', each counted once) must add up; a gap in the
-  periods before the statement or a skipped statement is rejected until the
-  missing statement is admitted (a gap after its period end, up to a later
+  and after it the admitted statements', each counted once) must add up; uncovered
+  days directly before the first day the statement newly covers (after the
+  latest earlier covered day)
+  reject it until the missing statement is admitted, while an older gap in
+  the interval only makes its check not possible
+  (a periodless source's statements instead chain one after another, each
+  from its predecessor's closing balance) (a gap after its period end, up to a later
   closing-balance date, defers its check instead), and a failed recheck of
-  another statement holds the source (proposal 0005 §5);
+  another statement holds the source; any two dated closing balances of the
+  source and currency with every day after the earlier one's date through
+  the later one's covered in that currency
+  must also agree with the lines between them, or the statement is
+  rejected and the source held (not for a periodless source, whose chained
+  days are inferred and which compares only same-date balances; and not the statement's own opening and
+  closing balance: that is its balance check, whose failure only rejects
+  it, though a rejected statement's balance is still scanned against
+  admitted balances over admitted coverage alone, which can hold the
+  source; proposal 0005 §5);
 - it overlaps an admitted statement, on the days both cover (proposal 0005
   §5), in a way the overlap rule cannot resolve (proposal 0002 §3.4).
 
@@ -226,7 +242,9 @@ reason, and is checked again from the start when it is handed over again: a
 rejection for a reason outside the file (an account ID missing from the
 configuration) must not block the file for good. `propose` exits
 with code 7 and reports the reason per file. Other statements in the same call
-are admitted on their own merits. Where the batch or version gate refuses the
+are admitted one at a time in a fixed order, each as if handed over alone
+(a file rejected only as a missing statement is retried after the others; a
+periodless source's first call admits all its files or none; proposal 0005 §5). Where the batch or version gate refuses the
 run, it exits 3 instead and keeps only the source holds (proposal 0005 §9.3).
 
 Where a statement states no closing balance or has no predecessor, the
@@ -238,7 +256,8 @@ when absent.
 
 **Dedup** assigns each line its key. Every key includes `source_account`. The
 configuration says, per source, whether the line IDs are bank-supplied. A
-bank-supplied ID is the key where present. Otherwise the ID was synthesised by
+bank-supplied ID is the key, and a line without one rejects the statement
+(proposal 0005 §5). Otherwise the ID was synthesised by
 the converter (ofxstatement hashes date, memo and amount, so two identical card
 payments on one day collide) and is not trusted as an identity: the key is
 `(source_account, statement checksum, line ordinal)`, and the period-overlap
@@ -967,10 +986,10 @@ of proposal 0002 §7.
 statements(checksum PK,                   -- of the OFX file
            source_account, producer,      -- producer string from the driver, or NULL
            period_start, period_end,
-           period_start_time, period_end_time,  -- DTSTART's/DTEND's times where not midnight, else NULL (coverage, proposal 0005 §5)
+           periodless,                          -- the source's periodless mode at admission (proposal 0005 §5, §9.3)
+           coverage_start,                      -- the first day it covers: period_start (also for a periodless source's first statement), or for a later periodless one the day after its predecessor's closing date (proposal 0005 §5)
            opening_balance, closing_balance,  -- integer cents; opening chained from the previous statement (proposal 0005 §5), NULL without one
            balance_currency, closing_balance_date,  -- the balances' currency; the closing balance's as-of date (LEDGERBAL DTASOF)
-           closing_balance_time,          -- its time of day if DTASOF carries one other than midnight, else NULL
            statement_currency,            -- the declared currency (CURDEF), for the FX-leg gate (proposal 0005 §7)
            ofx_identity,                  -- the qualified OFX identity admitted; a remap is refused (proposal 0005 §7)
            status, reason,                -- admitted | rejected; why rejected
@@ -1002,7 +1021,7 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
           classifier_version, normaliser_version, ts)
 
 correction_holds(hold_id PK, kind,       -- a source hold: cash_correction | balance_conflict (proposal 0005 §5)
-                 ofx_identity, checksum, other_checksum, ts)  -- other_checksum: the admitted statement a recheck or balance conflicted with; no clearing path in v1/S1; full shape: proposal 0005, open question
+                 ofx_identity, checksum, balance_checksums, ts)  -- balance_checksums: the statements whose two balances disagree; no clearing path in v1/S1; full shape: proposal 0005, open question
 
 clearing_accounts(account PK, source_account, currency, state)  -- every clearing account ever configured; active | retired (proposal 0005 §7)
 
@@ -1067,9 +1086,9 @@ outside the ledger package parses ledger text.
 | Component | Responsibility |
 |-----------|----------------|
 | **Reader** | Loads the whole ledger through Beancount's loader and produces `corpus`, `coa` and `existing`: accounts with their `open` and `close` dates and currencies, existing Autobook IDs, match candidates with content hashes, the root-name options, the SHA-256 of every loaded file, and the load's errors. Every assertion goes through it. |
-| **Writer** | `autobook init` creates the owned file with its header and prints the `include` line for the user to add. **Apply**, for a batch of approved rows: (1) *read* — re-hash every kept pre-image (a changed one is a displaced save), then load the ledger; the owned file must be among the loaded files, with root-name options matching the main file's, otherwise exit code 4; (2) *filter* — drop rows whose proposal ID is already in the ledger, and matched rows that already have an `applied_entry` still present (a matched row approved for the first time has only a `matched_entry` and goes on); (3) *check each row* — both accounts open on its date, its currency declared on the source account and allowed on the other, postings in whole cents summing to exactly zero, and no posting but the source posting in the source account (matched rows, trade-screen rows and FX-gated rows: proposal 0005 §7, §10.3 step 3, §18.1); for a matched row the search again, which must find exactly one candidate, the recorded entry, in an account with no orphaned claim (a **chosen match**, proposal 0005 §8.2 — orphan rebind, trade-screen choice or §7 FX confirmation — is held to the chosen-match conditions instead); a row that fails is queued; a batch with only matched rows skips (4) and (5), makes no journal or pre-image, and is validated against a fresh load taken immediately before staging is updated: the search must still find each recorded entry, and no ledger file and no kept pre-image may have changed since step 1; (4) *render* the entries; the new content is the current owned file plus the entries; (5) *compare, then replace* — re-hash every ledger file and every kept pre-image; if any differs from step 1, stop with exit code 4 and write nothing; otherwise write the batch journal and make it durable, write a temporary file in the same directory (created `0600`, then given the owned file's mode, checked with `fstat` along with the owner; an owned file with an ACL or extended attributes is refused) and `fsync` it, **compare again** — every ledger file, the resolved include set and every kept pre-image, immediately before the exchange; any change is exit code 4 — then **exchange** it with the owned file in one atomic step (`renameat2` with `RENAME_EXCHANGE`) and `fsync` the directory. Never a plain rename: after the exchange the swapped-out content is hashed, and if it is not the content the batch was rendered from, a save got in, so the writer exchanges back, writes nothing and exits with code 4. The exchange back is checked the same way; if the file was saved again in between, every version is kept as a file beside the journal and the conflict is reported. A displaced version is never deleted. Where the exchange is unavailable, the writer refuses (exit 4). Then read-back and assertions, below. `match_existing`: nothing is created and nothing is written. |
+| **Writer** | `autobook init` creates the owned file with its header and prints the `include` line for the user to add. **Apply**, for a batch of approved rows: (1) *read* — re-hash every kept pre-image (a changed one is a displaced save), then load the ledger; the owned file must be among the loaded files, with root-name options matching the main file's, otherwise exit code 4; (2) *filter* — drop rows whose proposal ID is already in the ledger, and matched rows that already have an `applied_entry` still present (a matched row approved for the first time has only a `matched_entry` and goes on); (3) *check each row* — no source hold in force (a cash correction or `balance_conflict` hold) on its source account or, for a create, on any account a posting of it moves, also for a row approved before the hold was raised (proposal 0005 §5, §10.3 step 3), both accounts open on its date, its currency declared on the source account and allowed on the other, postings in whole cents summing to exactly zero, and no posting but the source posting in the source account (matched rows, trade-screen rows and FX-gated rows: proposal 0005 §7, §10.3 step 3, §18.1); for a matched row the search again, which must find exactly one candidate, the recorded entry, in an account with no orphaned claim (a **chosen match**, proposal 0005 §8.2 — orphan rebind, trade-screen choice or §7 FX confirmation — is held to the chosen-match conditions instead); a row that fails is queued; a batch with only matched rows skips (4) and (5), makes no journal or pre-image, and is validated against a fresh load taken immediately before staging is updated: the search must still find each recorded entry, and no ledger file and no kept pre-image may have changed since step 1; (4) *render* the entries; the new content is the current owned file plus the entries; (5) *compare, then replace* — re-hash every ledger file and every kept pre-image; if any differs from step 1, stop with exit code 4 and write nothing; otherwise write the batch journal and make it durable, write a temporary file in the same directory (created `0600`, then given the owned file's mode, checked with `fstat` along with the owner; an owned file with an ACL or extended attributes is refused) and `fsync` it, **compare again** — every ledger file, the resolved include set and every kept pre-image, immediately before the exchange; any change is exit code 4 — then **exchange** it with the owned file in one atomic step (`renameat2` with `RENAME_EXCHANGE`) and `fsync` the directory. Never a plain rename: after the exchange the swapped-out content is hashed, and if it is not the content the batch was rendered from, a save got in, so the writer exchanges back, writes nothing and exits with code 4. The exchange back is checked the same way; if the file was saved again in between, every version is kept as a file beside the journal and the conflict is reported. A displaced version is never deleted. Where the exchange is unavailable, the writer refuses (exit 4). Then read-back and assertions, below. `match_existing`: nothing is created and nothing is written. |
 | **Read-back** | Loads the ledger again after the replace. Every created row's proposal ID must appear exactly once, with the approved date, accounts and amounts, and — for a v1 cash row — exactly one posting in its source account (an S2 sale's lot postings: proposal 0005 §18.2). A matched row wrote nothing, so its ID is not looked for: its recorded entry must still be present, and the search, run again, must still find exactly one candidate: the recorded entry (a chosen match, proposal 0005 §8.2, is held to the chosen-match conditions instead and need not be the only candidate). A row is reported `applied` (in `apply-out`, and in staging) only after the read-back and every assertion have passed. |
-| **Assertions** | After the read-back: (a) the load reports no error that the first load did not report; (b) the owned file's hash is exactly the rendered content's (an edit inside the appended entries is a conflict, kept, exit code 4), and no other ledger file changed; (c) the balance of every account the batch wrote postings to moved by exactly the sum of those postings, and no other account's balance moved (a matched row writes none and moves nothing); (d) where the statement states a closing balance, the account's balance in the staged `balance_currency` at the end of the staged `closing_balance_date` equals that closing balance minus the account's staged lines up to that date not yet applied, from every admitted statement, with the cutoff, candidate and deferral rules of proposal 0005 §10.3 step 7. **On any failure of the read-back or an assertion**, the writer restores the previous content of the owned file (only if the file still holds exactly what the replace wrote), exits with code 6 and marks nothing applied. |
+| **Assertions** | After the read-back: (a) the load reports no error that the first load did not report; (b) the owned file's hash is exactly the rendered content's (an edit inside the appended entries is a conflict, kept, exit code 4), and no other ledger file changed; (c) the balance of every account the batch wrote postings to moved by exactly the sum of those postings, and no other account's balance moved (a matched row writes none and moves nothing); (d) for every admitted statement's stated closing balance on the source account of a validated row (matched rows included) or on an account a create's posting moves (an investment statement's cash balance excepted, proposal 0005 §18.2), the account's balance in the staged `balance_currency` at the end of the staged `closing_balance_date` equals that closing balance minus the account's staged lines up to that date not yet applied, from every admitted statement, with the cutoff, candidate and deferral rules of proposal 0005 §10.3 step 7. **On any failure of the read-back or an assertion**, the writer restores the previous content of the owned file (only if the file still holds exactly what the replace wrote), exits with code 6 and marks nothing applied. |
 | **Undo** | Removes an entry only if its `autobook-id` is the proposal ID of a staged row with disposition `create` or `create_split` in that batch **and** the entry is in the owned file, asserting both before each removal. It removes exactly that entry's lines, through the same compare-then-replace and read-back as apply. An entry the user edited is still removed, with its differences listed before confirmation. Undo of a matched row changes staging only. |
 
 **A created entry** looks like this (proposal 0005 §10.2):
@@ -1159,7 +1178,10 @@ The driver does what Autobook does not (proposal 0005 §1):
 2. converts it to OFX with ofxstatement, so that the file meets the OFX profile
    (proposal 0005 §4.6): it sets `SOURCE_DATE_EPOCH` and ofxstatement's
    `exact_amounts` for every conversion, and supplies the period where a
-   statement prints none;
+   statement of a period without transactions prints none (a bank that
+   prints no period at all is configured as a periodless source, and the
+   converter writes the dates the profile fixes, proposal 0005 §4.6 rule 3,
+   §5);
 3. decides when to run;
 4. calls Autobook's commands (section 5.5) and reads their exit codes and
    `--json` output;
@@ -1222,7 +1244,7 @@ Exit codes (proposal 0005 §4.3):
 | 4 | The ledger is not writable as expected: the owned file is not included, its root-name options differ from the main file's, a ledger file changed during the run, another Autobook run holds the writer lock — or a **conflict**: the owned file was saved, or its permissions changed, during the write | nothing, in a refusal. In a conflict, staging records nothing as applied, but the entries may still be in the ledger (a save that kept them, such as an edited narration, stays at the owned path): the user's saved version is at the owned path, every displaced version is kept as a file beside the journal, and `autobook status` names them; the driver reports a conflict for the user to resolve, not a clean refusal, and must not retry until `autobook status` shows it resolved |
 | 5 | The review file did not parse; the line number is on standard error | nothing |
 | 6 | The read-back or an assertion failed; no row of the batch was committed | nothing of Autobook's remains: the owned file holds its previous content again. A change to another included file that caused the failure is someone else's edit and is left as it is. If the batch was exchanged in, the previous file was restored and the rejected batch is kept as a pre-image beside the owned file and recorded in staging; a matched-only batch wrote nothing, so there is nothing to restore and no pre-image |
-| 7 | A statement was rejected at admission; the reason is reported per file | no line staged from that statement; its rejection and any source hold it raises are recorded (proposal 0005 §5); the other statements of the call proceed |
+| 7 | A statement was rejected at admission; the reason is reported per file | no line staged from that statement; its rejection and any source hold it raises are recorded (proposal 0005 §5); the other statements of the call proceed (a periodless source's first call: all or none, its holds against a discarded statement discarded too, proposal 0005 §5) |
 
 The numbering is fixed when the first command that returns 3–7 lands.
 
