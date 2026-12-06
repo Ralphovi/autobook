@@ -107,7 +107,7 @@ driver hands over.
 | Credential leakage | Confidentiality | Secret Service only; never in config or repo |
 | Over-broad paperless access | Confidentiality | Dedicated paperless user meant to see bill documents only. **[OPEN]** until D0: unowned documents are visible to every paperless user, so this holds only if every other document has an owner |
 | An Apache-2.0 or GPLv3 dependency slips in | Licence, not ledger | Autobook imports `beancount` (GPL-2.0-only) and therefore may import only GPLv2-compatible libraries; it never imports `ofxstatement` (GPLv3). `nox -s licences` in the gate checks every installed runtime distribution; what only a dependency requires may stand as a reviewed, pinned exception (ADR-0005, ADR-0007) |
-| A refusal blocks the user's bookkeeping | Availability | A refusal writes nothing (a refused `propose` records only the source holds its admission would raise, proposal 0005 §9.3); the ledger is a text file and stays usable in any editor and in Fava; proposals stay pending |
+| A refusal blocks the user's bookkeeping | Availability | A refusal writes nothing of its own (a refused `propose` records only the source holds its admission would raise, proposal 0005 §9.3; a journal recovery `apply` completed before refusing its review file stands and is reported, §12); the ledger is a text file and stays usable in any editor and in Fava; proposals stay pending |
 | Prompt injection through issue text into the repository's triage bot (mislabel, abusive comment, spend) | Integrity of the issue tracker | The model gets no tools and no token; its answer is validated against the label sets and the priority computed by code; the work is split in two jobs: `classify` holds `contents: read`, `issues: read` and `id-token: write`, calls the model and can write nothing to GitHub, and hands its plan on as an artifact; `apply` holds `contents: read` and `issues: write`, runs no model, treats the plan as untrusted data (only labels from the scheme, at most one of each kind, only `needs-triage` removed, an assignee from the owner table, the bot's own comment), re-reads the issue and skips it if a human set a priority, another run triaged it or its text changed since, sets labels and comment straight again if a write fails, and calls just the label, assignee and comment endpoints; a back-fill's `dispatch` job holds `actions: write` only to start one run per issue, and runs no model; no job holds both `issues: write` and `id-token: write`; the Claude API token is federated, short-lived and accepted only from `main`; a workspace spending limit caps cost (ADR-0003) |
 | Financial data pasted into a public issue repeated by the triage bot, or sent on to its model | Confidentiality | An issue with a checksum-valid IBAN, a credential of a known shape or an account path under a standard top-level account is not sent to the model; reasons that repeat the issue (word runs, numbers, amounts, identifier-like tokens) are withheld, and all reasons are when the model flags financial data; the bot asks for a made-up example (ADR-0003) |
 
@@ -158,6 +158,9 @@ driver hands over.
   otherwise (exit 4). It does not say what happens when the configured path is
   a symbolic link, or resolves outside the directory tree the ledger includes.
   No mitigation is specified yet.
-- **[OPEN]** Where the review file lives is the driver's decision. Autobook can
-  state the requirement (private to the user, short-lived) but cannot enforce
-  it.
+- Where the review file lives is the driver's decision. Autobook checks the
+  file it is handed back (a regular file, owned by the user, no group or
+  other permission or ACL, the file itself not a symbolic link, on a listed
+  local file system type; proposal 0005 §12)
+  but cannot see where it was kept or whether it is removed: a driver that
+  keeps it in a synced folder leaks it. Residual, the driver's duty.
