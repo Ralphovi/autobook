@@ -136,7 +136,7 @@ driver hands over.
   user exactly; avoided by the default local backend or no-AI mode.
 - **Accounts without statement balances** have no admission-time balance check;
   only the both-ways overlap match, where their statements overlap.
-  Visible in coverage reports.
+  Shown as unprotected in the coverage report (`autobook status`).
 - **Issue text sent to the triage bot's model provider.** Title and description of
   each public issue go to Anthropic's API unless they hold a checksum-valid IBAN, a
   credential of a known shape or an account path under a standard top-level
