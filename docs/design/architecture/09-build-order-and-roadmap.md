@@ -169,9 +169,8 @@ Outside this order altogether:
 - **The driver.** Getting statements, converting them to OFX with ofxstatement,
   deciding when to run, opening the review file in an editor and notifying the
   user belong to a separate project in its own repository, with its own plan
-  (section 5.4). Whether OFX files and a producer string are enough of a
-  contract, or `propose` should also take the original statement's checksum, is
-  an open question of proposal 0005.
+  (section 5.4). Besides OFX files, the driver may pass a producer string and
+  the original statement's checksum per file (proposal 0005 §4.1).
 
 **Securities and foreign currency.** Proposals 0001 and 0005 once excluded
 both permanently. [ADR-0006](../adr/0006-securities-and-foreign-currency-in-scope.md)

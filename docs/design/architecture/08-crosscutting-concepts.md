@@ -107,9 +107,9 @@ Failures are classified by granularity and never mixed:
 
 | Tier | Examples | Effect |
 |------|----------|--------|
-| Statement | The file does not parse as OFX; a line lacks a date, an amount or a currency, or an amount is not a whole number of cents; the account ID is not in the configuration; the currency is not one the ledger account's `open` directive declares; the lines do not reconcile with the closing balance chained from the previous statement, or a day is missing before it (for a periodless source, it does not follow its predecessor); a line dated after the closing balance; an overlap that does not match (both ways in a currency both carry) or that the overlap rule cannot resolve (proposal 0005 §5) | That statement is rejected at admission, the reason and any source hold recorded, no line of it staged (exit 7); other statements proceed, one at a time, each as if handed over alone (except that a file rejected only as a missing statement is retried after the others, and a periodless source's first call admits all its files or none, proposal 0005 §5) — unless the batch or version gate refuses the run (exit 3, only the source holds kept, proposal 0005 §9.3) |
+| Statement | The file does not parse as OFX; a line lacks a date, an amount or a currency, or an amount is not a whole number of cents; the account ID is not in the configuration; the currency is not one the ledger account's `open` directive declares; the lines do not reconcile with the closing balance chained from the previous statement, or a day is missing before it (for a periodless source, it does not follow its predecessor); a line dated after the closing balance; an overlap that does not match (both ways in a currency both carry) or that the overlap rule cannot resolve (proposal 0005 §5) | That statement is rejected at admission, the reason and any source hold recorded, no line of it staged (exit 7); other statements proceed, one at a time, each as if handed over alone (except that a file rejected only as a missing statement is retried after the others, a periodless source's first call admits all its files or none, and copies of one file not yet admitted with conflicting producer strings or original checksums are all rejected, proposal 0005 §5) — unless the batch or version gate refuses the run (exit 3, only the source holds kept, proposal 0005 §9.3), or an argument is malformed (exit 2) |
 | Row | Low confidence, no rule and kNN distance over the cutoff, proposed account not open on the line's date, a currency the account does not allow, ambiguous or absent `match_existing`, split sum mismatch, a payment whose parts change every period (a loan instalment), pending transfer | That row is queued with its reason; the batch proceeds |
-| Batch, before writing | Coverage drop, spike in large-language-model (LLM) fallbacks, unusual share of rarely used target accounts, version tuple changed (exit 3); owned file not included, root-name options differ from the main file's, a ledger file changed between read and replace (exit 4); review file does not parse (exit 5); paperless unreachable | Nothing is written (a refused `propose` still records source holds, proposal 0005 §9.3); the reason is reported; the ledger is a text file and stays usable |
+| Batch, before writing | Coverage drop, spike in large-language-model (LLM) fallbacks, unusual share of rarely used target accounts, version tuple changed (exit 3); owned file not included, root-name options differ from the main file's, a ledger file changed between read and replace (exit 4); review file does not parse or is not private (exit 5); paperless unreachable | Nothing is written (a refused `propose` still records source holds, proposal 0005 §9.3; an `apply` that recovered a journal before its review file was refused keeps that recovery, and reports it); the reason is reported; the ledger is a text file and stays usable |
 | Batch, after writing | The read-back does not find every created row's proposal ID exactly once as approved, or a matched row's entry is gone; the load reports a new error; another ledger file changed while the owned file still holds exactly the rendered content; an account's balance did not move by exactly the sum of the postings written to it; the closing-balance check fails | The previous content of the owned file is restored, nothing is marked applied (exit 6) |
 | Batch, conflict after writing | The owned file no longer holds the rendered content (a save got in after the exchange), or the swapped-out file's content or metadata is not what was checked | Nothing is exchanged away: the saved version stays at the owned path, every version is kept as a file, nothing is marked applied (exit 4); `autobook status` shows the conflict |
 
@@ -190,7 +190,19 @@ touching any plugin, and lets a new bank's profile ship as data.
 - The review file holds counterparty and correspondent names. `autobook
   review-file` writes it to standard output and starts no editor; the driver
   decides where it lives. It must be private to the user and short-lived: under
-  `$XDG_RUNTIME_DIR`, mode `0600`, removed in a `finally`; never `/tmp`.
+  `$XDG_RUNTIME_DIR` (without one, or where it is on a file system the
+  check below refuses, a fresh `0700` directory the driver creates for the
+  run on one it accepts), mode `0600`, removed in a `finally`; never directly
+  in `/tmp`.
+  Autobook checks what it can (only Linux is supported; where the check
+  cannot be made, the file is refused): as their first step, before the
+  writer lock, `decide` and `apply` open it without following a symbolic
+  link as its last component, and refuse (exit 5, like a file that does
+  not parse) one that is not a regular file owned by the user, or that
+  grants any permission to group or others, carries an ACL, or lies on a
+  file system other than a listed local type (`tmpfs`, the ext2/3/4
+  family, `xfs`, `btrfs`); under the lock they read it through the same descriptor and
+  refuse it if it changed since (proposal 0005 §12). Its location and its removal stay the driver's duty.
   Statement originals and the OFX files converted from them are the driver's
   and follow the same rule there.
 - User rules and correspondent associations are personal data in a separate file
