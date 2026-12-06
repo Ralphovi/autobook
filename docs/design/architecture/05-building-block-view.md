@@ -161,8 +161,13 @@ job (section 5.4).
   balance, and per line the ID, date, amount, name and memo.
 - **The memo must arrive unmodified.** Normalisation is Autobook's (the
   normaliser, below), never the converter's.
-- The driver may pass a **producer string** per file, for example the converter
-  plugin's name and version. It is recorded with the statement and is part of
+- The files follow the **OFX profile** (proposal 0005 §4.6): the OFX 1.0.2
+  header with ofxstatement's body, the closing balance wherever the statement
+  shows one, the period the statement prints, exact amounts, a real account identity (cards as `CCSTMTRS` with the
+  issuer in `<FI>`, loans as `CREDITLINE`), byte-identical re-conversion and a
+  versioned memo format.
+- The driver may pass a **producer string** per file: the converter plugin's
+  name, version and memo-format version. It is recorded with the statement and is part of
   the version tuple (section 8.3): a changed producer string means a converter
   was updated, which can change every memo without any Autobook code changing.
 - The **configuration** binds a file to the ledger. Per source it names the
@@ -202,8 +207,12 @@ recorded and no line staged, if:
   investment statement, from S2, the source's clearing accounts replace both
   checks (proposal 0005 §5, §18.2);
 - it is an investment statement, which v1 cannot parse (proposal 0005 §18);
-- the lines do not add up to the statement's balances, where it states them
-  (the **balance check**);
+- the lines do not reconcile with the closing balance (the **balance
+  check**, after dedup and the overlap rule): the opening balance is the
+  latest admitted closing balance of the same source and currency before it
+  (**chaining**), and the source's lines in between, each counted once, must
+  add up; a gap in the periods or a skipped statement is rejected until the
+  missing statement is admitted (proposal 0005 §5);
 - its period overlaps an admitted statement in a way the overlap rule cannot
   resolve (proposal 0002 §3.4).
 
@@ -216,7 +225,8 @@ configuration) must not block the file for good. `propose` exits
 with code 7 and reports the reason per file. Other statements in the same call
 are admitted on their own merits.
 
-Where a statement states no balances, the balance check is not possible, and
+Where a statement states no closing balance or has no predecessor, the
+balance check is not possible, and
 coverage reports show which accounts are protected by it and which are not
 (proposal 0002 §3.3). **[OPEN]**: the staging schema of proposal 0005 §11 has no
 column for this; the balances themselves are `NULL` when absent.
@@ -949,7 +959,7 @@ of proposal 0002 §7.
 statements(checksum PK,                   -- of the OFX file
            source_account, producer,      -- producer string from the driver, or NULL
            period_start, period_end,
-           opening_balance, closing_balance,  -- integer cents, NULL if absent
+           opening_balance, closing_balance,  -- integer cents; opening chained from the previous statement (proposal 0005 §5), NULL without one
            balance_currency, closing_balance_date,  -- the balances' currency; the closing balance's as-of date (LEDGERBAL DTASOF)
            statement_currency,            -- the declared currency (CURDEF), for the FX-leg gate (proposal 0005 §7)
            ofx_identity,                  -- the qualified OFX identity admitted; a remap is refused (proposal 0005 §7)
@@ -1134,7 +1144,10 @@ hand-over is clear; none of it is Autobook code.
 The driver does what Autobook does not (proposal 0005 §1):
 
 1. gets a statement from the bank or from a document store;
-2. converts it to OFX with ofxstatement;
+2. converts it to OFX with ofxstatement, so that the file meets the OFX profile
+   (proposal 0005 §4.6): it sets `SOURCE_DATE_EPOCH` and ofxstatement's
+   `exact_amounts` for every conversion, and supplies the period where a
+   statement prints none;
 3. decides when to run;
 4. calls Autobook's commands (section 5.5) and reads their exit codes and
    `--json` output;
@@ -1148,7 +1161,7 @@ What the driver hands over (proposal 0005 §4.1):
 | In | Notes |
 |----|-------|
 | One or more OFX files | To `autobook propose`. Parsed by Autobook's own parser. The memo must arrive unmodified. |
-| Optionally, a producer string per file | For example the plugin name and version. Recorded with the statement and part of the version tuple. |
+| Optionally, a producer string per file | The plugin's name, version and memo-format version (`MEMO_FORMAT_VERSION`). Recorded with the statement and part of the version tuple. |
 | The saved review file | To `autobook decide` or `autobook apply`. |
 
 What it gets back: an exit code, `--json` output on standard output, and the

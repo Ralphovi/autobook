@@ -219,7 +219,7 @@ ordinary dependency with wheels for Linux, macOS and Windows on Python
 | In | Notes |
 |---|---|
 | One or more OFX files | Bank and credit-card statements; from S2 also investment statements (`INVSTMTRS`, §18.2). Parsed by Autobook's own parser (standard library only). It reads the account ID, the currency, the statement period, the ledger balance, and per line the ID, date, amount, name and memo. The memo must arrive unmodified: normalisation is Autobook's. |
-| Optionally, a producer string per file | For example the plugin name and version. Recorded with the statement and part of the version tuple (§9.3). |
+| Optionally, a producer string per file | The converter plugin's name, version and memo-format version (§4.6). Recorded with the statement and part of the version tuple (§9.3). |
 | The saved review file | To `autobook decide` or `autobook apply`. |
 
 #### 4.2 Commands
@@ -297,6 +297,72 @@ declares to be currencies beyond the statement currencies (§18.1).
 Autobook cannot learn any of these from the file. Credentials are never in the
 configuration; they go in the Secret Service.
 
+#### 4.6 The OFX profile
+
+The **profile** is what a converter must emit for its statements to be
+admitted. It is what ofxstatement (0.9.4 or later) writes when its plugin
+follows the rules below. Each rule says what the converter guarantees and
+what Autobook does with it; where a rule can be checked in the file, a file
+breaking it is rejected at admission (§5).
+
+1. **Syntax.** The OFX 1.0.2 header (`OFXHEADER:100`, `DATA:OFXSGML`,
+   `VERSION:102`) with ofxstatement's body: closed tags and XML escapes. The
+   parser also accepts leaf elements without a closing tag (OFX 1.x SGML),
+   treats an empty element (`<BALAMT />`) as absent, and keeps line breaks
+   and other characters inside `NAME` and `MEMO` verbatim: normalisation is
+   Autobook's. OFX field lengths (32 characters for `NAME`) are not
+   enforced. OFX 2.x is outside the v1 profile and rejected as unsupported.
+2. **Balances.** A converter writes the **closing balance** (`LEDGERBAL`:
+   `BALAMT` and `DTASOF`) wherever the statement shows one. No opening
+   balance is required in the file: OFX 1.x has no field for one in a bank
+   statement, so Autobook derives it by **chaining** statements (§5). A
+   statement without a closing balance is within the profile; it is admitted
+   with its balance check recorded as not possible.
+3. **Period.** `DTSTART` and `DTEND` are the period the statement itself
+   prints, not its first and last line. A converter that cannot read the
+   period fails, unless the driver supplies it (some statements of a period
+   without transactions print none). A statement **without lines** is valid
+   and is written when it has a closing balance and an end date: it carries
+   the account, its balance and the period, and continues the chain.
+4. **Amounts.** Exact: the driver runs the converter with ofxstatement's
+   `exact_amounts` setting, so a sub-cent value is written as it is instead
+   of rounded, and Autobook rejects it (§5). Converters refuse sub-cent
+   values they read themselves.
+5. **Identity.** Never a placeholder (`UNKNOWN`, an empty `ACCTID`, a bank's
+   name as `BANKID`); a converter that cannot read the identity fails.
+   - A bank account: `STMTRS` with `BANKACCTFROM` — `BANKID` (the BIC where
+     the bank has one), `ACCTID`, `BRANCHID` where it has one, and
+     `ACCTTYPE`. **One identity per account**: a sub-account (a pocket, a
+     savings or deposit account under the same customer) has its own
+     `ACCTID`.
+   - A loan account: `STMTRS` with `ACCTTYPE` `CREDITLINE` and the loan
+     number as `ACCTID`; the debt is a negative balance.
+   - A credit card: `CCSTMTRS` with `CCACCTFROM`, and the issuer in the
+     sign-on's `<FI>` (`ORG`, `FID`), stable across changes of the issuer's
+     legal entity, so one card account stays one source (§4.5).
+6. **Byte-identical re-conversion.** The driver sets `SOURCE_DATE_EPOCH` for
+   every conversion, so `DTSERVER` is that time rather than the time of the
+   run, and converting the same input twice gives the same file and the same
+   checksum. Every converter is deterministic otherwise (line IDs, order,
+   memo).
+7. **Memo format.** Every converter plugin declares `MEMO_FORMAT_VERSION`
+   (an integer), documents its `NAME`/`MEMO` format under that number, and
+   pins it with a golden test, so a change to the format is always a new
+   version. The driver passes it in the producer string (§4.1); `propose`
+   records it with the statement. Because the overlap rule compares memos
+   (§5), a statement whose overlap with an admitted one would fail only
+   because the memo-format version differs is rejected with that reason
+   ("memo format changed from N to M"), not as an unresolved overlap; how
+   such a statement is then admitted is settled with milestone 3a. Without a
+   producer string the version is unknown, and such a statement fails as an
+   ordinary unresolved overlap.
+8. **Line IDs.** Every current converter synthesises its `FITID` (a hash of
+   the line), so every current source is configured with synthesised IDs
+   (§4.5) and goes through the count-aware overlap rule.
+9. **Dates.** `DTPOSTED` and `DTUSER` are dates; a time or time zone, where
+   present, is ignored except for the intraday rule of the balance check
+   (§5).
+
 ### 5. Statement input and admission
 
 A statement is **admitted whole or not at all**. It is rejected, with the
@@ -321,14 +387,45 @@ reason recorded and no line staged, if:
   or not one the configuration lists as that source's statement currencies
   (§4.5), so an admitted statement never contradicts the list the FX-leg gate
   relies on (§7);
-- the lines do not add up to the statement's balances, where it states them:
-  the lines in the balance currency dated after the opening balance's as-of
-  date and up to the closing balance's (`DTASOF`) must sum exactly to closing
-  minus opening. Where the file does not state the as-of dates, the period
-  bounds are used; where the interval cannot be established at all (a
-  balance without any date, or an intraday as-of time on a day with lines
-  **in the balance currency**),
-  the check is recorded as not possible rather than failed;
+- the lines do not reconcile with the closing balance (the **balance
+  check**). The opening balance is derived by **chaining**: it is the latest
+  closing balance (`LEDGERBAL`) of the same source and balance currency, from
+  an admitted statement, whose as-of point is before this statement's. The
+  source's lines in the balance currency after that as-of point and up to
+  this statement's (`DTASOF`) — this statement's lines and those of every
+  admitted statement in between, each line counted once as the overlap rule
+  matched it — must sum exactly to closing minus opening. The check runs
+  after dedup and the overlap rule, so overlapping statements and statements
+  without a closing balance in between are covered.
+  - **A missing statement** is rejected ("previous statement not admitted"):
+    the periods of the admitted statements of the source and currency,
+    together, must cover every day from the opening balance's as-of date to
+    the day before this statement starts, so a gap is caught even when
+    nothing moved in it, wherever in the chain it lies (where this
+    statement's own as-of date lies after its period end, the days in
+    between must be covered too, or its check is recorded as not possible); and a skipped
+    statement whose lines are missing fails the sum ("lines do not
+    reconcile with the previous statement's closing balance"). A rejected
+    file is checked again from the start, so it is admitted on a later run
+    once the missing statement is.
+  - **Out of order:** the check also runs forward. Where the next admitted
+    statement of the source and currency recorded its check as not
+    possible, and this statement makes it possible, this statement's closing
+    balance is its opening, and that check must pass too, or this statement is rejected
+    ("does not reconcile with the next admitted statement"); when it
+    passes, the next statement's check is recorded as run.
+  - **Conflicting balances:** where an admitted statement of the source and
+    currency states a closing balance at the same as-of point, the two
+    must be equal, or the statement is rejected ("conflicting closing
+    balance"), whether or not an older balance exists.
+  - **No predecessor:** a source's first statement in a currency, a
+    statement that ends before the earliest admitted one starts, or a gap
+    the user declares: the check is recorded as not possible rather than
+    failed. So is one whose interval cannot be established (a balance
+    without any date, or an intraday as-of time, at either end, on a day
+    with lines **in the balance currency**). Whether the ledger's balance on
+    the start date may seed a source's first statement, and how a gap is
+    declared, are settled with milestone 3a;
 - its period overlaps an admitted statement in a way the overlap rule cannot
   resolve (proposal 0002 §3.4);
 - for an account whose IDs the configuration declares **bank-supplied**: a
@@ -1853,7 +1950,9 @@ statements(
   checksum,                                    -- PK; of the OFX file
   source_account, producer,                    -- producer string from the driver, or NULL
   period_start, period_end,
-  opening_balance, closing_balance,            -- integer cents, NULL if absent
+  opening_balance, closing_balance,            -- integer cents; the opening is derived by
+                                               -- chaining (§5), NULL without a predecessor;
+                                               -- the closing NULL if the file states none
   balance_currency,                            -- the stated balances' currency
   closing_balance_date,                        -- the closing balance's as-of date (OFX
                                                -- LEDGERBAL DTASOF), which may differ from period_end

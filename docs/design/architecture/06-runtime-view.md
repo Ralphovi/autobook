@@ -106,15 +106,17 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    failure, **holds its source** (proposal 0005 §5: its rows and creates
    into it are held, its closing balances deferred, with no clearing path
    in v1).
-4. Balance check where the statement states balances: the lines **in the
-   balance currency** and within the balance interval sum exactly to
-   closing minus opening, in cents (proposal 0005 §5).
-5. Assign row keys, each including `source_account`. Where the configuration
+4. Assign row keys, each including `source_account`. Where the configuration
    says the line IDs are bank-supplied, the key is the bank's ID. Otherwise the
    ID was synthesised by the converter and is not trusted as an identity: the
    line takes the key `(statement checksum, ordinal)`, and the period-overlap
    rule (proposal 0002 §3.4), matching lines count-aware, decides whether a
    later statement repeats it.
+5. Balance check where the statement states a closing balance, on the matched
+   lines: the opening balance is the latest admitted closing
+   balance of the same source **and balance currency** before it (chaining);
+   the source's lines in that currency within the interval, each counted
+   once, sum exactly to closing minus opening, in cents (proposal 0005 §5).
 6. Record the statement with status `admitted`, together with its producer
    string if the driver gave one; stage its rows.
 
@@ -311,8 +313,9 @@ whole or not at all.
      row writes no posting and moves nothing.
    - Where the statement states a closing balance: the ledger's balance in the
      staged balance currency at the end of the staged closing-balance date (the
-     OFX `LEDGERBAL` as-of date, not necessarily the period end) equals it, minus the statement's lines not yet applied
-     (queued, out of scope, pending transfer). A matched line counts as applied
+     OFX `LEDGERBAL` as-of date, not necessarily the period end) equals it, minus the account's staged lines up to that date not yet
+     applied (queued, out of scope, pending transfer), from every admitted
+     statement, each counted once (proposal 0005 §10.3 step 7). A matched line counts as applied
      only if its matched posting is dated on or before that date; a later line
      matched to a posting dated by that date adds that posting to the expected
      balance. A line not yet
