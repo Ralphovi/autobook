@@ -89,7 +89,7 @@ driver hands over.
 | The review file shows a bare number and the user approves the wrong currency on an account that holds several | Integrity, accidental | Every review row shows its currency; the strict parser rejects a currency that differs from staging |
 | Undo deletes an entry the user wrote | Integrity, accidental | Undo removes an entry only when its `autobook-id` is the proposal ID of a row staged as `create` or `create_split` in that batch **and** the entry is in the owned file; both are asserted first. Nothing is ever written to a matched entry |
 | Autobook changes something the user wrote | Integrity, accidental | Structural: it writes transactions only, into the owned file only, by appending; on undo it removes exact spans; the assertion "no byte before the appended entries changed, and no other file changed" checks it on every apply |
-| An OFX file that is wrong but self-consistent: the conversion dropped a line and the balances still add up, or the file states no balances | Integrity, accidental | Balance check on admission and the closing-balance assertion after writing, both only where the statement states balances; elsewhere only the user's own `balance` assertions. Autobook does not second-guess a well-formed statement. Residual, see 14.4 |
+| An OFX file that is wrong but self-consistent: the conversion dropped a line and the balances still add up, or the file states no balances | Integrity, accidental | Balance check on admission (chained from the previous statement) and the closing-balance assertion after writing, both only where the statement states a closing balance; the both-ways overlap match where an admitted statement covers the same day; for a dropped line that changes the sum, the recheck of a later admitted closing balance whose interval the file fills (it rejects the file and holds the source; a dropped pair that nets to zero is caught only by the overlap match); elsewhere only the user's own `balance` assertions. Autobook does not second-guess a well-formed statement. Residual, see 14.4 |
 | A malformed or inconsistent OFX file | Integrity, accidental | Admission is all or nothing per statement: a parse failure, a line without date, amount or currency, an amount not in whole cents, an unknown account ID, an undeclared currency, a failed balance check or an unresolvable overlap rejects the statement and stages no line of it (exit 7) |
 | A driver or converter plugin that rewrites memos | Integrity, accidental | The memo must arrive unmodified; Autobook cannot verify that. Coverage-drop and LLM-fallback drift gates, and the producer string in the version tuple, are the only defence |
 | A file planted beside the main ledger file runs code when Autobook loads the ledger: Beancount's `load_file` unpickles `.<name>.picklecache` from that directory, and rewrites or deletes it | Integrity and confidentiality, hostile | The reader calls Beancount's uncached loader and never reads, writes or removes a cache file; a test plants one and checks the directory is unchanged. The private loader name is why `beancount` is held below 4 |
@@ -107,7 +107,7 @@ driver hands over.
 | Credential leakage | Confidentiality | Secret Service only; never in config or repo |
 | Over-broad paperless access | Confidentiality | Dedicated paperless user meant to see bill documents only. **[OPEN]** until D0: unowned documents are visible to every paperless user, so this holds only if every other document has an owner |
 | An Apache-2.0 or GPLv3 dependency slips in | Licence, not ledger | Autobook imports `beancount` (GPL-2.0-only) and therefore may import only GPLv2-compatible libraries; it never imports `ofxstatement` (GPLv3). `nox -s licences` in the gate checks every installed runtime distribution; what only a dependency requires may stand as a reviewed, pinned exception (ADR-0005, ADR-0007) |
-| A refusal blocks the user's bookkeeping | Availability | A refusal writes nothing; the ledger is a text file and stays usable in any editor and in Fava; proposals stay pending |
+| A refusal blocks the user's bookkeeping | Availability | A refusal writes nothing (a refused `propose` records only the source holds its admission would raise, proposal 0005 §9.3); the ledger is a text file and stays usable in any editor and in Fava; proposals stay pending |
 | Prompt injection through issue text into the repository's triage bot (mislabel, abusive comment, spend) | Integrity of the issue tracker | The model gets no tools and no token; its answer is validated against the label sets and the priority computed by code; the work is split in two jobs: `classify` holds `contents: read`, `issues: read` and `id-token: write`, calls the model and can write nothing to GitHub, and hands its plan on as an artifact; `apply` holds `contents: read` and `issues: write`, runs no model, treats the plan as untrusted data (only labels from the scheme, at most one of each kind, only `needs-triage` removed, an assignee from the owner table, the bot's own comment), re-reads the issue and skips it if a human set a priority, another run triaged it or its text changed since, sets labels and comment straight again if a write fails, and calls just the label, assignee and comment endpoints; a back-fill's `dispatch` job holds `actions: write` only to start one run per issue, and runs no model; no job holds both `issues: write` and `id-token: write`; the Claude API token is federated, short-lived and accepted only from `main`; a workspace spending limit caps cost (ADR-0003) |
 | Financial data pasted into a public issue repeated by the triage bot, or sent on to its model | Confidentiality | An issue with a checksum-valid IBAN, a credential of a known shape or an account path under a standard top-level account is not sent to the model; reasons that repeat the issue (word runs, numbers, amounts, identifier-like tokens) are withheld, and all reasons are when the model flags financial data; the bot asks for a made-up example (ADR-0003) |
 
@@ -122,14 +122,19 @@ driver hands over.
   never repaired silently. What Fava and common editors do is measured in
   milestone B0.
 - **A wrong but self-consistent statement.** Autobook sees only the OFX file.
-  Where it states no balances, nothing at admission or after writing can detect
-  a missing line.
+  Where it states no closing balance, or its balance agrees, a missing line is
+  detected only where an admitted statement covers the same day (the both-ways
+  overlap match) or a later admitted closing balance spans the file's days
+  (its recheck at admission, or its closing-balance assertion after writing,
+  proposal 0005 §5 and §10.3 step 7); elsewhere only the user's own `balance`
+  assertions can detect it.
 - **A matched entry edited afterwards.** Its claim is kept as an orphaned claim,
   which queues later lines until the user resolves it; this costs a manual step.
 - **A remote model backend sees allowlisted business-name tokens, account
   indices, amounts and signs.** Accepted when the user opts in; shown to the
   user exactly; avoided by the default local backend or no-AI mode.
-- **Accounts without statement balances** have no admission-time integrity check.
+- **Accounts without statement balances** have no admission-time balance check;
+  only the both-ways overlap match, where their statements overlap.
   Visible in coverage reports.
 - **Issue text sent to the triage bot's model provider.** Title and description of
   each public issue go to Anthropic's API unless they hold a checksum-valid IBAN, a

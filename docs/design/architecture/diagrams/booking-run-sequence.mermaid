@@ -11,17 +11,19 @@ sequenceDiagram
 
     D->>D: get the statement, convert it to OFX (outside Autobook)
     D->>A: autobook propose FILE…
-    A->>A: parse OFX, admit each statement whole or not at all
     A->>L: read coa, corpus, existing
     L->>F: load the main file and its includes
     L-->>A: contracts
-    A->>A: normalise, dedup, correlate (transfers, match_existing)
+    A->>A: parse OFX; admit each statement whole or not at all (identity, currencies, dedup, overlap, balance check)
+    A->>A: normalise, correlate (transfers, match_existing)
     A->>PL: bill metadata for the batch window
     A->>A: link bills, classify, disposition, batch gate, version gate
-    alt a statement is rejected at admission
-        A-->>D: exit 7, reason per file, nothing staged from that statement
-    else batch gate or version gate refuses
-        A-->>D: exit 3, nothing written
+    alt batch gate or version gate refuses
+        A->>S: record only the source holds admission would raise
+        A-->>D: exit 3, nothing else written
+    else a statement is rejected at admission (the gates pass)
+        A->>S: record the rejection and any source hold it raises; stage the other statements' proposals
+        A-->>D: exit 7, reason per file, no line staged from that statement
     else rows to review
         A->>S: stage proposals
         A-->>D: exit 0
@@ -37,7 +39,7 @@ sequenceDiagram
         A->>L: apply-in with the approved rows
         L->>F: 1 read, SHA-256 of every file (owned file not included or root names differ is exit 4)
         L->>L: 2 filter, drop rows whose proposal ID is in the ledger and matched rows whose applied_entry is still present
-        L->>L: 3 check each row (accounts open, currency, exact zero sum), a failing row is queued
+        L->>L: 3 check each row (no held source on any leg, accounts open, currency, exact zero sum), a failing row is queued
         alt only matched rows
             L->>F: skip render, journal and exchange; load again, steps 6 and 7 against the fresh load
         else created rows

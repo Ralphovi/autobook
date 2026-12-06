@@ -161,8 +161,13 @@ job (section 5.4).
   balance, and per line the ID, date, amount, name and memo.
 - **The memo must arrive unmodified.** Normalisation is Autobook's (the
   normaliser, below), never the converter's.
-- The driver may pass a **producer string** per file, for example the converter
-  plugin's name and version. It is recorded with the statement and is part of
+- The files follow the **OFX profile** (proposal 0005 §4.6): the OFX 1.0.2
+  header with ofxstatement's body, the closing balance wherever the statement
+  shows one, the period the statement prints, exact amounts, a real account identity (cards as `CCSTMTRS` with the
+  issuer in `<FI>`, loans as `CREDITLINE`), byte-identical re-conversion and a
+  versioned memo format.
+- The driver may pass a **producer string** per file: the converter plugin's
+  name, version and memo-format version. It is recorded with the statement and is part of
   the version tuple (section 8.3): a changed producer string means a converter
   was updated, which can change every memo without any Autobook code changing.
 - The **configuration** binds a file to the ledger. Per source it names the
@@ -202,10 +207,17 @@ recorded and no line staged, if:
   investment statement, from S2, the source's clearing accounts replace both
   checks (proposal 0005 §5, §18.2);
 - it is an investment statement, which v1 cannot parse (proposal 0005 §18);
-- the lines do not add up to the statement's balances, where it states them
-  (the **balance check**);
-- its period overlaps an admitted statement in a way the overlap rule cannot
-  resolve (proposal 0002 §3.4).
+- the lines do not reconcile with the closing balance (the **balance
+  check**, after dedup and the overlap rule): the opening balance is the
+  latest admitted closing balance of the same source and currency before it
+  that can anchor the interval (**chaining**), and the lines in between (within its period its own, before
+  and after it the admitted statements', each counted once) must add up; a gap in the
+  periods before the statement or a skipped statement is rejected until the
+  missing statement is admitted (a gap after its period end, up to a later
+  closing-balance date, defers its check instead), and a failed recheck of
+  another statement holds the source (proposal 0005 §5);
+- it overlaps an admitted statement, on the days both cover (proposal 0005
+  §5), in a way the overlap rule cannot resolve (proposal 0002 §3.4).
 
 Every statement gets a `statements` row, keyed by the checksum of the OFX file,
 so handing over a file that was already **admitted** changes nothing. A
@@ -214,12 +226,15 @@ reason, and is checked again from the start when it is handed over again: a
 rejection for a reason outside the file (an account ID missing from the
 configuration) must not block the file for good. `propose` exits
 with code 7 and reports the reason per file. Other statements in the same call
-are admitted on their own merits.
+are admitted on their own merits. Where the batch or version gate refuses the
+run, it exits 3 instead and keeps only the source holds (proposal 0005 §9.3).
 
-Where a statement states no balances, the balance check is not possible, and
+Where a statement states no closing balance or has no predecessor, the
+balance check is not possible, and
 coverage reports show which accounts are protected by it and which are not
-(proposal 0002 §3.3). **[OPEN]**: the staging schema of proposal 0005 §11 has no
-column for this; the balances themselves are `NULL` when absent.
+(proposal 0002 §3.3). The outcome is staged per statement
+(`balance_check`, `balance_check_reason`); the balances themselves are `NULL`
+when absent.
 
 **Dedup** assigns each line its key. Every key includes `source_account`. The
 configuration says, per source, whether the line IDs are bank-supplied. A
@@ -228,7 +243,9 @@ the converter (ofxstatement hashes date, memo and amount, so two identical card
 payments on one day collide) and is not trusted as an identity: the key is
 `(source_account, statement checksum, line ordinal)`, and the period-overlap
 rule decides whether a later statement repeats the line. The overlap rule's line
-matching is **count-aware** on `(post_date, amount, currency, raw_memo)`: two
+matching is **count-aware** on `(post_date, amount, currency, name, raw_memo)`
+(where the IDs are bank-supplied, the both-ways match of proposal 0005 §5
+matches on the bank's ID instead): two
 identical lines in the overlap need two identical staged lines, and the same
 number in another currency is a different line. A reused line keeps its one
 proposal and is recorded for every statement it appears in
@@ -794,8 +811,9 @@ apply and in the read-back, rather than be the only candidate (proposal 0005
 
 Decides whether anything is written at all: coverage below a rolling baseline,
 LLM-fallback spike, unusual share of rarely used accounts, a changed version
-tuple, paperless unreachable. Any of these writes nothing; the command exits
-with code 3 and the reason, and notifying the user is the driver's job. The
+tuple, paperless unreachable. Any of these writes nothing (except that a
+refused `propose` still records the source holds its admission would raise,
+proposal 0005 §9.3); the command exits with code 3 and the reason, and notifying the user is the driver's job. The
 ledger is a text file and stays usable. Proposals stay pending.
 
 A file that does not parse is no longer a batch-gate matter: the statement is
@@ -949,18 +967,21 @@ of proposal 0002 §7.
 statements(checksum PK,                   -- of the OFX file
            source_account, producer,      -- producer string from the driver, or NULL
            period_start, period_end,
-           opening_balance, closing_balance,  -- integer cents, NULL if absent
+           period_start_time, period_end_time,  -- DTSTART's/DTEND's times where not midnight, else NULL (coverage, proposal 0005 §5)
+           opening_balance, closing_balance,  -- integer cents; opening chained from the previous statement (proposal 0005 §5), NULL without one
            balance_currency, closing_balance_date,  -- the balances' currency; the closing balance's as-of date (LEDGERBAL DTASOF)
+           closing_balance_time,          -- its time of day if DTASOF carries one other than midnight, else NULL
            statement_currency,            -- the declared currency (CURDEF), for the FX-leg gate (proposal 0005 §7)
            ofx_identity,                  -- the qualified OFX identity admitted; a remap is refused (proposal 0005 §7)
            status, reason,                -- admitted | rejected; why rejected
+           balance_check, balance_check_reason,  -- passed | not_possible, and why not (proposal 0005 §5)
            admitted_ts)                   -- time of the admission decision
 
 proposals(source_account, line_key,       -- PK (source_account, line_key)
           statement_checksum,
           proposal_id,                    -- AB- + ULID; autobook-id on created entries only
           post_date, amount, currency,
-          raw_memo, normalised_memo,
+          name, raw_memo, normalised_memo,  -- name: the OFX NAME, for the overlap tuple (proposal 0005 §5)
           disposition, queue_reason,
           proposed_account, confidence, method, rule_id,  -- method: rule | knn | llm
           approved_account,               -- create only: the destination as saved; what apply books
@@ -980,7 +1001,8 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
           doc_id, doc_match, doc_candidates,  -- proposal 0002: linked bill, linked|weak|ambiguous|none, count
           classifier_version, normaliser_version, ts)
 
-correction_holds(hold_id PK, ofx_identity, checksum, ts)  -- a rejected cash correction's source hold; no clearing path in v1/S1; full shape: proposal 0005, open question
+correction_holds(hold_id PK, kind,       -- a source hold: cash_correction | balance_conflict (proposal 0005 §5)
+                 ofx_identity, checksum, other_checksum, ts)  -- other_checksum: the admitted statement a recheck or balance conflicted with; no clearing path in v1/S1; full shape: proposal 0005, open question
 
 clearing_accounts(account PK, source_account, currency, state)  -- every clearing account ever configured; active | retired (proposal 0005 §7)
 
@@ -1134,7 +1156,10 @@ hand-over is clear; none of it is Autobook code.
 The driver does what Autobook does not (proposal 0005 §1):
 
 1. gets a statement from the bank or from a document store;
-2. converts it to OFX with ofxstatement;
+2. converts it to OFX with ofxstatement, so that the file meets the OFX profile
+   (proposal 0005 §4.6): it sets `SOURCE_DATE_EPOCH` and ofxstatement's
+   `exact_amounts` for every conversion, and supplies the period where a
+   statement prints none;
 3. decides when to run;
 4. calls Autobook's commands (section 5.5) and reads their exit codes and
    `--json` output;
@@ -1148,7 +1173,7 @@ What the driver hands over (proposal 0005 §4.1):
 | In | Notes |
 |----|-------|
 | One or more OFX files | To `autobook propose`. Parsed by Autobook's own parser. The memo must arrive unmodified. |
-| Optionally, a producer string per file | For example the plugin name and version. Recorded with the statement and part of the version tuple. |
+| Optionally, a producer string per file | The plugin's name, version and memo-format version (`MEMO_FORMAT_VERSION`). Recorded with the statement and part of the version tuple. |
 | The saved review file | To `autobook decide` or `autobook apply`. |
 
 What it gets back: an exit code, `--json` output on standard output, and the
@@ -1193,11 +1218,11 @@ Exit codes (proposal 0005 §4.3):
 | 0 | Done | as the command says |
 | 1 | Nothing to do | nothing |
 | 2 | Usage or configuration error | nothing |
-| 3 | The batch gate or the version gate refused | nothing |
+| 3 | The batch gate or the version gate refused | nothing, except the source holds a refused `propose` records (proposal 0005 §9.3) |
 | 4 | The ledger is not writable as expected: the owned file is not included, its root-name options differ from the main file's, a ledger file changed during the run, another Autobook run holds the writer lock — or a **conflict**: the owned file was saved, or its permissions changed, during the write | nothing, in a refusal. In a conflict, staging records nothing as applied, but the entries may still be in the ledger (a save that kept them, such as an edited narration, stays at the owned path): the user's saved version is at the owned path, every displaced version is kept as a file beside the journal, and `autobook status` names them; the driver reports a conflict for the user to resolve, not a clean refusal, and must not retry until `autobook status` shows it resolved |
 | 5 | The review file did not parse; the line number is on standard error | nothing |
 | 6 | The read-back or an assertion failed; no row of the batch was committed | nothing of Autobook's remains: the owned file holds its previous content again. A change to another included file that caused the failure is someone else's edit and is left as it is. If the batch was exchanged in, the previous file was restored and the rejected batch is kept as a pre-image beside the owned file and recorded in staging; a matched-only batch wrote nothing, so there is nothing to restore and no pre-image |
-| 7 | A statement was rejected at admission; the reason is reported per file | nothing staged from that statement |
+| 7 | A statement was rejected at admission; the reason is reported per file | no line staged from that statement; its rejection and any source hold it raises are recorded (proposal 0005 §5); the other statements of the call proceed |
 
 The numbering is fixed when the first command that returns 3–7 lands.
 
