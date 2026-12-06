@@ -410,8 +410,9 @@ reason recorded and no line staged, if:
     once the missing statement is.
   - **Out of order:** the check also runs forward. Where the next admitted
     statement of the source and currency recorded its check as not
-    possible, and this statement makes it possible, this statement's closing
-    balance is its opening, and that check must pass too, or this statement is rejected
+    possible, and this statement makes it possible (by its closing balance,
+    or by filling a gap in the periods), that check is run with its opening
+    balance derived as above, and it must pass too, or this statement is rejected
     ("does not reconcile with the next admitted statement"); when it
     passes, the next statement's check is recorded as run.
   - **Conflicting balances:** where an admitted statement of the source and
