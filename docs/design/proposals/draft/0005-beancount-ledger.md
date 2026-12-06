@@ -238,12 +238,33 @@ starts an editor or another program.
 | `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` — except a batch holding an S1 trade create, whose confirmation `--yes` cannot bypass (§18.1): non-interactively it refuses without writing | **write** |
 | `autobook resolve BATCH --keep-current` | Clear an interrupted batch's journal while keeping the user's version of the owned file; check each row against the ledger as it stands (§10.4); `--dry-run` lists only | writes staging and the journal directory, never the ledger |
 | `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |
-| `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed. | read |
+| `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed, and the **coverage** of every source account (below). | read |
 | `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |
 | `autobook trial backtest …` | Rolling-origin backtest (§9.1) | read |
 | `autobook trial mine` | Mine rule candidates from history (proposal 0004) | read |
 | `autobook trial accept` | Record this trial's version tuple for production | none |
 | `autobook rules cluster` · `test RULE` · `accept RULE` | Cluster unresolved rows; score a candidate rule against history; add a scored rule to the rules file | read |
+
+**Coverage** (proposal 0002 §3.3) is the part of `autobook status` that
+shows which accounts the balance check protects. It reads the configured
+sources and their statement currencies (§4.5), `statements`,
+`proposals` and `correction_holds` (§11), and lists, per source account and per currency
+the source's statements carry (§5, *Overlap is judged per currency*), the
+admitted statements carrying it in coverage order, each with its covered
+days. Under one currency only, its `balance_currency` where it carries
+it, else its `CURDEF`, a statement also shows its
+balance check (`passed` and its anchor, or `not_possible` and the reason,
+§5) and its last recorded assertion (`asserted`, or `deferred` with its
+reason and batch, §10.3 step 7, or none yet); under any other currency it
+carries it is shown as unchecked. Every day not covered from the
+earlier of the earliest covered day of a currency and the account's
+earliest staged line in it (as step 7 counts coverage) through the latest of its covered days
+and of the dates of its statements' closing balances in that currency is
+shown as a **gap**,
+read from the stored coverage, whatever the recorded reasons say. A
+configured source or currency with no admitted statement that states a
+dated closing balance in it is listed as **unprotected**, and every hold
+in force is shown against each source it covers. It reruns no check.
 
 #### 4.3 Exit codes
 
@@ -271,7 +292,7 @@ Account paths are lists of components.
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates in a date window for every searched account (a source account and, for a transfer, each destination leg), each with its **claim key** (§8.2: the entry's `autobook-id` if it has one, else its content hash), its content hash and its review fingerprint (§18.1, what approvals bind to), **claim-blind**: the pipeline applies claims for ordinary matching, and the trade screens of §18.1 see claimed entries too. For every source account **and every searched destination leg into one of the user's accounts** (an unimported one included), also the raw material of §7's **amount-independent transfer screen** in each line's window: every movement **in each searched account's own sign and currency** (the row's net movement in that account: a credit in the destination of a debit line) at any amount, in an entry carrying an `autobook-id`, as a **list of occurrences** (each
 with its `autobook-id`, review fingerprint and the ID's ledger-wide count,
 so a copied entry is never collapsed into one) — raw and claim-blind; the reader does not decide an entry's origin: the pipeline joins the IDs to staging (which source line's row created it) and applies the account-and-currency claims, "not yet matched there", before it captures the review baseline and when it rebuilds it, so the review shows and binds the same set apply checks. For every settlement account, also its **settlement-window evidence**: every entry in the window that moves the settlement account — trade evidence or ordinary — at any amount, claim-blind, independent of the exact-match filter (§18.1's settlement screen). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag, exactly as §18.1 defines it ("What other lines may not take"), evaluated on typed inputs the pipeline passes in (the clearing accounts recorded for each source, active and retired, and the known currencies), never by reading staging itself, so the pipeline needs no commodity directives. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a match how it was decided and its canonical identity; for a trade create its expected clearing account; and **every check input** apply, read-back and recovery need, so the writer never reads staging: the approval baselines the review showed (§18.1, an empty set distinct from none), the per-leg FX gate results and the gate's inputs (§7), the clearing-account registry (§7), the claims and claim fingerprints the screens rely on (§8.2), the holds in force (§5, §8.2) and the closing-balance inputs of step 7 (§10.3). All of them are journaled. The field-by-field list is fixed by the `apply-in` specification before the writer is built (§16). From S2 and FX also units, commodity with its original typed identifier, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results. |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a match how it was decided and its canonical identity; for a trade create its expected clearing account; and **every check input** apply, read-back and recovery need, so the writer never reads staging: the approval baselines the review showed (§18.1, an empty set distinct from none), the per-leg FX gate results and the gate's inputs (§7), the clearing-account registry (§7), the claims and claim fingerprints the screens rely on (§8.2), the holds in force (§5, §8.2) and the closing-balance inputs of step 7 (§10.3). All of them are journaled. The field-by-field list is fixed by the `apply-in` specification before the writer is built (§16). From S2 and FX also units, commodity with its original typed identifier, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results, for each closing balance step 7 reached, keyed by its statement's checksum (which `apply-in` passes with every closing balance), `asserted`, `failed` or `deferred` with its reason (§10.3 step 7). |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN and any declared `ofx-secid:` of every declared commodity. |
 
 #### 4.5 Configuration
@@ -595,6 +616,25 @@ reason recorded and no line staged, if:
     recorded as not possible rather than failed. Whether the ledger's
     balance on the start date may seed a source's first statement, and how
     a gap is declared, are settled with milestone 3a;
+  - **Recording the check.** Every admitted statement records how its
+    balance check ended, in `statements` (§11); a rejected statement
+    records none. `passed` names the **anchor**: the admitted statement
+    whose closing balance was the opening (for a periodless source, the
+    predecessor). `not_possible` gives exactly one reason, the first
+    that applies in this order: `no_closing_balance` (the statement
+    states none), `undated_balance` (its closing balance has no usable
+    date), `no_predecessor` (no admitted end-of-day closing balance can
+    anchor it, *No predecessor*), `uncovered_day` (a day of the interval,
+    or after the period end up to the as-of date, is not covered). A
+    recheck (*Out of order*, *A missing statement*) overwrites the record
+    in the same transaction that admits the statement causing it, so the
+    record always describes the check as it would run now. Milestone 3a
+    adds the reasons for a declared gap and for a ledger-seeded first
+    statement when it settles them; until then no other value is
+    written. One record per statement suffices because a v1 statement
+    states balances in one currency (above); S2, if it allows an
+    investment statement one cash balance per currency (§18.2), records
+    one outcome per currency;
 - it overlaps an admitted statement in a way the overlap rule cannot
   resolve (proposal 0002 §3.4); two statements overlap on the days both
   **cover** (above), not on their printed periods, per currency as
@@ -1782,6 +1822,31 @@ check, changes nothing, staging included.
      before summing, so a line two overlapping statements share is counted
      once — never deduplicated by date, amount and memo, which would collapse
      two legitimate identical payments.
+   - **Recording the assertion.** `apply-out` gives, for every closing
+     balance passed in `apply-in` that step 7 reached, keyed by its
+     statement's checksum, `asserted`,
+     `failed` (the batch rolls back, step 8; the balances after it are not
+     evaluated and are absent) or `deferred` with **one**
+     reason: the first that applies in this order, which is the order the
+     writer evaluates them in: `hold` (the first rule of this step, a
+     correction or `balance_conflict` hold covers the account),
+     `undated_balance` (the closing balance has
+     no usable as-of date), `uncovered_history` (the account's history in
+     `balance_currency` is not covered), `candidate` (an unapplied line has
+     a candidate, a copy of an entry included, also where a counterpart
+     posting's own line is still unapplied), `settlement_evidence` (a line
+     without a candidate faces settlement evidence, §18.1),
+     `counterpart_span` (a counterpart posting's span is not covered). The
+     other conditions may hold as well; the record names the first, and
+     the assertion runs once none does. The coverage report shows holds in
+     force from `correction_holds`, not from this record, which changes
+     only when a batch passes the statement.
+     Staging records them per statement (`assertion`,
+     `assertion_reason`, `assertion_batch`, §11) in the same transaction
+     that marks the rows applied, in apply and in recovery alike; a batch
+     rolled back or refused records nothing, and a statement no batch
+     passed keeps its last record. A `failed` result is therefore never
+     staged; it is reported with the rolled-back batch.
    - Every kept pre-image, this batch's included, still has its recorded hash.
      Checked **last**, after every other assertion and immediately before
      the staging commit, so a displaced save during the other checks is
@@ -2215,8 +2280,18 @@ statements(
                                                -- kept also for a statement with no lines or
                                                -- balances; the FX-leg gate reads it (§7)
   status, reason, admitted_ts,                 -- admitted|rejected
-  balance_check, balance_check_reason          -- passed | not_possible, and why not; updated
-                                               -- when a later statement makes it possible (§5)
+  balance_check,                               -- admitted only: passed | not_possible (§5,
+                                               -- *Recording the check*); updated by every recheck
+  balance_check_reason,                        -- not_possible: no_closing_balance |
+                                               -- undated_balance | no_predecessor | uncovered_day
+  balance_anchor,                              -- passed: the checksum of the statement whose
+                                               -- closing balance was the opening; else NULL
+  assertion,                                   -- the last committed apply or recovery that passed
+                                               -- this statement's closing balance (§10.3 step 7):
+                                               -- asserted | deferred; NULL until then
+  assertion_reason,                            -- deferred: the first reason in step 7's order
+                                               -- (§10.3 step 7, *Recording the assertion*)
+  assertion_batch                              -- the batch that recorded the assertion
 )
 
 proposals(

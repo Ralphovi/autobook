@@ -250,9 +250,13 @@ run, it exits 3 instead and keeps only the source holds (proposal 0005 §9.3).
 Where a statement states no closing balance or has no predecessor, the
 balance check is not possible, and
 coverage reports show which accounts are protected by it and which are not
-(proposal 0002 §3.3). The outcome is staged per statement
-(`balance_check`, `balance_check_reason`); the balances themselves are `NULL`
-when absent.
+(proposal 0002 §3.3). The outcome is staged per statement: `passed` with
+the anchor statement whose closing balance was the opening, or
+`not_possible` with one reason from a fixed list (proposal 0005 §5,
+*Recording the check*); the balances themselves are `NULL` when absent.
+Apply records each closing-balance assertion beside it, `asserted` or
+`deferred` with its reason (proposal 0005 §10.3 step 7). The coverage
+report is part of `autobook status` (proposal 0005 §4.2).
 
 **Dedup** assigns each line its key. Every key includes `source_account`. The
 configuration says, per source, whether the line IDs are bank-supplied. A
@@ -993,7 +997,10 @@ statements(checksum PK,                   -- of the OFX file
            statement_currency,            -- the declared currency (CURDEF), for the FX-leg gate (proposal 0005 §7)
            ofx_identity,                  -- the qualified OFX identity admitted; a remap is refused (proposal 0005 §7)
            status, reason,                -- admitted | rejected; why rejected
-           balance_check, balance_check_reason,  -- passed | not_possible, and why not (proposal 0005 §5)
+           balance_check, balance_check_reason,  -- passed | not_possible, and the reason (proposal 0005 §5)
+           balance_anchor,                -- passed: the statement whose closing balance was the opening
+           assertion, assertion_reason,   -- asserted | deferred, and why, from the last committed apply
+           assertion_batch,               -- or recovery that passed it (proposal 0005 §10.3 step 7)
            admitted_ts)                   -- time of the admission decision
 
 proposals(source_account, line_key,       -- PK (source_account, line_key)
