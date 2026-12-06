@@ -53,7 +53,9 @@ What ends a run early, and what it leaves behind:
 - A statement rejected at admission gives exit code 7 and the reason per file.
   Nothing of that statement is staged.
 - A refusal by the batch gate or the version gate gives exit code 3 and writes
-  nothing (6.8). Proposals stay pending.
+  nothing (6.8), except that a refused `propose` still records the source holds
+  its admission would raise (correction markers, conflicting closing balances,
+  failed rechecks; proposal 0005 §9.3). Proposals stay pending.
 - A review file that does not parse gives exit code 5 with a line number.
   Nothing is recorded and nothing is booked.
 - `autobook pending` exits 1 when there is nothing to review, so the driver can
@@ -111,19 +113,39 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    ID was synthesised by the converter and is not trusted as an identity: the
    line takes the key `(statement checksum, ordinal)`, and the period-overlap
    rule (proposal 0002 §3.4), matching lines count-aware, decides whether a
-   later statement repeats it.
-5. Balance check where the statement states a closing balance, on the matched
-   lines: the opening balance is the latest admitted closing
-   balance of the same source **and balance currency** before it (chaining);
-   the source's lines in that currency within the interval, each counted
-   once, sum exactly to closing minus opening, in cents (proposal 0005 §5).
+   later statement repeats it. For every source, whatever its line IDs, over
+   whole days an admitted statement also covers in a currency, the lines
+   must match both ways (proposal 0005 §5).
+5. Balance check where the statement states a closing balance, on the
+   matched lines (a day not covered before its period start rejects it, as
+   a missing statement; one after its period end makes the check not
+   possible): the opening balance is the latest admitted closing balance of the
+   same source **and balance currency** before it that can anchor the
+   interval (chaining);
+   the lines in that currency within the interval (within its period its
+   own, before and after it the admitted statements', each counted once) sum exactly
+   to closing minus opening, in cents. Whether or not this statement states
+   a closing balance, every admitted statement of the
+   source and currency whose check this statement changes (one that becomes
+   possible, or whose opening balance or interval now includes this
+   statement) is checked again, in date order; a failing sum rejects this
+   statement and holds the source. So does an end-of-day closing balance
+   for the same date as an admitted one's but different, with or without a
+   predecessor; that conflict is checked, like the correction markers, for
+   every readable statement of the file, even in a file an earlier step
+   rejects. Before this, a bank, card or settlement statement whose
+   closing balance is dated before its period starts, or with a line dated
+   after that as-of date, is rejected (proposal 0005 §5).
 6. Record the statement with status `admitted`, together with its producer
-   string if the driver gave one; stage its rows.
+   string if the driver gave one; stage its rows. These writes are committed
+   only once the batch and version gates pass; a refusal (exit 3) keeps only
+   the source holds (6.8).
 
 Any failure in 2–5 — including an overlap the rule cannot resolve — rejects
 that statement only: it is recorded with status `rejected` and the reason, no
 line of it is staged, and the command reports exit code 7 with the reason per
-file.
+file — unless the batch or version gate refuses the run, which then exits 3
+and keeps only the source holds (6.8).
 
 Autobook does not second-guess a well-formed statement. Fetching the original
 document, verifying it against its source, running the converter and removing
@@ -262,7 +284,10 @@ whole or not at all.
    Drop `match_existing` rows that already have an `applied_entry` still
    present in the ledger. A matched row approved for the first time has only a
    `matched_entry` and goes on to step 3.
-3. **Check each row.** Both accounts are open on its date; its currency is
+3. **Check each row.** Neither its source nor, for a create, any account
+   it posts to belongs to a held source (a correction or balance-conflict hold, proposal 0005 §5);
+   a held row is queued with the hold as its reason, even when approved.
+   Both accounts are open on its date; its currency is
    declared on the source account and allowed on the other; its postings are in
    whole cents and sum to exactly zero; no posting but the source posting is in
    the source account. For a matched row, the search is run
@@ -311,16 +336,27 @@ whole or not at all.
    - The balance of every account the batch wrote postings to moved by exactly
      the sum of those postings, and no other account's balance moved. A matched
      row writes no posting and moves nothing.
-   - Where the statement states a closing balance: the ledger's balance in the
+   - Where the statement states a closing balance with a usable as-of date
+     (one without is never asserted, proposal 0005 §10.3 step 7): the ledger's balance in the
      staged balance currency at the end of the staged closing-balance date (the
      OFX `LEDGERBAL` as-of date, not necessarily the period end) equals it, minus the account's staged lines up to that date not yet
      applied (queued, out of scope, pending transfer), from every admitted
-     statement, each counted once (proposal 0005 §10.3 step 7). A matched line counts as applied
+     statement, each counted once, with the counterpart and date-crossing
+     adjustments of proposal 0005 §10.3 step 7. A matched line counts as applied
      only if its matched posting is dated on or before that date; a later line
      matched to a posting dated by that date adds that posting to the expected
      balance. A line not yet
-     applied that has any match candidate may already be in the ledger; then the
-     assertion is deferred for that statement and reported, not failed.
+     applied that has any match candidate may already be in the ledger, or
+     the cutoff is intraday on a day with postings in that currency, or
+     the time after the period end (`DTEND`, with its time) up to the
+     closing balance's cutoff, or any
+     day from the account's earliest admitted statement or staged line in
+     the balance currency to the day before that date (and that date itself
+     where its cutoff is end of day, after the period end, or on a day the
+     statement starts at a time), are not yet
+     covered by admitted statements in that currency, or the source is held
+     (proposal 0005 §5); then the assertion is deferred for that
+     statement and reported, not failed.
    - Every kept pre-image, this batch's included, still has its recorded hash.
      Checked **last**, after every other assertion and immediately before
      the staging commit, so a displaced save during the other checks is
@@ -520,8 +556,9 @@ file.
 
 ## 6.8 Refusal
 
-A refusal writes nothing — not to the ledger, and no row is marked applied —
-and gives the specific reason on standard error and in the `--json` output.
+A refusal writes nothing — not to the ledger, and no row is marked applied;
+the one write is that a `propose` refused with exit code 3 still records the
+source holds its admission would raise (proposal 0005 §9.3) — and gives the specific reason on standard error and in the `--json` output.
 There are two kinds:
 
 | Exit code | Refused by | Example reasons |
