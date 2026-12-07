@@ -14,7 +14,7 @@ name: Issue priority
 # and only starts one run of this workflow per issue (actions: write), so every issue is
 # triaged in its own concurrency group.
 #
-# An issue holding a checksum-valid IBAN, a credential of a known shape or a GnuCash
+# An issue holding a checksum-valid IBAN, a credential of a known shape or a ledger
 # account path is not sent to the model at all: the classify job checks for them before
 # any call, plans only `needs-triage` and a request to replace the data, and the issue is
 # triaged again after the edit.

@@ -8,19 +8,25 @@ body:
   - type: markdown
     attributes:
       value: |
-        Autobook's scope is **destination-account assignment for irregular
-        transactions**. Everything structural stays in GnuCash: where GnuCash
-        ships an assistant that does the job, Autobook detects the need and hands
-        off rather than reimplementing. Reconciliation, chart-of-accounts
-        creation, recurring bookings, and loan amortisation are already settled
-        this way.
+        Autobook's scope is **OFX statements in, transactions out**: it assigns a
+        destination account to each statement line, and after you review the
+        proposals it writes the approved lines to one file of your Beancount
+        ledger that it owns. Everything else stays with you, your ledger, Fava or
+        the driver (the separate project that fetches and converts statements and
+        decides when to run): the chart of accounts, commodities, balance
+        assertions, prices, and every transaction that does not come from a
+        statement line. Where one of those already does the job, Autobook hands
+        off rather than reimplementing.
 
-        Securities transactions and splits denominated in a currency other than
-        the account's are permanently out of scope. The design is
-        [proposal 0001](https://github.com/Ralphovi/autobook/blob/main/docs/design/proposals/draft/0001-gnucash-auto-booking-pipeline.md)
-        as amended by
-        [proposal 0002](https://github.com/Ralphovi/autobook/blob/main/docs/design/proposals/draft/0002-document-driven-booking-via-paperless.md),
-        described in
+        Securities and foreign currency are in scope, in phases
+        ([ADR-0006](https://github.com/Ralphovi/autobook/blob/main/docs/design/adr/0006-securities-and-foreign-currency-in-scope.md)).
+        The design is
+        [proposal 0005](https://github.com/Ralphovi/autobook/blob/main/docs/design/proposals/draft/0005-beancount-ledger.md),
+        with
+        [proposal 0002](https://github.com/Ralphovi/autobook/blob/main/docs/design/proposals/draft/0002-document-driven-booking-via-paperless.md)
+        and
+        [proposal 0004](https://github.com/Ralphovi/autobook/blob/main/docs/design/proposals/draft/0004-rules-first-mined-from-history.md)
+        as it lists them, described in
         [docs/design/architecture/](https://github.com/Ralphovi/autobook/tree/main/docs/design/architecture).
         Read them before opening — the proposals also record alternatives already
         rejected, so they need not be relitigated.
@@ -42,7 +48,7 @@ body:
       required: true
 
   - type: textarea
-    id: gnucash
+    id: handoff
     attributes:
-      label: Does GnuCash already do this?
-      description: If a GnuCash feature or assistant covers part of it, say which — a handoff may be the right answer instead.
+      label: Does the ledger, Fava or the driver already do this?
+      description: If Beancount, Fava or the driver covers part of it, say which — a handoff may be the right answer instead.
