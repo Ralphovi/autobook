@@ -1,58 +1,81 @@
+---
+config:
+  fontFamily: sans-serif
+  sequence:
+    messageFontFamily: sans-serif
+    messageAlign: left
+---
 %% Runtime — one booking run (section 6.1)
 %% Diagrams as code. Render with any Mermaid renderer.
+%% messageAlign left: a step's text starts at its own lifeline and stays inside the Autobook box.
+%% sans-serif for both: Mermaid measures message text in messageFontFamily but draws it in
+%% fontFamily; when the two differ, an arrow runs through the last line of a long message.
 sequenceDiagram
     actor U as User
-    participant D as Driver (separate project)
-    participant A as Autobook commands
-    participant PL as paperless-ngx
-    participant S as Staging
-    participant L as Ledger package
+    participant D as Driver<br/>(separate project)
+    box Autobook
+        participant A as Autobook<br/>commands
+        participant L as Ledger package
+        participant S as Staging
+    end
     participant F as Ledger files
+    participant PL as paperless-ngx
 
-    D->>D: get the statement, convert it to OFX (outside Autobook)
+    D->>D: get the statement, convert it to OFX<br/>(outside Autobook)
     D->>A: autobook propose FILE…
+    A->>A: check the arguments, before any file is read<br/>and before the lock (a malformed one is exit 2, nothing written)
+    A->>A: take the writer lock, held until staging is updated<br/>(a run that cannot take it is exit 4, nothing written)
+    A->>A: look for a batch journal: propose never recovers one,<br/>it refuses with exit 4 while one exists, staging unchanged
+    A->>A: check kept pre-images<br/>(a changed or missing one is exit 4, staging unchanged)
+    A->>A: read each OFX file once, into memory
     A->>L: read coa, corpus, existing
     L->>F: load the main file and its includes
     L-->>A: contracts
-    A->>A: parse OFX; admit each statement whole or not at all (identity, currencies, dedup, overlap, balance check)
-    A->>A: normalise, correlate (transfers, match_existing)
+    A->>A: parse OFX, then admit each statement whole or not at all<br/>(identity, currencies, line keys, dedup, overlap, balance check)
+    A->>A: normalise, recognise trade lines, search existing entries<br/>(match_existing in the source account, provisional until the FX-leg gate)
     A->>PL: bill metadata for the batch window
-    A->>A: link bills, classify, disposition, batch gate, version gate
+    A->>A: link bills, classify, FX-leg gate, then pair transfers,<br/>choose sides and reserve, disposition
+    A->>A: batch gate, version gate
     alt batch gate or version gate refuses
-        A->>S: record only the source holds admission would raise under the last validated configuration (balance conflicts only against statements admitted before this call)
+        A->>S: record only the source holds admission would raise<br/>under the last validated configuration (balance conflicts<br/>only against statements admitted before this call)
         A-->>D: exit 3, nothing else written
     else a statement is rejected at admission (the gates pass)
-        A->>S: record the rejection and any source hold it raises; stage the other statements' proposals (a periodless source's first call: all or none, and a hold raised only against a statement it discards is discarded too)
+        A->>S: record the rejection and any source hold it raises,<br/>and stage the other statements' proposals<br/>(a periodless source's first call: all or none, and a hold raised<br/>only against a statement it discards is discarded too)
         A-->>D: exit 7, reason per file, no line staged from that statement
     else every statement admitted
-        A->>S: record the statements (a statement without lines too) and stage proposals
+        A->>S: record the statements (a statement without lines too)<br/>and stage proposals
         A-->>D: exit 0
         D->>A: autobook review-file
         A-->>D: review file on standard output (gated rows pre-marked a)
         D->>U: open the review file in an editor
         U-->>D: saved = approval of rows marked a
         D->>A: autobook apply --from FILE
-        A->>A: take the writer lock, recover any journal, check kept pre-images (a refusal is exit 4, staging unchanged)
-        A->>A: strict parse by ID (a parse error is exit 5, nothing applied)
-        A->>S: approve / correct / reject
-        Note over D,L: until build step 5 the driver calls autobook decide instead. Decisions recorded, nothing written
-        A->>L: apply-in with the approved rows
-        L->>F: 1 read, SHA-256 of every file (owned file not included or root names differ is exit 4)
-        L->>L: 2 filter, drop rows whose proposal ID is in the ledger and matched rows whose applied_entry is still present
-        L->>L: 3 check each row (no held source on its source account or on a create's legs, accounts open, currency, exact zero sum), a failing row is queued
+        A->>A: check the review file, before the lock<br/>(anything but a private regular file is exit 5,<br/>nothing recorded, no journal recovered)
+        A->>A: take the writer lock, recover any journal,<br/>check kept pre-images<br/>(a refusal is exit 4, staging unchanged)
+        A->>A: strict parse by ID, FX-leg gate on the saved rows<br/>(a parse error or a file changed since the first check<br/>is exit 5, nothing recorded, a journal recovery that ran stands)
+        A->>A: version gate and current review (tuple, header,<br/>row revisions: a refusal is exit 3, nothing recorded)
+        Note over D,L: until build step 5 the driver calls autobook decide instead (same lock,<br/>it refuses while a journal exists): it stops here, records the decisions<br/>and writes nothing to the ledger
+        A->>L: step 1 read, under the lock
+        L->>F: 1 read into a snapshot,<br/>SHA-256 of every file<br/>(owned file not included,<br/>root names differ or a kept<br/>pre-image changed is exit 4)
+        L-->>A: step 1 contracts (coa, existing, file hashes),<br/>the ledger text stays in the ledger package
+        A->>A: FX-leg gate again, on the step 1 snapshot<br/>(a refusal is exit 5, nothing recorded)
+        A->>S: record the decisions: approve / correct / reject
+        A->>L: apply-in: the approved rows, the FX-leg gate results<br/>and every check input
+        L->>L: 2 filter, drop rows whose<br/>proposal ID is in the ledger<br/>and matched rows whose<br/>applied_entry is still present
+        L->>L: 3 check each row (no held source<br/>on its source account or on<br/>a create's legs, accounts open,<br/>currency, exact zero sum),<br/>a failing row is queued
         alt only matched rows
-            L->>F: skip render, journal and exchange; load again, steps 6 and 7 against the fresh load
+            L->>F: skip render, journal and exchange,<br/>then load again and run<br/>steps 6 and 7 against<br/>the fresh load
         else created rows
             L->>L: 4 render the entries
-            L->>F: 5 compare all hashes and kept pre-images (a change is exit 4), write the journal and the temporary file, compare again, checked atomic exchange with the owned file
-            L->>F: 6 read back, every created ID exactly once as approved, every matched entry still the only candidate
+            L->>F: 5 compare all hashes<br/>and kept pre-images<br/>(a change is exit 4),<br/>write the journal and<br/>the temporary file,<br/>compare again, checked<br/>atomic exchange with<br/>the owned file
+            L->>F: 6 read back, every created ID<br/>exactly once as approved,<br/>every matched entry<br/>still the only candidate
         end
-        L->>L: 7 assert (no new load error, nothing else changed, balances moved by the postings written, each stated closing balance unless deferred, kept pre-images unchanged)
+        L->>L: 7 assert (no new load error,<br/>nothing else changed,<br/>balances moved by the postings<br/>written, each stated closing<br/>balance unless deferred,<br/>kept pre-images unchanged)
         alt the owned file was saved after the exchange
-            L-->>A: conflict, the save stays at the owned path, every version kept
+            L-->>A: conflict, the save stays at the owned path,<br/>every version kept
             A-->>D: exit 4
         else read-back or an assertion fails, owned file still the rendered batch
-            L->>F: checked exchange back to the previous content, keep the rejected batch as a pre-image
+            L->>F: checked exchange back<br/>to the previous content,<br/>keep the rejected batch<br/>as a pre-image
             L-->>A: nothing applied
             A-->>D: exit 6
         else a check fails, only matched rows

@@ -18,7 +18,7 @@ graph TB
     user -->|"starts or schedules"| driver
     driver -->|"shows the review file, notifies"| user
     user -->|"approves by saving the review file"| driver
-    driver -->|"OFX files, optional producer string,<br/>the saved review file"| sys
+    driver -->|"OFX files, optional producer string<br/>and original checksum, the saved review file"| sys
     sys -->|"exit code, --json output, review file"| driver
     sys -->|"reads every file; writes transactions<br/>to the owned file only"| ledger
     user -->|"reads and edits the ledger"| viewer
