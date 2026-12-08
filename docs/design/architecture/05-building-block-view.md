@@ -387,16 +387,22 @@ proposal and is recorded for every statement it appears in
 (`statement_lines`), so each statement's closing-balance assertion knows which
 of its lines are not yet applied.
 
-**As built (#160).** `pipeline/admission.py` judges the files of one call one at a time
+**As built (#160, #161).** `pipeline/admission.py` judges the files of one call one at a time
 in the fixed order of proposal 0005 §5 (the last day each covers, its closing date, its
 checksum; a file whose order cannot be read last; a closing balance without an amount
 dates nothing, so it moves no file ahead), each against staging as the files before
-it left it. Every file not skipped on an admitted checksum is also **scanned**, whatever
+it left it. A file rejected as a missing statement is tried again after the others, until a
+pass admits none. Every file not skipped on an admitted checksum is also **scanned**, whatever
 rejects it, and the holds it raises (`cash_correction`, `balance_conflict`) are recorded;
 a hold raised again by the same file is the same hold. However many statements a file
 holds, its scan reads staging a bounded number of times, all while the call holds the
 store: the sources of the admitted identities once, the admitted statements of each
 source an identity of the file belongs to once, and each distinct hold is written once.
+A rejected file, refused or not, is also compared by the pair rule over admitted coverage
+alone (not for a periodless source; a balance on a date an admitted statement states one has
+the same-date comparison only, as the admitted ones agree among themselves). That reads the
+admitted statements and lines of each source once more, however many statements the file
+holds, and compares with the nearest admitted balance.
 A rejection records a fixed, value-free
 reason: never a memo, name, account or institution ID, amount or path. What is built, in the
 order the checks run:
@@ -425,37 +431,63 @@ order the checks run:
   included), "period ends before it starts", a closing balance dated before the period
   starts, a line after the period end or the closing balance, a line before `DTSTART`;
 - bank-supplied IDs: "bank ID missing", "duplicate bank ID in the statement";
+- for a periodless source: "periodless source configured with more than one currency",
+  "periodless statement without an end-of-day closing balance", "periodless statement dates
+  not as the profile writes them" (`DTEND` other than `DTASOF`, or `DTSTART` other than the
+  earliest line's date, without lines that same date);
 - "conflicting closing balance" (the same as-of date, another amount), with its hold. It is
-  judged before the overlap: a conflicting balance is dated on a day the admitted statement
-  covers, so the overlap would otherwise always give its reason first;
-- **what this milestone rejects instead of resolving** (decisions D1 and D3 of #160): a source
-  configured `periodless = true` ("periodless sources not supported yet"); a statement
-  that shares a covered day with an admitted statement of its source ("overlaps an admitted
-  statement"), also across currencies and also when it would have matched count-aware both ways;
-  a line key already staged for its source: a bank ID ("bank ID already staged"), or the
-  `(checksum, ordinal)` key of a source whose `ids` turned to synthesised, which a bank ID
-  staged before was written as ("line key already staged"), one file's rejection and never
-  a failed write; a statement whose covered days end
-  before the latest covered day of an admitted statement of its source in a currency it
-  carries ("earlier than an admitted statement"); a statement whose closing balance is dated
-  after its period end ("closing balance after period end not supported yet": the days after
-  the period would be covered by no statement, section 5's `uncovered_day`, which #161
-  builds). All are fail-closed and judged again on the next handover. There is no retry
-  within a call and no pair rule. The memo-format reason is a sub-case of the overlap
+  judged before the chain: such a statement would mostly share a covered day with the
+  admitted one, or not come after it, and that reason would otherwise always be given first;
+- **what is rejected instead of resolved** (decisions D1 and D3 of #160): for a source that
+  is not periodless, a statement that shares a covered day with an admitted statement of its
+  source ("overlaps an admitted statement"), also across currencies and also when it would
+  have matched count-aware both ways; and for any source a line key already staged for it: a
+  bank ID ("bank ID already staged"), or the `(checksum, ordinal)` key of a source whose
+  `ids` turned to synthesised, which a bank ID staged before was written as ("line key
+  already staged"), one file's rejection and never a failed write. All are fail-closed and
+  judged again on the next handover. The memo-format reason is a sub-case of the overlap
   rejection, and no memo-format version is recorded;
 - "previous statement not admitted": **in each currency the statement carries**, an
-  uncovered day before the first day it covers, after the latest day admitted statements of
-  the source carrying that currency cover, with or without movement in it. A statement and a
-  staged statement carry their `CURDEF` and the currency of every balance they state with an
+  uncovered day before the first day it covers, after the latest earlier day admitted
+  statements of the source carrying that currency cover, with or without movement in it. A
+  statement with no earlier covered day (it arrives before the ones admitted) is not rejected
+  for it. A statement and a staged statement carry their `CURDEF` and the currency of every balance they state with an
   amount and a usable date (section 5): an undated balance carries nothing, and neither does
   one whose amount is empty, which dates nothing (§4.6 rule 2). Staging records
   `balance_currency` only from such a balance, so both sides count alike;
 - the balance check by chaining: `passed` with the anchor's checksum, or `not_possible` with
-  `no_closing_balance`, `undated_balance` or `no_predecessor`, and "lines do not reconcile
-  with the previous statement's closing balance". No statement is admitted with
-  `uncovered_day`: an uncovered day of the interval rejects it as a missing statement. The
-  lines between are summed exactly, past 64 bits. There is no ledger seeding and no declared
-  gap: a source's first statement records `no_predecessor`.
+  `no_closing_balance`, `undated_balance`, `no_predecessor` or `uncovered_day` (a day of the
+  interval, a day after the period end up to a later as-of date included, that no statement
+  carrying the currency covers), and "lines do not reconcile with the previous statement's
+  closing balance", without a hold. The lines between are summed exactly, past 64 bits. There
+  is no ledger seeding and no declared gap: a source's first statement records
+  `no_predecessor`;
+- **the pair rule**, once the statement's own check has not failed: in each currency, any two
+  dated closing balances with every day after the earlier one's through the later one's
+  covered (this statement's days included) must differ by the lines on those days, from
+  statements carrying the currency. Otherwise "does not reconcile with an admitted
+  statement" (the report on standard error names the checksums), and nothing of the
+  newcomer is kept. A recheck that fails is such a pair, its anchor's balance and its own.
+  Every failing pair of neighbouring balances and every admitted statement whose recheck
+  fails is named: each gets a `balance_conflict` hold naming the pair's two statements;
+- **the rechecks**: the record of every admitted statement whose check the newcomer changes
+  is overwritten, in the transaction that admits the newcomer. So a statement may arrive
+  before its predecessor, and stays admitted, with `uncovered_day`, if that reveals a gap;
+- **a periodless source** has none of the coverage, overlap, missing-statement, pair or
+  recheck rules: each statement continues the latest admitted one. "currency differs from the
+  periodless chain's", "periodless statement out of order" (a closing date not after the
+  predecessor's, so also one before the source's first), "line before the previous
+  statement's closing date", and a check from the predecessor's closing balance that fails
+  ("previous statement not admitted, or lines do not reconcile", without a hold).
+  `coverage_start` is the day after the predecessor's closing date. A source with no admitted
+  statement starts its chain only from a call in which all its files are admitted, and none
+  from a call holding a rejected file attributed to no single source; what is withdrawn takes
+  with it the holds raised only against it.
+
+Before any file is judged, a source whose `periodless` setting differs from the one recorded
+on its admitted statements refuses the run with exit code 3 (proposal 0005 §9.3), and nothing
+is recorded: not yet the holds §9.3 has a refused run keep, which come with the rest of the
+version gate (#46).
 
 The lines of an admitted statement are staged once, each as a `pending` proposal keyed by
 its bank ID, or by `(checksum, ordinal)`, and recorded in `statement_lines`.

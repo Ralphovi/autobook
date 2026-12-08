@@ -37,6 +37,7 @@ from typing import Final
 
 __all__ = [
     "SCHEMA_VERSION",
+    "BalanceCheck",
     "StatementRow",
     "Store",
     "StoreError",
@@ -104,7 +105,8 @@ CREATE TABLE correction_holds (
 _SELECT: Final = (
     "SELECT checksum, source_account, status, reason, period_start, period_end,"
     " coverage_start, closing_balance, balance_currency, closing_balance_date,"
-    " statement_currency, ofx_identity, original_checksum FROM statements"
+    " statement_currency, ofx_identity, original_checksum, periodless, balance_check,"
+    " balance_check_reason, balance_anchor, opening_balance FROM statements"
 )
 _BY_CHECKSUM: Final = _SELECT + " WHERE checksum = ?"
 _ADMITTED_OF: Final = (
@@ -118,6 +120,18 @@ _BUSY_SECONDS: Final = 5.0
 
 class StoreError(Exception):
     """The store cannot be used; the text is safe to show (it holds no path or value)."""
+
+
+@dataclass(frozen=True)
+class BalanceCheck:
+    """How an admitted statement's balance check ended (proposal 0005 section 5,
+    *Recording the check*): ``passed`` with the anchor's checksum and the opening, or
+    ``not_possible`` with its reason. All None for a rejected statement."""
+
+    check: str | None
+    reason: str | None = None
+    anchor: str | None = None
+    opening: int | None = None  # integer cents
 
 
 @dataclass(frozen=True)
@@ -137,6 +151,8 @@ class StatementRow:
     statement_currency: str | None
     ofx_identity: str | None
     original_checksum: str | None
+    periodless: bool  # the source's mode when it was admitted; False for a rejected one
+    recorded: BalanceCheck
 
     @property
     def coverage_end(self) -> datetime.date | None:
@@ -287,22 +303,36 @@ class Store:
                 found.add(key)
         return found
 
-    def staged_sum(
-        self, source: str, currency: str, first: datetime.date, last: datetime.date
-    ) -> int:
-        """The sum, in cents, of the lines of admitted statements of the source in
-        ``currency`` dated from ``first`` to ``last``, each line once.
+    def staged_lines(self, source: str) -> dict[str, list[tuple[datetime.date, str, int]]]:
+        """The lines of the source's admitted statements, under their statement's
+        checksum: each line's day, currency and amount in cents.
 
-        Summed in Python, not by SQLite's ``sum()``: each amount fits its 64 bits, but
-        their sum need not, and an overflow must not end the call."""
+        The caller sums them in Python, not by SQLite's ``sum()``: each amount fits its 64
+        bits, but their sum need not, and an overflow must not end the call."""
         rows = self._db.execute(
-            "SELECT p.amount FROM proposals p WHERE p.source_account = ?"
-            " AND p.currency = ? AND p.post_date BETWEEN ? AND ?"
+            "SELECT p.statement_checksum, p.post_date, p.currency, p.amount"
+            " FROM proposals p WHERE p.source_account = ?"
             " AND p.statement_checksum IN (SELECT checksum FROM statements"
             "  WHERE status = 'admitted' AND source_account = ?)",
-            (source, currency, first.isoformat(), last.isoformat(), source),
+            (source, source),
         )
-        return sum(int(row[0]) for row in rows)
+        found: dict[str, list[tuple[datetime.date, str, int]]] = {}
+        for checksum, day, currency, amount in rows:
+            line = (datetime.date.fromisoformat(day), currency, int(amount))
+            found.setdefault(checksum, []).append(line)
+        return found
+
+    def periodless_modes(self) -> dict[str, set[bool]]:
+        """For each source account with an admitted statement, the ``periodless`` modes
+        its admitted statements record."""
+        found: dict[str, set[bool]] = {}
+        rows = self._db.execute(
+            "SELECT DISTINCT source_account, periodless FROM statements"
+            " WHERE status = 'admitted'"
+        )
+        for source, periodless in rows:
+            found.setdefault(source, set()).add(bool(periodless))
+        return found
 
     def _statements(self, query: str, args: tuple[object, ...]) -> list[StatementRow]:
         rows = self._db.execute(query, args)
@@ -321,6 +351,8 @@ class Store:
                 statement_currency=r[10],
                 ofx_identity=r[11],
                 original_checksum=r[12],
+                periodless=bool(r[13]),
+                recorded=BalanceCheck(r[14], r[15], r[16], r[17]),
             )
             for r in rows
         ]
@@ -374,7 +406,7 @@ class Store:
             " opening_balance, closing_balance, balance_currency, closing_balance_date,"
             " ofx_identity, statement_currency, status, reason, admitted_ts, balance_check,"
             " balance_check_reason, balance_anchor)"
-            " VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 'admitted', NULL, ?, ?, ?, ?)",
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'admitted', NULL, ?, ?, ?, ?)",
             (
                 row.checksum,
                 row.source,
@@ -382,17 +414,18 @@ class Store:
                 row.original,
                 _text(row.period_start),
                 _text(row.period_end),
-                _text(row.period_start),
-                row.opening_balance,
+                int(row.periodless),
+                _text(row.coverage_start),
+                row.recorded.opening,
                 row.closing_balance,
                 row.balance_currency,
                 _text(row.closing_balance_date),
                 row.identity,
                 row.currency,
                 _now(),
-                row.check,
-                row.check_reason,
-                row.anchor,
+                row.recorded.check,
+                row.recorded.reason,
+                row.recorded.anchor,
             ),
         )
         for ordinal, line in enumerate(lines):
@@ -418,6 +451,31 @@ class Store:
                 " line_key) VALUES (?, ?, ?, ?)",
                 (row.checksum, ordinal, row.source, line.key),
             )
+
+    def recheck(self, checksum: str, recorded: BalanceCheck) -> None:
+        """Overwrite an admitted statement's record with how its balance check ends now,
+        in the transaction that admits the statement that changed it."""
+        self._db.execute(
+            "UPDATE statements SET balance_check = ?, balance_check_reason = ?,"
+            " balance_anchor = ?, opening_balance = ?"
+            " WHERE checksum = ? AND status = 'admitted'",
+            (recorded.check, recorded.reason, recorded.anchor, recorded.opening, checksum),
+        )
+
+    def withdraw(self, checksum: str) -> None:
+        """Take back an admission this transaction made: the statement's row, its lines,
+        and the holds raised only against it (a periodless source's first call admits all
+        its files or none). The caller records the rejection that replaces it."""
+        self._db.execute("DELETE FROM proposals WHERE statement_checksum = ?", (checksum,))
+        self._db.execute(
+            "DELETE FROM statement_lines WHERE statement_checksum = ?", (checksum,)
+        )
+        self._db.execute("DELETE FROM statements WHERE checksum = ?", (checksum,))
+        self._db.execute(
+            "DELETE FROM correction_holds WHERE kind = 'balance_conflict'"
+            " AND checksum != ? AND instr(balance_checksums, ?) > 0",
+            (checksum, checksum),
+        )
 
     def hold(
         self,
@@ -454,15 +512,14 @@ class AdmittedStatement:
     original: str | None
     period_start: datetime.date
     period_end: datetime.date
-    opening_balance: int | None
+    periodless: bool
+    coverage_start: datetime.date  # the first day it covers (proposal 0005 section 11)
     closing_balance: int | None
     balance_currency: str | None  # of the balances with a usable date; None if none has one
     closing_balance_date: datetime.date | None
     identity: str
     currency: str
-    check: str
-    check_reason: str | None
-    anchor: str | None
+    recorded: BalanceCheck
 
 
 def _day(text: str | None) -> datetime.date | None:
