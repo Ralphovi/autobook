@@ -39,8 +39,13 @@ content could reach a shareable rule pack, a log file, a crash report, or a test
 fixture — is a vulnerability.** So is a shipped pack that could cause confident mis-booking
 across the whole user base.
 
-Running with no model backend at all is a supported configuration, and the
-no-network path is part of what we want kept sound.
+Running with no model backend at all is a supported configuration. No-AI mode
+sends nothing to a model backend. In no-AI mode, the only network connection
+Autobook opens is to the configured paperless-ngx instance (the read client:
+`GET` only, bill metadata), and it opens none when no paperless instance is
+configured. These two sentences describe no-AI mode, and that is part of what
+we want kept sound. With a model backend configured, Autobook also connects to
+that backend, and only what the paragraph above allows crosses it.
 
 ## Reporting a vulnerability
 
