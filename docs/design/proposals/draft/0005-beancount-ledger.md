@@ -219,7 +219,7 @@ ordinary dependency with wheels for Linux, macOS and Windows on Python
 | In | Notes |
 |---|---|
 | One or more OFX files | Bank and credit-card statements; from S2 also investment statements (`INVSTMTRS`, §18.2). Parsed by Autobook's own parser (standard library only). It reads the account ID, the currency, the statement period, the ledger balance, and per line the ID, date, amount, name and memo. The memo must arrive unmodified: normalisation is Autobook's. |
-| Optionally, a producer string per file | The converter plugin's name, version and memo-format version (§4.6). Recorded with the statement and part of the version tuple (§9.3). |
+| Optionally, a producer string per file | The converter plugin's name, version and memo-format version (§4.6). Recorded with the statement and part of the version tuple (§9.3). Whatever comes before it, the driver writes the **memo-format version last**: Autobook reads it as the string's last space-separated token, where that is a non-negative integer in ASCII digits. A string of any other shape has an unknown version (§4.6 rule 7). |
 | Optionally, an original checksum per file | The checksum of the original statement the file was converted from (the PDF or CSV the converter read), as the driver states it: an opaque string of 1 to 128 printable ASCII characters without spaces, compared only for equality. The driver must compute it the same way on every run (one algorithm, one encoding, for example the lower-case hex SHA-256 of the original file's bytes); a value in another form is simply a different value, and only the overlap rule then catches a repeat. Recorded with the statement. It lets admission recognise a statement **converted twice** (§5): a new converter version or different whitespace changes the OFX file's checksum but not the original's. Autobook never sees the original and cannot verify the value, so it is used only to reject a file, never to admit or skip one. |
 | The saved review file | To `autobook decide` or `autobook apply`, only after the editor that saved it has exited; checked when it is parsed (§12). |
 
@@ -405,9 +405,9 @@ breaking it is rejected at admission (§5).
    ("memo format changed from N to M", unless an original-checksum match
    is recorded instead, §5), not as an unresolved overlap; how
    such a statement is then admitted is settled for v1 (milestone 3a, D3 of
-   #160): it stays rejected, as a sub-case of "overlaps an admitted
-   statement" until the overlap rule is built, *Open questions*. Without a
-   producer string the version is unknown, and such a statement fails as an
+   #160): it stays rejected, *Open questions*. Without a
+   producer string, or with one that does not end in the version (§4.1), the
+   version is unknown, and such a statement fails as an
    ordinary unresolved overlap.
 8. **Line IDs.** Every current converter synthesises its `FITID` (a hash of
    the line), so every current source is configured with synthesised IDs
@@ -785,10 +785,15 @@ statements for one month are both admitted. A currency merely **observed**
 on a line is not carried, and fails closed: in either arrival order, a
 statement that carries it over the same days must contain each observed
 line on the days it covers (§5; by bank ID where the IDs are
-bank-supplied, count-aware by the tuple otherwise), and where two
-overlapping statements only observe a currency and the IDs are
-synthesised, any observed line in it rejects the incoming statement, since
-neither can show whether two such lines are one. Investment records are
+bank-supplied, count-aware by the tuple otherwise). Where two
+overlapping statements only observe a currency, neither can show whether
+two lines in it are one, so each line in it, in either statement, must be
+a staged line that an admitted statement carrying the currency holds (one
+each, counting repeats), or be keyed by a bank ID on both sides; any other
+observed line rejects the incoming statement, in either arrival order. A
+line staged under a synthesised key before the source's IDs turned to
+bank-supplied is not found by its bank ID, so it needs such a carrier
+too. Investment records are
 compared across every overlapping statement of the account, whatever their
 cash currency, on every booking fact (§18.2).
 
@@ -2428,8 +2433,11 @@ transfers_pending(
 
 statement_lines(
   statement_checksum, ordinal,                 -- PK; every line of every admitted statement
-  source_account, line_key                     -- the proposal it is, also when an earlier
+  source_account, line_key,                    -- the proposal it is, also when an earlier
                                                -- statement staged it (overlap)
+  name, raw_memo                               -- what this statement says where it differs from
+                                               -- the proposal's (a bank-supplied ID repeated
+                                               -- with another memo, §5); else NULL
 )
 
 reviews(
@@ -3681,11 +3689,8 @@ What misreports silently if this is subtly wrong:
   - A line dated before `DTSTART` rejects the statement (§4.6 rule 3, §5).
   - An intraday cutoff (a time on `DTSTART`, `DTEND` or `DTASOF` other than
     `000000` or, for the cutoffs, `235959`) rejects the statement (§4.6 rule 9).
-  - A memo-format change stays rejected (§4.6 item 7). Admission as built
-    (#160) records no memo-format version: every statement that overlaps an
-    admitted one is rejected as "overlaps an admitted statement" (D1), and
-    the memo-format reason and its version comparison come with the overlap
-    rule (#31).
+  - A memo-format change stays rejected (§4.6 item 7), with the reason
+    "memo format changed from N to M" where the producer strings say so.
   - An admitted statement is never replaced by a corrected conversion (§5).
   - No hold is cleared: a `balance_conflict` or `cash_correction` hold has no
     clearing path (§5).

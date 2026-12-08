@@ -47,16 +47,17 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
 - **Pipeline** (Python; one process; designed only except the blocks named below): the
   stages from an admitted statement to an approved row. It stages proposals in SQLite
   (or PostgreSQL; proposal 0005 §11).
-  - The **staging store** (`src/autobook/staging.py`) is built in part (#160), as far
-    as `autobook propose` needs it: SQLite at schema version 1, with the `statements`,
-    `statement_lines`, `proposals` and `correction_holds` tables of proposal 0005 §11
-    and only the columns admission writes (a proposal is staged `pending`, with the
-    line's facts and an `AB-` ULID). It is private (directory 0700, file 0600; a store
-    with wider permissions, another owner or another schema version is refused), and
+  - The **staging store** (`src/autobook/staging.py`) is built in part (#160, #31):
+    SQLite at schema version 2, with every table and column of proposal 0005 §11. Only
+    `statements`, `statement_lines`, `proposals` and `correction_holds` are written, by
+    admission (a proposal is staged `pending`, with the line's facts and an `AB-` ULID);
+    the others are empty. A version 1 store is upgraded in place, additively, in one
+    transaction when it is opened. It is private (directory 0700, file 0600; a store
+    with wider permissions, another owner or an unknown schema version is refused), and
     one `propose` call is one `BEGIN IMMEDIATE` transaction, committed once or not at
     all (*Statement admission*, below). PostgreSQL, and what apply, undo, the journal
-    and the review file need of the store (`applied`, revisions, claims, pre-images),
-    are designed only.
+    and the review file do with the store (`applied`, revisions, claims, pre-images),
+    are designed only: their columns and tables exist, and nothing writes them.
   - Built under `pipeline/`: the **normaliser** (`normaliser`), and the OFX parser
     (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
     admission*, below). Nothing runs the normaliser on admitted lines yet.
@@ -83,7 +84,7 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     program Autobook starts); it is never on a command line, in a file or in an error,
     nor on an error's `__context__`.
   - It downloads no statement, and stamping does not exist yet.
-- **Statement admission** (built in part, #160 and #161: `pipeline/statement_source`,
+- **Statement admission** (built in part, #160, #161 and #31: `pipeline/statement_source`,
   `pipeline/admission`, `staging` and `config` exist and `autobook propose` runs them; what
   is still designed only is named below; proposal 0005 §5): parses each OFX file the driver
   hands over with Autobook's own standard-library parser (§4.1) and takes the account
@@ -92,15 +93,15 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   whole, with the reason recorded and no line staged (exit 7). A statement is never
   "repaired" to make it admissible: a line that rejects it is not dropped or changed
   instead (AGENTS.md, *Autobook does not second-guess a well-formed statement*).
-  - **As built (#160, #161).** Every reason below that needs one statement, the configuration
-    and the ledger's `coa` is built, with the balance chain (the check, out-of-order
-    rechecks, the pair rule, periodless chains, the retry within a call), the hold scan of
-    every file not skipped, and these rejections in place of rules that come later: a
-    statement sharing a covered day with an admitted one of its source ("overlaps an
-    admitted statement"), and a line key already staged for its source (a bank ID, or the
+  - **As built (#160, #161, #31).** Every reason below that needs one statement, the
+    configuration and the ledger's `coa` is built, with dedup and the overlap rule (each
+    line is staged once; a statement that contradicts the staged lines on days both cover,
+    in a currency either carries or observes, is rejected whole), the balance chain (the
+    check, out-of-order rechecks, the pair rule, periodless chains, the retry within a
+    call) and the hold scan of every file not skipped. A new line key already staged (the
     `(checksum, ordinal)` key of a source whose `ids` changed, which a FITID staged before
-    can be written as: one file's rejection, never a failed write that ends the call). Each
-    is fail-closed and judged again on the next handover. The pair rule's scan of a rejected
+    can be written as) is one file's rejection, never a failed write that ends the call.
+    Each rejection is judged again on the next handover. The pair rule's scan of a rejected
     file compares a closing balance with the nearest admitted one covered between (the
     admitted ones agree among themselves), and leaves a date an admitted statement states a
     balance on to the same-day comparison. A changed `periodless` setting refuses the run (exit 3) with
@@ -157,11 +158,12 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     number of times while the call holds the store (the admitted identities' sources once,
     each matching source's admitted statements once, each distinct hold written once), so
     a file of many statements cannot stretch the time the store is held per statement.
-    A reason is fixed text, and so is every line of standard error `propose` writes about a statement
+    A reason is fixed text (but for the two memo-format version numbers, which are ASCII
+    digits taken from the producer strings), and so is every line of standard error `propose` writes about a statement
     (its argument position and the reason, followed at most by argument positions or by the
     checksums of statements it does not reconcile with): a memo, name, account or institution ID, amount or
     path never reaches either, or a stored reason. The store directory is mode 0700 and the
-    file 0600, and a store with wider permissions, another owner or another schema version is
+    file 0600, and a store with wider permissions, another owner or an unknown schema version is
     refused. There is no writer lock yet (#38): one call is one SQLite `BEGIN IMMEDIATE`
     transaction, committed once or not at all; a recheck's rewritten record and a periodless
     first call's withdrawal are part of it.
@@ -205,7 +207,8 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     statement*). Of the uncovered days, only a **missing predecessor** rejects the
     statement ("previous statement not admitted"), whether or not it states a balance:
     in a currency it carries, an uncovered day between the latest day admitted
-    statements of the source cover in that currency and the first day this one covers.
+    statements of the source cover in that currency and the first day this one newly
+    covers (one no admitted statement already covers).
     The file is checked again from the start when handed over again, so it is admitted
     once the missing statement is. Any other uncovered day does not reject: a day
     further back in the chain, or after the period end (up to a later as-of date),
@@ -288,9 +291,11 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     tuple), not only the incoming lines, whether or not either states a balance. A
     currency only **observed** on a line, and not carried, fails closed: in either
     arrival order, a statement that carries it over the same days must contain each line
-    the other only observes, and where both only observe it and the IDs are
-    synthesised, any line in it rejects the incoming statement, since neither can show
-    whether two such lines are one.
+    the other only observes, and where neither carries it, any line in it, in either
+    statement, rejects the incoming statement unless an admitted statement carrying the
+    currency holds it, or both sides key it by a bank ID, since neither can show whether
+    two such lines are one. A line staged under a synthesised key before the source
+    turned to bank-supplied IDs is not trusted by its bank ID.
   - A rejection can raise a **source hold** (a correction record, a conflicting or
     failed-recheck balance): nothing more is booked into that source until the user
     resolves it, also for rows approved before the hold.
@@ -909,7 +914,7 @@ that their financial data stays on their machine.
   - a statement is admitted although a reason *What this project does* lists rejects
     it: in particular over a **missing predecessor** (an uncovered day between the
     latest day admitted statements of the source cover in a currency it carries and the
-    first day it covers), over an overlap that does not match both ways (the lines of a
+    first day it newly covers), over an overlap that does not match both ways (the lines of a
     currency only observed included), over a failed balance check (anchored and
     counted as the admission bullet says: an anchor whose statement covers its as-of
     day, this statement's own lines on the days it covers) or recheck, or over

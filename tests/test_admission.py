@@ -927,15 +927,17 @@ CASES = [
         "duplicate bank ID in the statement",
     ),
     Case(
-        "overlap",
-        file_of(jan(start="20260115", end="20260215", txns=[], balance=None)),
-        "overlaps an admitted statement",
+        # January's line of the 10th is on a day both cover, and is not in it.
+        "overlap-incomplete",
+        file_of(jan(start="20260108", end="20260215", txns=[], balance=None)),
+        "overlap with an admitted statement is incomplete",
         _after(JAN),
     ),
     Case(
-        "bank-id-staged",
+        # January's bank ID again, on another day.
+        "bank-id-conflicting",
         file_of(feb(**SAVINGS, txns=[b.Txn("F-1", "20260203", "-10.00")], balance="980.00")),
-        "bank ID already staged",
+        "conflicting line for a known bank ID",
         _after(JAN_SAVINGS),
     ),
     Case(
@@ -1993,13 +1995,15 @@ def test_a_closing_balance_without_an_amount_does_not_move_its_file_ahead(
     # The first file covers 1 to 31 January; its closing balance is dated 1 January but
     # states no amount, so it dates nothing (section 4.6 rule 2): the file covers up to
     # 31 January, and comes after the second, which covers up to 15 January. The second
-    # is admitted, and the first overlaps it.
+    # is admitted, and the first, without its line of the 5th, overlaps it incompletely.
     whole_month = WHOLE_MONTH_DATED_WITHOUT_AN_AMOUNT[balamt]
-    first_half = file_of(jan(end="20260115", txns=[], balance="100.00"))
+    first_half = file_of(
+        jan(end="20260115", txns=[b.Txn("A-1", "20260105", "-10.00")], balance="100.00")
+    )
     result = world.propose(world.put(whole_month), world.put(first_half), as_json=True)
     assert result.code == 7, result.err
     assert [(r["position"], r["status"], r["reason"]) for r in json.loads(result.out)] == [
-        (1, "rejected", "overlaps an admitted statement"),
+        (1, "rejected", "overlap with an admitted statement is incomplete"),
         (2, "admitted", None),
     ]
     assert world.staged(whole_month) == (0, 0)
@@ -2611,7 +2615,7 @@ def test_the_store_is_private(world: World) -> None:
     assert stat.S_IMODE(world.store.stat().st_mode) == 0o600
 
 
-@pytest.mark.parametrize("version", [0, 2, 99])
+@pytest.mark.parametrize("version", [0, 3, 99])
 def test_a_store_with_another_schema_version_is_refused(world: World, version: int) -> None:
     world.admit(JAN)
     db = sqlite3.connect(world.store)
@@ -2624,9 +2628,9 @@ def test_a_store_with_another_schema_version_is_refused(world: World, version: i
     assert world.snapshot() == before
 
 
-def test_a_new_store_has_schema_version_1(world: World) -> None:
+def test_a_new_store_has_schema_version_2(world: World) -> None:
     world.admit(JAN)
-    assert world.query("PRAGMA user_version") == [{"user_version": 1}]
+    assert world.query("PRAGMA user_version") == [{"user_version": 2}]
 
 
 @pytest.mark.parametrize("mode", [0o640, 0o604, 0o644, 0o660])

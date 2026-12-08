@@ -9,11 +9,17 @@ package's writer records there what it applied and what undo may remove (proposa
 section 10; designed only). **Standard library only, and never `gnucash`.**
 
 What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
-(``~/.local/share/…`` without it), ``PRAGMA user_version = 1``, with the four tables
-``propose`` writes (``statements``, ``statement_lines``, ``proposals``,
-``correction_holds``), each as section 11 has it but with only the columns written so
-far. The directory is mode 0700 and the file 0600; a store with group or other
-permissions, another owner, or another schema version is refused (:class:`StoreError`).
+(``~/.local/share/…`` without it), ``PRAGMA user_version = 2``, with every table and
+column of section 11. ``propose`` writes ``statements``, ``statement_lines``,
+``proposals`` and ``correction_holds``; ``clearing_accounts``, ``transfers_pending``,
+``reviews``, ``operations`` and ``preimages`` are created empty and nothing writes them
+yet. A version 1 store is upgraded in place when it is opened: columns and tables are
+added, and no row is dropped or changed. The directory is mode 0700 and the file 0600; a
+store with group or other permissions, another owner, or an unknown schema version is
+refused (:class:`StoreError`). The PostgreSQL URI is not built.
+
+:func:`pending_queue` and :func:`status_counts` leave out rows dispositioned
+``out_of_scope`` (proposal 0005 section 8).
 
 **One transaction per call** (D4 of the admission work, until the writer lock of #38):
 :meth:`Store.transaction` starts ``BEGIN IMMEDIATE`` before the first read and commits
@@ -38,16 +44,21 @@ from typing import Final
 __all__ = [
     "SCHEMA_VERSION",
     "BalanceCheck",
+    "PendingProposal",
     "StatementRow",
     "Store",
     "StoreError",
     "default_path",
     "open_store",
+    "pending_queue",
+    "status_counts",
 ]
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 
-_SCHEMA: Final = """
+# Version 1. A new store is made as version 1 and then upgraded, so a new store and an
+# upgraded one have the same schema.
+_SCHEMA_1: Final = """
 CREATE TABLE statements (
     checksum TEXT PRIMARY KEY,
     source_account TEXT,
@@ -102,11 +113,82 @@ CREATE TABLE correction_holds (
 );
 """
 
+# Version 2: the rest of proposal 0005 section 11. Additive only. `statement_lines` gains
+# `name` and `raw_memo` for what a statement says of a line staged before it, where that
+# differs from the proposal's (NULL where it does not).
+_SCHEMA_2: Final = """
+ALTER TABLE statements ADD COLUMN assertion TEXT
+    CHECK (assertion IN ('asserted', 'deferred'));
+ALTER TABLE statements ADD COLUMN assertion_reason TEXT;
+ALTER TABLE statements ADD COLUMN assertion_batch TEXT;
+ALTER TABLE proposals ADD COLUMN normalised_memo TEXT;
+ALTER TABLE proposals ADD COLUMN disposition TEXT
+    CHECK (disposition IN
+        ('create', 'create_split', 'match_existing', 'out_of_scope', 'queue'));
+ALTER TABLE proposals ADD COLUMN queue_reason TEXT;
+ALTER TABLE proposals ADD COLUMN proposed_account TEXT;
+ALTER TABLE proposals ADD COLUMN confidence REAL;
+ALTER TABLE proposals ADD COLUMN method TEXT CHECK (method IN ('rule', 'knn', 'llm'));
+ALTER TABLE proposals ADD COLUMN approved_account TEXT;
+ALTER TABLE proposals ADD COLUMN proposed_splits TEXT;
+ALTER TABLE proposals ADD COLUMN approved_splits TEXT;
+ALTER TABLE proposals ADD COLUMN rule_id TEXT;
+ALTER TABLE proposals ADD COLUMN matched_entry TEXT;
+ALTER TABLE proposals ADD COLUMN match_source TEXT
+    CHECK (match_source IN ('search', 'rebound', 'chosen'));
+ALTER TABLE proposals ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE proposals ADD COLUMN released_entry TEXT;
+ALTER TABLE proposals ADD COLUMN applied_entry TEXT;
+ALTER TABLE proposals ADD COLUMN applied_hash TEXT;
+ALTER TABLE proposals ADD COLUMN batch TEXT;
+ALTER TABLE proposals ADD COLUMN human_correction TEXT;
+ALTER TABLE proposals ADD COLUMN classifier_version TEXT;
+ALTER TABLE proposals ADD COLUMN normaliser_version TEXT;
+ALTER TABLE statement_lines ADD COLUMN name TEXT;
+ALTER TABLE statement_lines ADD COLUMN raw_memo TEXT;
+CREATE TABLE clearing_accounts (
+    account TEXT NOT NULL PRIMARY KEY,
+    source_account TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('active', 'retired'))
+);
+CREATE TABLE transfers_pending (
+    counterpart_account TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    currency TEXT NOT NULL,
+    window_start TEXT NOT NULL,
+    window_end TEXT NOT NULL,
+    proposal_id TEXT NOT NULL
+);
+CREATE TABLE reviews (
+    review_id TEXT NOT NULL PRIMARY KEY,
+    version_tuple TEXT,
+    row_revisions TEXT,
+    ts TEXT,
+    gate_results TEXT,
+    baselines TEXT
+);
+CREATE TABLE operations (
+    operation_id TEXT NOT NULL PRIMARY KEY,
+    batch TEXT NOT NULL,
+    operation TEXT NOT NULL CHECK (operation IN ('apply', 'undo')),
+    committed_ts TEXT
+);
+CREATE TABLE preimages (
+    path TEXT NOT NULL PRIMARY KEY,
+    batch TEXT NOT NULL,
+    operation TEXT NOT NULL CHECK (operation IN ('apply', 'undo')),
+    kind TEXT NOT NULL CHECK (kind IN ('before', 'rejected')),
+    sha256 TEXT NOT NULL,
+    kept_ts TEXT NOT NULL
+);
+"""
+
 _SELECT: Final = (
     "SELECT checksum, source_account, status, reason, period_start, period_end,"
     " coverage_start, closing_balance, balance_currency, closing_balance_date,"
     " statement_currency, ofx_identity, original_checksum, periodless, balance_check,"
-    " balance_check_reason, balance_anchor, opening_balance FROM statements"
+    " balance_check_reason, balance_anchor, opening_balance, producer FROM statements"
 )
 _BY_CHECKSUM: Final = _SELECT + " WHERE checksum = ?"
 _ADMITTED_OF: Final = (
@@ -153,6 +235,7 @@ class StatementRow:
     original_checksum: str | None
     periodless: bool  # the source's mode when it was admitted; False for a rejected one
     recorded: BalanceCheck
+    producer: str | None  # the driver's producer string
 
     @property
     def coverage_end(self) -> datetime.date | None:
@@ -165,6 +248,22 @@ class StatementRow:
         return min(self.period_end, self.closing_balance_date)
 
 
+@dataclass(frozen=True)
+class PendingProposal:
+    """A row of the pending review queue."""
+
+    source_account: str
+    line_key: str
+    proposal_id: str
+    post_date: datetime.date
+    amount: int  # integer cents
+    currency: str
+    name: str
+    raw_memo: str
+    disposition: str | None  # None until the line is dispositioned
+    queue_reason: str | None
+
+
 def default_path() -> Path:
     """``$XDG_DATA_HOME/autobook/staging.sqlite3``; a relative value is invalid, ignored."""
     data = os.environ.get("XDG_DATA_HOME", "")
@@ -173,10 +272,11 @@ def default_path() -> Path:
 
 
 def open_store(path: Path | None = None) -> Store:
-    """Create the store, or open the one at ``path`` (the default location if None).
+    """Create the store, or open the one at ``path`` (the default location if None),
+    upgrading a version 1 store in place.
 
     Raises :class:`StoreError` for a store that is not private, is another user's, or
-    has another schema version.
+    has an unknown schema version.
     """
     path = default_path() if path is None else path
     directory = path.parent
@@ -213,19 +313,23 @@ def _check_private(path: Path, what: str) -> None:
 
 
 def _check_schema(connection: sqlite3.Connection) -> None:
+    """Make the schema of an empty store, or upgrade a version 1 store, each in one
+    transaction; refuse any other version."""
     try:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         tables = connection.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
-        if version == 0 and tables == 0:
+        empty = version == 0 and tables == 0
+        if empty or version == 1:
             connection.execute("BEGIN IMMEDIATE")
-            # Another process may have made it between the check and the lock.
-            if connection.execute("PRAGMA user_version").fetchone()[0] == 0:
-                for statement in _SCHEMA.split(";\n"):
-                    if statement.strip():
-                        connection.execute(statement)
+            # Another process may have done it between the check and the lock.
+            found = connection.execute("PRAGMA user_version").fetchone()[0]
+            if found == 0:
+                _run(connection, _SCHEMA_1)
+            if found in (0, 1):
+                _run(connection, _SCHEMA_2)
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             connection.execute("COMMIT")
-            return
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.Error:
         with contextlib.suppress(sqlite3.Error):
             connection.execute("ROLLBACK")
@@ -234,6 +338,14 @@ def _check_schema(connection: sqlite3.Connection) -> None:
         raise StoreError(
             f"the staging store has schema version {version}; Autobook uses {SCHEMA_VERSION}"
         )
+
+
+def _run(connection: sqlite3.Connection, script: str) -> None:
+    """Run each statement of ``script`` in the transaction already begun
+    (``executescript`` would commit it first)."""
+    for statement in script.split(";\n"):
+        if statement.strip():
+            connection.execute(statement)
 
 
 class Store:
@@ -291,34 +403,46 @@ class Store:
         ).fetchone()
         return row is not None
 
-    def staged_keys(self, source: str, keys: list[str]) -> set[str]:
-        """Those of ``keys`` already staged as a line of ``source``."""
-        found: set[str] = set()
+    def line_facts(
+        self, source: str, keys: list[str]
+    ) -> dict[str, tuple[datetime.date, int, str]]:
+        """Those of ``keys`` already staged as a line of ``source``, each with its date,
+        its amount in cents and its currency."""
+        found: dict[str, tuple[datetime.date, int, str]] = {}
         for key in keys:
             row = self._db.execute(
-                "SELECT 1 FROM proposals WHERE source_account = ? AND line_key = ?",
+                "SELECT post_date, amount, currency FROM proposals"
+                " WHERE source_account = ? AND line_key = ?",
                 (source, key),
             ).fetchone()
             if row is not None:
-                found.add(key)
+                found[key] = (datetime.date.fromisoformat(row[0]), int(row[1]), row[2])
         return found
 
-    def staged_lines(self, source: str) -> dict[str, list[tuple[datetime.date, str, int]]]:
-        """The lines of the source's admitted statements, under their statement's
-        checksum: each line's day, currency and amount in cents.
+    def staged_lines(self, source: str) -> dict[str, list[StagedLine]]:
+        """The lines of each admitted statement of the source, under its checksum and in
+        its order: every line it holds (``statement_lines``), those staged by an earlier
+        statement included, each under its proposal's key and with the name and memo this
+        statement gave it.
 
         The caller sums them in Python, not by SQLite's ``sum()``: each amount fits its 64
         bits, but their sum need not, and an overflow must not end the call."""
         rows = self._db.execute(
-            "SELECT p.statement_checksum, p.post_date, p.currency, p.amount"
-            " FROM proposals p WHERE p.source_account = ?"
-            " AND p.statement_checksum IN (SELECT checksum FROM statements"
-            "  WHERE status = 'admitted' AND source_account = ?)",
+            "SELECT l.statement_checksum, l.line_key, p.post_date, p.amount, p.currency,"
+            " coalesce(l.name, p.name), coalesce(l.raw_memo, p.raw_memo)"
+            " FROM statement_lines l JOIN proposals p"
+            "  ON p.source_account = l.source_account AND p.line_key = l.line_key"
+            " WHERE l.source_account = ?"
+            " AND l.statement_checksum IN (SELECT checksum FROM statements"
+            "  WHERE status = 'admitted' AND source_account = ?)"
+            " ORDER BY l.statement_checksum, l.ordinal",
             (source, source),
         )
-        found: dict[str, list[tuple[datetime.date, str, int]]] = {}
-        for checksum, day, currency, amount in rows:
-            line = (datetime.date.fromisoformat(day), currency, int(amount))
+        found: dict[str, list[StagedLine]] = {}
+        for checksum, key, day, amount, currency, name, memo in rows:
+            line = StagedLine(
+                key, datetime.date.fromisoformat(day), int(amount), currency, name, memo
+            )
             found.setdefault(checksum, []).append(line)
         return found
 
@@ -353,6 +477,7 @@ class Store:
                 original_checksum=r[12],
                 periodless=bool(r[13]),
                 recorded=BalanceCheck(r[14], r[15], r[16], r[17]),
+                producer=r[18],
             )
             for r in rows
         ]
@@ -396,6 +521,10 @@ class Store:
     ) -> None:
         """Record the statement as admitted and stage its lines, once, under their keys.
 
+        A line whose key is already staged for the source is that proposal, which
+        admission has checked: the proposal is left as it is, and the statement's
+        membership of it is recorded, with its name or memo where they differ.
+
         This is the one write of an admission: a statement is admitted whole or not at
         all, so the row and every line go in together or (the transaction rolled back)
         not at all.
@@ -429,27 +558,37 @@ class Store:
             ),
         )
         for ordinal, line in enumerate(lines):
-            self._db.execute(
-                "INSERT INTO proposals (source_account, line_key, statement_checksum,"
-                " proposal_id, post_date, amount, currency, name, raw_memo, status, ts)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
-                (
-                    row.source,
-                    line.key,
-                    row.checksum,
-                    new_proposal_id(),
-                    line.date.isoformat(),
-                    line.amount,
-                    line.currency,
-                    line.name,
-                    line.memo,
-                    _now(),
-                ),
-            )
+            held = self._db.execute(
+                "SELECT name, raw_memo FROM proposals"
+                " WHERE source_account = ? AND line_key = ?",
+                (row.source, line.key),
+            ).fetchone()
+            name = memo = None
+            if held is None:
+                self._db.execute(
+                    "INSERT INTO proposals (source_account, line_key, statement_checksum,"
+                    " proposal_id, post_date, amount, currency, name, raw_memo, status, ts)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+                    (
+                        row.source,
+                        line.key,
+                        row.checksum,
+                        new_proposal_id(),
+                        line.date.isoformat(),
+                        line.amount,
+                        line.currency,
+                        line.name,
+                        line.memo,
+                        _now(),
+                    ),
+                )
+            else:
+                name = None if line.name == held[0] else line.name
+                memo = None if line.memo == held[1] else line.memo
             self._db.execute(
                 "INSERT INTO statement_lines (statement_checksum, ordinal, source_account,"
-                " line_key) VALUES (?, ?, ?, ?)",
-                (row.checksum, ordinal, row.source, line.key),
+                " line_key, name, raw_memo) VALUES (?, ?, ?, ?, ?, ?)",
+                (row.checksum, ordinal, row.source, line.key, name, memo),
             )
 
     def recheck(self, checksum: str, recorded: BalanceCheck) -> None:
@@ -465,7 +604,8 @@ class Store:
     def withdraw(self, checksum: str) -> None:
         """Take back an admission this transaction made: the statement's row, its lines,
         and the holds raised only against it (a periodless source's first call admits all
-        its files or none). The caller records the rejection that replaces it."""
+        its files or none; its statements share no line, so none of these proposals is
+        another statement's). The caller records the rejection that replaces it."""
         self._db.execute("DELETE FROM proposals WHERE statement_checksum = ?", (checksum,))
         self._db.execute(
             "DELETE FROM statement_lines WHERE statement_checksum = ?", (checksum,)
@@ -520,6 +660,32 @@ class AdmittedStatement:
     identity: str
     currency: str
     recorded: BalanceCheck
+
+
+def pending_queue(store: Store) -> list[PendingProposal]:
+    """The pending review queue, oldest line first. A row dispositioned ``out_of_scope``
+    is never in it (proposal 0005 section 8)."""
+    rows = store._db.execute(
+        "SELECT source_account, line_key, proposal_id, post_date, amount, currency, name,"
+        " raw_memo, disposition, queue_reason FROM proposals"
+        # IS NOT, not !=: a row not yet dispositioned (NULL) is pending too.
+        " WHERE status = 'pending' AND disposition IS NOT 'out_of_scope'"
+        " ORDER BY post_date, proposal_id"
+    )
+    return [
+        PendingProposal(r[0], r[1], r[2], datetime.date.fromisoformat(r[3]), *r[4:])
+        for r in rows
+    ]
+
+
+def status_counts(store: Store) -> dict[str, int]:
+    """The number of proposals of each status, rows dispositioned ``out_of_scope`` left
+    out (proposal 0005 section 8). A status no row has is not listed."""
+    rows = store._db.execute(
+        "SELECT status, count(*) FROM proposals"
+        " WHERE disposition IS NOT 'out_of_scope' GROUP BY status"
+    )
+    return dict(rows.fetchall())
 
 
 def _day(text: str | None) -> datetime.date | None:
