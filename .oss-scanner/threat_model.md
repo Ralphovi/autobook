@@ -83,7 +83,7 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     program Autobook starts); it is never on a command line, in a file or in an error,
     nor on an error's `__context__`.
   - It downloads no statement, and stamping does not exist yet.
-- **Statement admission** (built in part, #160: `pipeline/statement_source`,
+- **Statement admission** (built in part, #160 and #161: `pipeline/statement_source`,
   `pipeline/admission`, `staging` and `config` exist and `autobook propose` runs them; what
   is still designed only is named below; proposal 0005 §5): parses each OFX file the driver
   hands over with Autobook's own standard-library parser (§4.1) and takes the account
@@ -92,17 +92,21 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   whole, with the reason recorded and no line staged (exit 7). A statement is never
   "repaired" to make it admissible: a line that rejects it is not dropped or changed
   instead (AGENTS.md, *Autobook does not second-guess a well-formed statement*).
-  - **As built (#160).** Every reason below that needs one statement, the configuration and
-    the ledger's `coa` is built, with the balance check by chaining, the hold scan of every
-    file not skipped, and these rejections in place of rules that come later: a statement
-    sharing a covered day with an admitted one of its source ("overlaps an admitted
-    statement"), a line key already staged for its source (a bank ID, or the `(checksum,
-    ordinal)` key of a source whose `ids` changed, which a FITID staged before can be
-    written as: one file's rejection, never a failed write that ends the call), one ending
-    before an admitted statement of its source in a currency it carries ("earlier than an
-    admitted statement"), one whose closing balance is dated after its period end, and any
-    statement of a `periodless` source. Each is fail-closed and judged again on the next
-    handover; no statement is admitted with an uncovered day. A source account's `open`
+  - **As built (#160, #161).** Every reason below that needs one statement, the configuration
+    and the ledger's `coa` is built, with the balance chain (the check, out-of-order
+    rechecks, the pair rule, periodless chains, the retry within a call), the hold scan of
+    every file not skipped, and these rejections in place of rules that come later: a
+    statement sharing a covered day with an admitted one of its source ("overlaps an
+    admitted statement"), and a line key already staged for its source (a bank ID, or the
+    `(checksum, ordinal)` key of a source whose `ids` changed, which a FITID staged before
+    can be written as: one file's rejection, never a failed write that ends the call). Each
+    is fail-closed and judged again on the next handover. The pair rule's scan of a rejected
+    file compares a closing balance with the nearest admitted one covered between (the
+    admitted ones agree among themselves), and leaves a date an admitted statement states a
+    balance on to the same-day comparison. A changed `periodless` setting refuses the run (exit 3) with
+    nothing recorded, the holds of §9.3 not yet among it, and a periodless statement in
+    another currency than its chain's is rejected (the version gate is #46). A source
+    account's `open`
     must declare each currency the statement uses: one that names none rejects it. The
     parser refuses a repeated once-only element, an element it reads
     standing out of its profile place (a nested list, balance, account aggregate, record or
@@ -154,12 +158,13 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     each matching source's admitted statements once, each distinct hold written once), so
     a file of many statements cannot stretch the time the store is held per statement.
     A reason is fixed text, and so is every line of standard error `propose` writes about a statement
-    (its argument position and the reason): a memo, name, account or institution ID, amount or
+    (its argument position and the reason, followed at most by argument positions or by the
+    checksums of statements it does not reconcile with): a memo, name, account or institution ID, amount or
     path never reaches either, or a stored reason. The store directory is mode 0700 and the
     file 0600, and a store with wider permissions, another owner or another schema version is
     refused. There is no writer lock yet (#38): one call is one SQLite `BEGIN IMMEDIATE`
-    transaction, committed once or not at all. Out-of-order rechecks, the pair rule, periodless
-    chains and the retry within a call are not built (#161).
+    transaction, committed once or not at all; a recheck's rewritten record and a periodless
+    first call's withdrawal are part of it.
   - **What rejects a statement** (proposal 0005 §5):
     - the file does not parse as OFX or is outside the v1 OFX profile (OFX 2.x, for
       example; proposal 0005 §4.6), or holds more than one statement;

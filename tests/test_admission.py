@@ -902,12 +902,6 @@ CASES = [
         "closing balance dated before the period starts",
     ),
     Case(
-        "balance-after-period-end",
-        file_of(feb(asof="20260301")),
-        "closing balance after period end not supported yet",
-        _after(JAN),
-    ),
-    Case(
         "correct-action",
         file_of(jan(txns=[b.Txn("A-1", "20260105", "-1.00", correct_action="DELETE")])),
         "cash correction or reversal record",
@@ -945,15 +939,11 @@ CASES = [
         _after(JAN_SAVINGS),
     ),
     Case(
-        "earlier-than-admitted",
-        JAN,
-        "earlier than an admitted statement",
-        _after(FEB),
-    ),
-    Case(
-        "periodless",
+        # A periodless source's statement starts at its first line, not at a printed
+        # period's start.
+        "periodless-with-a-printed-period",
         file_of(jan(bankid="333000", acctid="ACCT-0004")),
-        "periodless sources not supported yet",
+        "periodless statement dates not as the profile writes them",
     ),
     Case(
         "same-original",

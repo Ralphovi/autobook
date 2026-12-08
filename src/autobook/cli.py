@@ -50,6 +50,10 @@ __all__ = ["main"]
 # code 4. The numbering of section 4.3 is fixed now that ``propose`` returns 7.
 _EXIT_USAGE: Final = 2
 
+# "The batch gate or the version gate refused" (section 4.3). Built of the two so far:
+# the refusal of a changed periodless setting (section 9.3), which records nothing.
+_EXIT_GATE: Final = 3
+
 # "A statement was rejected at admission" (section 4.3): the reason is reported per
 # file, and the other files of the call proceed.
 _EXIT_REJECTED: Final = 7
@@ -299,8 +303,14 @@ def _propose(args: argparse.Namespace) -> int:
         return _fail(str(exc))
     try:
         return _admit(store, config, handed, as_json=args.json)
-    except (configuration.ConfigError, staging.StoreError, _Refused) as exc:
-        return _fail(str(exc))
+    except (
+        configuration.ConfigError,
+        staging.StoreError,
+        _Refused,
+        admission.GateRefused,  # raised in the transaction, which rolls back
+    ) as exc:
+        gate = isinstance(exc, admission.GateRefused)
+        return _fail(str(exc), _EXIT_GATE if gate else _EXIT_USAGE)
     except sqlite3.Error:
         return _fail("the staging store failed; nothing was recorded")
     finally:
@@ -575,8 +585,9 @@ def _write_all(stream: BinaryIO, data: bytes) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line and return the exit code.
 
-    0 on success, 2 on a usage, configuration or ledger-load failure, 7 when ``propose``
-    rejected a statement, 130 when interrupted (Ctrl-C, :func:`_interrupted`).
+    0 on success, 2 on a usage, configuration or ledger-load failure, 3 when ``propose``
+    is refused for a changed periodless setting, 7 when it rejected a statement, 130 when
+    interrupted (Ctrl-C, :func:`_interrupted`).
     Arguments argparse refuses raise ``SystemExit(2)``. Descriptor 1 is left pointing
     at standard error, or at os.devnull if that is closed (:func:`_stdout_kept`).
     """

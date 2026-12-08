@@ -451,12 +451,16 @@ class Statement:
 
 class Refused(Exception):
     """The file is refused whole. ``reason`` is fixed text; ``scanned`` is what the
-    readable statements yield for the hold scan."""
+    readable statements yield for the hold scan. ``investment`` says the file also holds
+    an investment statement, which ``scanned`` does not list and no source maps."""
 
-    def __init__(self, reason: str, scanned: tuple[Scanned, ...] = ()) -> None:
+    def __init__(
+        self, reason: str, scanned: tuple[Scanned, ...] = (), *, investment: bool = False
+    ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.scanned = scanned
+        self.investment = investment
 
 
 # --- the tree -------------------------------------------------------------------------
@@ -1436,7 +1440,7 @@ def read_statements(data: bytes) -> Statement:
     if parse.broken or parse.tops != 1 or parse.top != "OFX":
         raise Refused(NOT_OFX, scanned)
     if parse.cash + parse.invest > 1:
-        raise Refused(MULTIPLE, scanned)
+        raise Refused(MULTIPLE, scanned, investment=parse.invest > 0)
     if parse.invest:
         raise Refused(INVESTMENT, scanned)
     if parse.statement is None or parse.misshapen:
