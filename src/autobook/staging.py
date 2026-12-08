@@ -1,19 +1,501 @@
 """Staging store — building block of ch.5 section 5.1.
 
-Design: `docs/design/architecture/05-building-block-view.md`.
+Design: `docs/design/architecture/05-building-block-view.md` (*Staging store*) and
+proposal 0005 section 11.
 
-Its own top-level block, not part of the pipeline: the pipeline writes decisions
-to it, and the book process's read-back records `applied` and undo reads the
-GUID list. **Standard library only, and never `gnucash`.**
+Its own top-level block, not part of the pipeline, because both the pipeline and the
+ledger package use it: the pipeline writes its decisions to it, and the ledger
+package's writer records there what it applied and what undo may remove (proposal 0005
+section 10; designed only). **Standard library only, and never `gnucash`.**
 
-Stub: the entry point exists so later build steps have a symbol to change.
+What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
+(``~/.local/share/…`` without it), ``PRAGMA user_version = 1``, with the four tables
+``propose`` writes (``statements``, ``statement_lines``, ``proposals``,
+``correction_holds``), each as section 11 has it but with only the columns written so
+far. The directory is mode 0700 and the file 0600; a store with group or other
+permissions, another owner, or another schema version is refused (:class:`StoreError`).
+
+**One transaction per call** (D4 of the admission work, until the writer lock of #38):
+:meth:`Store.transaction` starts ``BEGIN IMMEDIATE`` before the first read and commits
+once at the end; an exception rolls everything back, so a call that fails leaves the
+store as it found it. Nothing here commits on its own.
 """
 
 from __future__ import annotations
 
-__all__ = ["open_store"]
+import contextlib
+import datetime
+import os
+import secrets
+import sqlite3
+import stat
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+__all__ = [
+    "SCHEMA_VERSION",
+    "StatementRow",
+    "Store",
+    "StoreError",
+    "default_path",
+    "open_store",
+]
+
+SCHEMA_VERSION: Final = 1
+
+_SCHEMA: Final = """
+CREATE TABLE statements (
+    checksum TEXT PRIMARY KEY,
+    source_account TEXT,
+    producer TEXT,
+    original_checksum TEXT,
+    period_start TEXT,
+    period_end TEXT,
+    periodless INTEGER,
+    coverage_start TEXT,
+    opening_balance INTEGER,
+    closing_balance INTEGER,
+    balance_currency TEXT,
+    closing_balance_date TEXT,
+    ofx_identity TEXT,
+    statement_currency TEXT,
+    status TEXT NOT NULL CHECK (status IN ('admitted', 'rejected')),
+    reason TEXT,
+    admitted_ts TEXT,
+    balance_check TEXT CHECK (balance_check IN ('passed', 'not_possible')),
+    balance_check_reason TEXT,
+    balance_anchor TEXT
+);
+CREATE INDEX statements_original ON statements (original_checksum);
+CREATE TABLE proposals (
+    source_account TEXT NOT NULL,
+    line_key TEXT NOT NULL,
+    statement_checksum TEXT NOT NULL,
+    proposal_id TEXT NOT NULL UNIQUE,
+    post_date TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    currency TEXT NOT NULL,
+    name TEXT NOT NULL,
+    raw_memo TEXT NOT NULL,
+    status TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    PRIMARY KEY (source_account, line_key)
+);
+CREATE TABLE statement_lines (
+    statement_checksum TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    source_account TEXT NOT NULL,
+    line_key TEXT NOT NULL,
+    PRIMARY KEY (statement_checksum, ordinal)
+);
+CREATE TABLE correction_holds (
+    hold_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('cash_correction', 'balance_conflict')),
+    balance_checksums TEXT,
+    ofx_identity TEXT,
+    checksum TEXT NOT NULL,
+    ts TEXT NOT NULL
+);
+"""
+
+_SELECT: Final = (
+    "SELECT checksum, source_account, status, reason, period_start, period_end,"
+    " coverage_start, closing_balance, balance_currency, closing_balance_date,"
+    " statement_currency, ofx_identity, original_checksum FROM statements"
+)
+_BY_CHECKSUM: Final = _SELECT + " WHERE checksum = ?"
+_ADMITTED_OF: Final = (
+    _SELECT + " WHERE source_account = ? AND status = 'admitted' ORDER BY period_end, checksum"
+)
+
+_CROCKFORD: Final = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_ULID_RANDOM_BITS: Final = 80
+_BUSY_SECONDS: Final = 5.0
 
 
-def open_store() -> None:
-    """Entry point of the staging store block."""
-    raise NotImplementedError
+class StoreError(Exception):
+    """The store cannot be used; the text is safe to show (it holds no path or value)."""
+
+
+@dataclass(frozen=True)
+class StatementRow:
+    """A row of ``statements``, as read."""
+
+    checksum: str
+    source_account: str | None
+    status: str
+    reason: str | None
+    period_start: datetime.date | None
+    period_end: datetime.date | None
+    coverage_start: datetime.date | None
+    closing_balance: int | None
+    balance_currency: str | None
+    closing_balance_date: datetime.date | None
+    statement_currency: str | None
+    ofx_identity: str | None
+    original_checksum: str | None
+
+    @property
+    def coverage_end(self) -> datetime.date | None:
+        """The last day it covers: the end of its period, or the date of its closing
+        balance where that is earlier (proposal 0005 section 5)."""
+        if self.period_end is None:
+            return None
+        if self.closing_balance_date is None:
+            return self.period_end
+        return min(self.period_end, self.closing_balance_date)
+
+
+def default_path() -> Path:
+    """``$XDG_DATA_HOME/autobook/staging.sqlite3``; a relative value is invalid, ignored."""
+    data = os.environ.get("XDG_DATA_HOME", "")
+    base = Path(data) if data and os.path.isabs(data) else Path.home() / ".local" / "share"
+    return base / "autobook" / "staging.sqlite3"
+
+
+def open_store(path: Path | None = None) -> Store:
+    """Create the store, or open the one at ``path`` (the default location if None).
+
+    Raises :class:`StoreError` for a store that is not private, is another user's, or
+    has another schema version.
+    """
+    path = default_path() if path is None else path
+    directory = path.parent
+    try:
+        if not directory.exists():
+            directory.parent.mkdir(parents=True, exist_ok=True)
+            directory.mkdir(mode=0o700)
+        _check_private(directory, "directory")
+        if not path.exists():
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        _check_private(path, "file")
+        connection = sqlite3.connect(path, timeout=_BUSY_SECONDS, isolation_level=None)
+    except OSError as exc:
+        raise StoreError(
+            f"cannot open the staging store: {exc.strerror or 'an I/O error'}"
+        ) from None
+    except sqlite3.Error:
+        raise StoreError("cannot open the staging store") from None
+    try:
+        _check_schema(connection)
+    except BaseException:
+        connection.close()
+        raise
+    return Store(connection)
+
+
+def _check_private(path: Path, what: str) -> None:
+    info = path.stat()
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        raise StoreError(
+            f"the staging store's {what} is not private to its owner (mode 0700 for the "
+            "directory, 0600 for the file)"
+        )
+
+
+def _check_schema(connection: sqlite3.Connection) -> None:
+    try:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        tables = connection.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
+        if version == 0 and tables == 0:
+            connection.execute("BEGIN IMMEDIATE")
+            # Another process may have made it between the check and the lock.
+            if connection.execute("PRAGMA user_version").fetchone()[0] == 0:
+                for statement in _SCHEMA.split(";\n"):
+                    if statement.strip():
+                        connection.execute(statement)
+                connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            connection.execute("COMMIT")
+            return
+    except sqlite3.Error:
+        with contextlib.suppress(sqlite3.Error):
+            connection.execute("ROLLBACK")
+        raise StoreError("cannot read the staging store") from None
+    if version != SCHEMA_VERSION:
+        raise StoreError(
+            f"the staging store has schema version {version}; Autobook uses {SCHEMA_VERSION}"
+        )
+
+
+class Store:
+    """The staging store, with its one transaction per call."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._db = connection
+
+    def close(self) -> None:
+        self._db.close()
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[Store]:
+        """``BEGIN IMMEDIATE`` now, one commit at the end, a rollback on any exception."""
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError:
+            raise StoreError("the staging store is in use by another run") from None
+        try:
+            yield self
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):  # an error may have ended it already
+                self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
+
+    # --- reads ---------------------------------------------------------------------
+
+    def statement(self, checksum: str) -> StatementRow | None:
+        rows = self._statements(_BY_CHECKSUM, (checksum,))
+        return rows[0] if rows else None
+
+    def admitted(self, source: str) -> list[StatementRow]:
+        """The source's admitted statements, in coverage order."""
+        return self._statements(_ADMITTED_OF, (source,))
+
+    def admitted_identities(self) -> dict[str, set[str]]:
+        """For each OFX identity of an admitted statement, the source accounts statements
+        with it were admitted for: all of them, in one read."""
+        found: dict[str, set[str]] = {}
+        rows = self._db.execute(
+            "SELECT DISTINCT ofx_identity, source_account FROM statements"
+            " WHERE status = 'admitted' AND ofx_identity IS NOT NULL"
+        )
+        for identity, source in rows:
+            found.setdefault(identity, set()).add(source)
+        return found
+
+    def original_admitted(self, source: str, currency: str, original: str) -> bool:
+        """Whether an admitted statement of the source and currency came from ``original``."""
+        row = self._db.execute(
+            "SELECT 1 FROM statements WHERE status = 'admitted' AND source_account = ?"
+            " AND statement_currency = ? AND original_checksum = ? LIMIT 1",
+            (source, currency, original),
+        ).fetchone()
+        return row is not None
+
+    def staged_keys(self, source: str, keys: list[str]) -> set[str]:
+        """Those of ``keys`` already staged as a line of ``source``."""
+        found: set[str] = set()
+        for key in keys:
+            row = self._db.execute(
+                "SELECT 1 FROM proposals WHERE source_account = ? AND line_key = ?",
+                (source, key),
+            ).fetchone()
+            if row is not None:
+                found.add(key)
+        return found
+
+    def staged_sum(
+        self, source: str, currency: str, first: datetime.date, last: datetime.date
+    ) -> int:
+        """The sum, in cents, of the lines of admitted statements of the source in
+        ``currency`` dated from ``first`` to ``last``, each line once.
+
+        Summed in Python, not by SQLite's ``sum()``: each amount fits its 64 bits, but
+        their sum need not, and an overflow must not end the call."""
+        rows = self._db.execute(
+            "SELECT p.amount FROM proposals p WHERE p.source_account = ?"
+            " AND p.currency = ? AND p.post_date BETWEEN ? AND ?"
+            " AND p.statement_checksum IN (SELECT checksum FROM statements"
+            "  WHERE status = 'admitted' AND source_account = ?)",
+            (source, currency, first.isoformat(), last.isoformat(), source),
+        )
+        return sum(int(row[0]) for row in rows)
+
+    def _statements(self, query: str, args: tuple[object, ...]) -> list[StatementRow]:
+        rows = self._db.execute(query, args)
+        return [
+            StatementRow(
+                checksum=r[0],
+                source_account=r[1],
+                status=r[2],
+                reason=r[3],
+                period_start=_day(r[4]),
+                period_end=_day(r[5]),
+                coverage_start=_day(r[6]),
+                closing_balance=r[7],
+                balance_currency=r[8],
+                closing_balance_date=_day(r[9]),
+                statement_currency=r[10],
+                ofx_identity=r[11],
+                original_checksum=r[12],
+            )
+            for r in rows
+        ]
+
+    # --- writes --------------------------------------------------------------------
+
+    def reject(
+        self,
+        checksum: str,
+        reason: str,
+        *,
+        source: str | None = None,
+        producer: str | None = None,
+        original: str | None = None,
+        identity: str | None = None,
+        currency: str | None = None,
+        period: tuple[datetime.date | None, datetime.date | None] = (None, None),
+    ) -> None:
+        """Record that the file was rejected. Replaces an earlier decision about it."""
+        self._db.execute(
+            "INSERT OR REPLACE INTO statements (checksum, source_account, producer,"
+            " original_checksum, period_start, period_end, ofx_identity, statement_currency,"
+            " status, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'rejected', ?)",
+            (
+                checksum,
+                source,
+                producer,
+                original,
+                _text(period[0]),
+                _text(period[1]),
+                identity,
+                currency,
+                reason,
+            ),
+        )
+
+    def admit(
+        self,
+        row: AdmittedStatement,
+        lines: list[StagedLine],
+    ) -> None:
+        """Record the statement as admitted and stage its lines, once, under their keys.
+
+        This is the one write of an admission: a statement is admitted whole or not at
+        all, so the row and every line go in together or (the transaction rolled back)
+        not at all.
+        """
+        self._db.execute(
+            "INSERT OR REPLACE INTO statements (checksum, source_account, producer,"
+            " original_checksum, period_start, period_end, periodless, coverage_start,"
+            " opening_balance, closing_balance, balance_currency, closing_balance_date,"
+            " ofx_identity, statement_currency, status, reason, admitted_ts, balance_check,"
+            " balance_check_reason, balance_anchor)"
+            " VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 'admitted', NULL, ?, ?, ?, ?)",
+            (
+                row.checksum,
+                row.source,
+                row.producer,
+                row.original,
+                _text(row.period_start),
+                _text(row.period_end),
+                _text(row.period_start),
+                row.opening_balance,
+                row.closing_balance,
+                row.balance_currency,
+                _text(row.closing_balance_date),
+                row.identity,
+                row.currency,
+                _now(),
+                row.check,
+                row.check_reason,
+                row.anchor,
+            ),
+        )
+        for ordinal, line in enumerate(lines):
+            self._db.execute(
+                "INSERT INTO proposals (source_account, line_key, statement_checksum,"
+                " proposal_id, post_date, amount, currency, name, raw_memo, status, ts)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+                (
+                    row.source,
+                    line.key,
+                    row.checksum,
+                    new_proposal_id(),
+                    line.date.isoformat(),
+                    line.amount,
+                    line.currency,
+                    line.name,
+                    line.memo,
+                    _now(),
+                ),
+            )
+            self._db.execute(
+                "INSERT INTO statement_lines (statement_checksum, ordinal, source_account,"
+                " line_key) VALUES (?, ?, ?, ?)",
+                (row.checksum, ordinal, row.source, line.key),
+            )
+
+    def hold(
+        self,
+        kind: str,
+        checksum: str,
+        identity: str | None,
+        balance_checksums: tuple[str, ...] | None = None,
+    ) -> None:
+        """Record a source hold. The same hold, raised again by the same file, is one."""
+        joined = None if balance_checksums is None else ",".join(sorted(balance_checksums))
+        hold_id = f"{kind}:{checksum}:{identity or ''}:{joined or ''}"
+        self._db.execute(
+            "INSERT OR IGNORE INTO correction_holds (hold_id, kind, balance_checksums,"
+            " ofx_identity, checksum, ts) VALUES (?, ?, ?, ?, ?, ?)",
+            (hold_id, kind, joined, identity, checksum, _now()),
+        )
+
+
+@dataclass(frozen=True)
+class StagedLine:
+    key: str
+    date: datetime.date
+    amount: int
+    currency: str
+    name: str
+    memo: str
+
+
+@dataclass(frozen=True)
+class AdmittedStatement:
+    checksum: str
+    source: str
+    producer: str | None
+    original: str | None
+    period_start: datetime.date
+    period_end: datetime.date
+    opening_balance: int | None
+    closing_balance: int | None
+    balance_currency: str | None  # of the balances with a usable date; None if none has one
+    closing_balance_date: datetime.date | None
+    identity: str
+    currency: str
+    check: str
+    check_reason: str | None
+    anchor: str | None
+
+
+def _day(text: str | None) -> datetime.date | None:
+    return None if text is None else datetime.date.fromisoformat(text)
+
+
+def _text(day: datetime.date | None) -> str | None:
+    return None if day is None else day.isoformat()
+
+
+def _now() -> str:
+    return datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
+
+
+_last_ulid: tuple[int, int] = (0, 0)
+
+
+def new_proposal_id() -> str:
+    """``AB-`` and a ULID: 48 bits of milliseconds, 80 random, Crockford base 32.
+
+    Strictly increasing within a process: in the same millisecond the random part is
+    incremented, so IDs sort in the order they were made.
+    """
+    global _last_ulid  # noqa: PLW0603 - the monotonic state of the generator
+    millis = time.time_ns() // 1_000_000
+    last_millis, last_random = _last_ulid
+    if millis <= last_millis:
+        millis, random = last_millis, last_random + 1
+        if random >> _ULID_RANDOM_BITS:
+            millis, random = millis + 1, secrets.randbits(_ULID_RANDOM_BITS)
+    else:
+        random = secrets.randbits(_ULID_RANDOM_BITS)
+    _last_ulid = (millis, random)
+    value = (millis << _ULID_RANDOM_BITS) | random
+    digits = "".join(_CROCKFORD[(value >> shift) & 31] for shift in range(125, -1, -5))
+    return f"AB-{digits}"

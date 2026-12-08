@@ -231,7 +231,7 @@ starts an editor or another program.
 | Command | Does | Touches the ledger |
 |---|---|---|
 | `autobook init` | Create the owned file with its header; print the `include` line for the user to add | creates the owned file |
-| `autobook propose [--producer FILE STRING]… [--originals-from -] FILE…` | Each `--producer` names one of the `FILE` arguments by the same path string and attaches its value to that file. Original checksums are not passed as arguments, which other users of the machine can see: with `--originals-from -`, `propose` reads them from standard input as records ended by a NUL byte (a path cannot contain one), at most one per file: the checksum, a tab, then the path exactly as given as a `FILE` argument, as raw bytes compared byte for byte with the argument as the system passed it (no encoding is assumed); a file without a record has no original checksum. A checksum that is not 1 to 128 printable ASCII characters without spaces, a record without a tab or not ended by a NUL byte (bytes after the last NUL included), a record or `--producer` naming no `FILE` argument, a second record (or second `--producer`) for the same file, or the same path string given twice as a `FILE` argument, is a usage error (exit 2); the message names the record's position and what is wrong with it, never the checksum. Admit the statements, dedup, correlate, classify, dispose, run the batch gate, stage | read |
+| `autobook propose [--producer FILE STRING]… [--originals-from -] FILE…` | Each `--producer` names one of the `FILE` arguments by the same path string and attaches its value to that file. Original checksums are not passed as arguments, which other users of the machine can see: with `--originals-from -`, `propose` reads them from standard input as records ended by a NUL byte (a path cannot contain one), at most one per file: the checksum, a tab, then the path exactly as given as a `FILE` argument, as raw bytes compared byte for byte with the argument as the system passed it (no encoding is assumed); a file without a record has no original checksum. A checksum that is not 1 to 128 printable ASCII characters without spaces, a record without a tab or not ended by a NUL byte (bytes after the last NUL included), a record or `--producer` naming no `FILE` argument, a second record (or second `--producer`) for the same file, a `--producer` string that is not UTF-8 (it is stored as text), or the same path string given twice as a `FILE` argument, is a usage error (exit 2); the message names the record's position and what is wrong with it, never the checksum or the producer string. Admit the statements, dedup, correlate, classify, dispose, run the batch gate, stage | read |
 | `autobook pending` | Count and list pending proposals; exit 1 when there are none | none |
 | `autobook review-file` | Write the review file to standard output | read (account list) |
 | `autobook decide --from FILE` | Parse a saved review file and record its decisions to staging; `--check` parses only | read (account list) |
@@ -330,11 +330,19 @@ breaking it is rejected at admission (§5).
 
 1. **Syntax.** The OFX 1.0.2 header (`OFXHEADER:100`, `DATA:OFXSGML`,
    `VERSION:102`) with ofxstatement's body: closed tags and XML escapes. The
-   parser also accepts leaf elements without a closing tag (OFX 1.x SGML),
-   treats an empty element (`<BALAMT />`) as absent, and keeps line breaks
-   and other characters inside `NAME` and `MEMO` verbatim: normalisation is
-   Autobook's. OFX field lengths (32 characters for `NAME`) are not
-   enforced. OFX 2.x is outside the v1 profile and rejected as unsupported.
+   body is UTF-8 (`ENCODING:UTF-8`) or ASCII (`ENCODING:USASCII` with
+   `CHARSET:NONE`); a header that leaves either row out reads as `UTF-8`
+   and `NONE`. A file declaring any other character set (a code page such
+   as `CHARSET:1252`, another spelling, an empty value, a row given twice)
+   is rejected as unsupported, never decoded as UTF-8 in its place, and a
+   byte above 127 in an ASCII file does not parse. The parser also accepts
+   leaf elements without a closing tag (OFX 1.x SGML), treats an empty
+   element (`<BALAMT />`) as absent, and keeps line breaks and other
+   characters inside `NAME` and `MEMO` verbatim (an unclosed one's text is
+   everything up to the next tag, a line break and an indent before it
+   included): normalisation is Autobook's. OFX field lengths (32 characters
+   for `NAME`) are not enforced. OFX 2.x is outside the v1 profile and
+   rejected as unsupported.
 2. **Balances.** A converter writes the **closing balance** (`LEDGERBAL`:
    `BALAMT` and `DTASOF`) wherever the statement shows one. No opening
    balance is required in the file: OFX 1.x has no field for one in a bank
@@ -353,7 +361,8 @@ breaking it is rejected at admission (§5).
    date, since the date is part of what the overlap rule compares.
    In v1 a line dated before `DTSTART` rejects the statement (§5), like
    one after the cutoff; whether such lines may be admitted is settled
-   with milestone 3a. A converter that cannot read the
+   for v1 (milestone 3a, D3 of #160): they stay rejected, *Open questions*.
+   A converter that cannot read the
    period fails, unless the driver supplies it (some statements of a period
    without transactions print none). Where the bank prints **no period at
    all**, only its balances (an old one and a dated new one), the converter
@@ -395,7 +404,9 @@ breaking it is rejected at admission (§5).
    because the memo-format version differs is rejected with that reason
    ("memo format changed from N to M", unless an original-checksum match
    is recorded instead, §5), not as an unresolved overlap; how
-   such a statement is then admitted is settled with milestone 3a. Without a
+   such a statement is then admitted is settled for v1 (milestone 3a, D3 of
+   #160): it stays rejected, as a sub-case of "overlaps an admitted
+   statement" until the overlap rule is built, *Open questions*. Without a
    producer string the version is unknown, and such a statement fails as an
    ordinary unresolved overlap.
 8. **Line IDs.** Every current converter synthesises its `FITID` (a hash of
@@ -415,7 +426,8 @@ breaking it is rejected at admission (§5).
    Any other time on `DTSTART`, `DTEND` or `DTASOF` (a cutoff during the
    day) is outside the v1 profile and rejects the statement (§5); no
    current converter writes one, and admitting such statements is settled
-   with milestone 3a.
+   for v1 (milestone 3a, D3 of #160): an intraday cutoff stays rejected,
+   *Open questions*.
 
 ### 5. Statement input and admission
 
@@ -435,7 +447,8 @@ reason recorded and no line staged, if:
   recognised by this guard, only by the checks below. A re-conversion
   never doubles or replaces an admitted statement, whatever the overlap
   rule would say (replacing an admitted statement with a corrected
-  conversion is settled with milestone 3a). The rejection itself raises
+  conversion is settled for v1, milestone 3a, D3 of #160: an admitted
+  statement is never replaced, *Open questions*). The rejection itself raises
   no source hold (for an investment statement, from S2, it still counts
   as a lot-history gap, §18.2, like any rejected investment statement;
   whether a correction record it carries is also queued with its target
@@ -553,8 +566,8 @@ reason recorded and no line staged, if:
     reconcile with an admitted statement", naming it) and the source is
     **held** (a `balance_conflict` hold, §11) as for a cash-statement correction (below), so nothing more is
     booked into it until the user resolves which file is wrong; how that
-    hold is cleared is settled with milestone 3a, like the correction
-    holds. A `balance_conflict` hold has every effect a correction hold
+    hold is cleared is settled for v1 (milestone 3a, D3 of #160): no
+    hold is cleared, like the correction holds, *Open questions*. A `balance_conflict` hold has every effect a correction hold
     has, wherever holds are read (the review, apply's holds in force, §8.2,
     step 7), also on rows approved before it was raised.
   - **Conflicting balances:** where an admitted statement of the source and
@@ -625,8 +638,9 @@ reason recorded and no line staged, if:
     **predecessor** is the source's admitted statement in that currency
     with the latest closing date; a source's periodless setting and
     currency cannot change once it has an admitted statement (a changed
-    configuration is refused, §9.3; changing it is settled with milestone
-    3a, with seeding); a statement whose closing date is not after that one's is
+    configuration is refused, §9.3; changing it is settled for v1 with
+    milestone 3a, D3 of #160: a periodless chain is never restarted,
+    *Open questions*); a statement whose closing date is not after that one's is
     rejected ("periodless statement out of order"), and one whose closing
     date is after it but with a line dated on or before it is rejected
     ("line before the previous statement's closing date"). The check runs from the predecessor's
@@ -646,7 +660,8 @@ reason recorded and no line staged, if:
     statement covers its own period and its check is not possible (*No
     predecessor*); a statement arriving later that would
     come before it is rejected as out of order, and starting a chain from
-    an earlier statement is settled with milestone 3a, with seeding. A
+    an earlier statement is settled for v1 (milestone 3a, D3 of #160): it
+    is rejected, there is no seeding, *Open questions*. A
     run of missing or rejected statements whose lines together sum to zero
     is skipped without notice (*Risks*).
   - **No predecessor:** where no admitted end-of-day closing balance can
@@ -656,7 +671,9 @@ reason recorded and no line staged, if:
     balance has no date, or across a gap the user declares, the check is
     recorded as not possible rather than failed. Whether the ledger's
     balance on the start date may seed a source's first statement, and how
-    a gap is declared, are settled with milestone 3a;
+    a gap is declared, are settled for v1 (milestone 3a, D3 of #160): the
+    ledger seeds nothing, a first statement records `not_possible`/
+    `no_predecessor`, and no gap can be declared, *Open questions*;
   - **Recording the check.** Every admitted statement records how its
     balance check ended, in `statements` (§11); a rejected statement
     records none. `passed` names the **anchor**: the admitted statement
@@ -1403,7 +1420,7 @@ compared with the `periodless` mode recorded on its admitted statements
 (and, where that mode is periodless, the currency with their balance
 currency, §11), not with the tuple, and a configuration that differs is
 refused (exit 3) until milestone 3a settles how a chain is restarted
-(§5); a source the configuration no longer maps at all is not compared
+(§5; for v1, D3 of #160: it is never restarted, *Open questions*); a source the configuration no longer maps at all is not compared
 (removing it is allowed, §7), and is compared again if it returns.
 
 A refusal writes nothing, with one exception: a `propose` refused by
@@ -3658,6 +3675,57 @@ What misreports silently if this is subtly wrong:
 
 ## Open questions
 
+- **Milestone 3a: what v1 answers conservatively (D3 of #160).** Each is
+  settled for v1 as below, and stays open as a question; the PR that built
+  admission lists them for the human to file as issues.
+  - A line dated before `DTSTART` rejects the statement (§4.6 rule 3, §5).
+  - An intraday cutoff (a time on `DTSTART`, `DTEND` or `DTASOF` other than
+    `000000` or, for the cutoffs, `235959`) rejects the statement (§4.6 rule 9).
+  - A memo-format change stays rejected (§4.6 item 7). Admission as built
+    (#160) records no memo-format version: every statement that overlaps an
+    admitted one is rejected as "overlaps an admitted statement" (D1), and
+    the memo-format reason and its version comparison come with the overlap
+    rule (#31).
+  - An admitted statement is never replaced by a corrected conversion (§5).
+  - No hold is cleared: a `balance_conflict` or `cash_correction` hold has no
+    clearing path (§5).
+  - A periodless source's chain is never restarted, and its setting and
+    currency cannot change once it has an admitted statement (§5, §9.3).
+    Admission as built (#160) rejects every statement of a `periodless =
+    true` source ("periodless sources not supported yet").
+  - There is no ledger seeding: a source's first statement records
+    `not_possible`/`no_predecessor` (§5, *No predecessor*), and a chain
+    cannot start from an earlier statement than the first admitted one
+    ("earlier than an admitted statement").
+  - No gap can be declared (§5, *No predecessor*).
+  - A closing balance dated after its statement's period end rejects the
+    statement ("closing balance after period end not supported yet"), so no
+    statement is admitted with its check `not_possible`/`uncovered_day`
+    (§5): the days after the period would be covered by no statement. The
+    rule of §5 comes with #161; the rejection is checked on every handover.
+  - For the missing-statement and earlier-statement rules, a statement
+    carries its `CURDEF` and the currency of a balance it states with a
+    usable date (§5, *Overlap is judged per currency*); an undated balance
+    carries nothing, and neither does one whose amount is empty, which
+    dates nothing (§4.6 rule 2). Admission as built (#160) records
+    `balance_currency` (§11) only from a dated balance with an amount, so
+    an admitted statement whose one such balance is in `BALLIST` carries
+    that currency, and one with none carries only its `CURDEF`.
+  - Every balance a statement states is read as one: `LEDGERBAL` (the
+    closing balance), `AVAILBAL` and the entries of `BALLIST` that are money.
+    Each is held to the amount rules (whole cents, in range), its `DTASOF` to
+    the intraday rule (§4.6 rule 9), and counts for
+    the one-currency rule, for the currencies the ledger account and the
+    source must declare and, dated, for the currencies the statement
+    carries; `AVAILBAL` is never the closing balance and anchors no check. A
+    balance whose amount is empty is none (§4.6 rule 2): its currency counts
+    for none of these, and its `DTASOF` is read for the intraday check only.
+    A `BALLIST` entry whose `BALTYPE` is `PERCENT` or `NUMBER` is a rate or a
+    count, no balance, and is not read; one of another type, or of none, is
+    read as money.
+  - A fraction of a second is part of a cutoff's time: `DTSTART`, `DTEND`
+    or `DTASOF` at `000000.001` (or `235959.5`) is an intraday cutoff and
+    rejects the statement (§4.6 rule 9); a fraction of zeros only is none.
 - **Rows on the Imbalance account at conversion.** They are bank lines that
   were imported and never classified. Carried over as transactions, Autobook
   can never fix them, since it does not change existing entries. The

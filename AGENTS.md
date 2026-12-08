@@ -208,6 +208,11 @@ one does not produce an error — it produces a wrong ledger.
   record any decision, and before the first read of the ledger, and hold it until staging is
   updated. Without it, two runs can both pass the compare and the second
   overwrites the first. A run that cannot take the lock writes nothing.
+  *Not yet built (2026-12-07, #160, D4):* the writer lock, the journal and the pre-image
+  checks are #38's. Until it lands, `propose` is the only command that writes, and it writes
+  staging only: it holds SQLite's `BEGIN IMMEDIATE` from before its first staging read to one
+  commit at the end, so a second run is refused rather than interleaved and a failing call
+  records nothing. No other command may write before #38.
 - **Read back, then report.** After the replace, load the ledger again. A row
   is reported applied — in `apply-out` and as `applied` in staging — only after
   the read-back and every assertion have passed. For a created row the
