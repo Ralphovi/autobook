@@ -1,14 +1,15 @@
 """The ``autobook`` command (ch.5 section 5.5; proposal 0005 sections 4.2 and 4.3).
 
 Built so far: ``autobook export``, which prints the reader's ``coa`` and
-``corpus`` contracts and is read-only. It reaches the ledger only through
-:mod:`autobook.book.reader` and :mod:`autobook.contracts`.
+``corpus`` contracts and is read-only, and ``autobook propose``, which admits OFX
+statements into the staging store (:mod:`autobook.pipeline.admission`). Both reach the
+ledger only through :mod:`autobook.book.reader` and :mod:`autobook.contracts`.
 
-Standard output carries the contracts that were asked for, or nothing: every one
-is built before any is written; whatever else is written to standard output from
-the load on, by the ledger's plugins as it loads or later as the process ends, goes
-to standard error (or nowhere, if standard error is closed); and a failure is
-reported there too, without a traceback.
+Standard output carries what was asked for, ``export``'s contracts or ``propose``'s
+report, or nothing: every one is built before any is written; whatever else is written
+to standard output from the load on, by the ledger's plugins as it loads or later as the
+process ends, goes to standard error (or nowhere, if standard error is closed); and a
+failure is reported there too, without a traceback.
 """
 
 from __future__ import annotations
@@ -17,8 +18,10 @@ import argparse
 import contextlib
 import errno
 import fcntl
+import json
 import os
 import re
+import sqlite3
 import sys
 import textwrap
 import traceback
@@ -26,16 +29,30 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import BinaryIO, Final, TextIO
 
+from autobook import config as configuration
+from autobook import staging
 from autobook.book import reader
-from autobook.contracts import COA_NAME, CORPUS_NAME, coa_to_json, corpus_to_json
+from autobook.contracts import (
+    COA_NAME,
+    CORPUS_NAME,
+    CoaContract,
+    CorpusContract,
+    coa_to_json,
+    corpus_to_json,
+)
+from autobook.pipeline import admission
 
 __all__ = ["main"]
 
 # "Usage or configuration error" (proposal 0005 section 4.3). A ledger that does not
-# load, or that the reader refuses, exits with it too, provisionally: the reader does
-# not yet tell apart the refusals section 4.3 gives code 4, and the numbering is
-# fixed when the first command that returns 3 to 7 lands.
+# load, or that the reader refuses, exits with it too, provisionally until the writer
+# lock of #38 lands: the reader does not yet tell apart the refusals section 4.3 gives
+# code 4. The numbering of section 4.3 is fixed now that ``propose`` returns 7.
 _EXIT_USAGE: Final = 2
+
+# "A statement was rejected at admission" (section 4.3): the reason is reported per
+# file, and the other files of the call proceed.
+_EXIT_REJECTED: Final = 7
 
 # Interrupted (Ctrl-C): 128 and the number of SIGINT, the status a shell gives a
 # command its interrupt ended.
@@ -85,6 +102,32 @@ def _parser() -> argparse.ArgumentParser:
     export.add_argument(
         "--json", action="store_true", help="accepted; the output is JSON either way"
     )
+    propose = commands.add_parser(
+        "propose",
+        help="admit OFX statements into the staging store; writes staging, never the ledger",
+    )
+    propose.add_argument(
+        "--config",
+        type=Path,
+        help="the configuration file (default: $XDG_CONFIG_HOME/autobook)",
+    )
+    propose.add_argument(
+        "--producer",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("FILE", "STRING"),
+        help="the converter's producer string for one of the FILE arguments; repeatable",
+    )
+    propose.add_argument(
+        "--originals-from",
+        choices=("-",),
+        help="read NUL-ended `checksum<TAB>path` records of original statements from stdin",
+    )
+    propose.add_argument(
+        "--json", action="store_true", help="print one JSON document: each file's result"
+    )
+    propose.add_argument("files", nargs="+", metavar="FILE", help="an OFX statement")
     return parser
 
 
@@ -96,32 +139,51 @@ def _fail(message: str, code: int = _EXIT_USAGE) -> int:
     return code
 
 
+class _Refused(Exception):
+    """The ledger cannot be read; the text is what to tell the user."""
+
+
+def _read_ledger(
+    ledger: Path, source_paths: Sequence[tuple[str, ...]]
+) -> tuple[CoaContract, CorpusContract]:
+    """Load the ledger and build its contracts; raises :class:`_Refused`.
+
+    Loading runs the ledger's plugins; what they write to ``sys.stdout`` goes to standard
+    error. Unlike a log, this is output to the user who ran the command, so the reader's
+    own words, with their paths and line numbers, are passed on; only the stack frames of
+    a traceback are left out.
+    """
+    try:
+        with _sys_stdout_aside():
+            reading = reader.read(ledger, source_paths)
+        if reading.errors:
+            raise _Refused(_load_errors(reading.errors))
+        return reading.coa(), reading.corpus()
+    except _Refused:
+        raise
+    except (reader.RefusedLedgerError, reader.LedgerLoadError) as exc:
+        raise _Refused(str(exc)) from None
+    except BaseException as exc:
+        if _interrupted(exc):
+            raise  # Ctrl-C, alone or in an exception group: main reports it
+        if _not_a_file(exc):
+            raise _Refused(str(exc)) from None  # "<path> is not a file", the reader's words
+        # A plugin that raises while it is imported (an OSError too), or exits (even
+        # with 0), or raises what is no Exception (an exception group with an exit in
+        # it, a cancelled task), comes through Beancount's loader; so would a ledger
+        # value a contract refuses.
+        described = _without_frames("".join(traceback.format_exception(exc)))
+        raise _Refused(f"cannot read the ledger: {described}") from None
+
+
 def _export(ledger: Path, source_accounts: Sequence[str], contract: str | None) -> int:
     sources = {name: tuple(name.split(reader.SEPARATOR)) for name in source_accounts}
     # Loading runs the ledger's plugins; standard output is for the contracts.
     with _stdout_kept() as stdout:
-        # Unlike a log, this is output to the user who ran the command, so the
-        # reader's own words, with their paths and line numbers, are passed on; only
-        # the stack frames of a traceback are left out.
         try:
-            with _sys_stdout_aside():
-                reading = reader.read(ledger, tuple(sources.values()))
-            if reading.errors:
-                return _fail(_load_errors(reading.errors))
-            coa, corpus = reading.coa(), reading.corpus()
-        except (reader.RefusedLedgerError, reader.LedgerLoadError) as exc:
+            coa, corpus = _read_ledger(ledger, tuple(sources.values()))
+        except _Refused as exc:
             return _fail(str(exc))
-        except BaseException as exc:
-            if _interrupted(exc):
-                raise  # Ctrl-C, alone or in an exception group: main reports it
-            if _not_a_file(exc):
-                return _fail(str(exc))  # "<path> is not a file", the reader's words
-            # A plugin that raises while it is imported (an OSError too), or exits (even
-            # with 0), or raises what is no Exception (an exception group with an exit in
-            # it, a cancelled task), comes through Beancount's loader; so would a ledger
-            # value a contract refuses.
-            described = _without_frames("".join(traceback.format_exception(exc)))
-            return _fail(f"cannot read the ledger: {described}")
         opened = {account.path for account in coa.accounts}
         unknown = [name for name, path in sources.items() if path not in opened]
         if unknown:
@@ -133,6 +195,167 @@ def _export(ledger: Path, source_accounts: Sequence[str], contract: str | None) 
         documents = {COA_NAME: coa_to_json(coa), CORPUS_NAME: corpus_to_json(corpus)}
         wanted = _CONTRACTS if contract is None else (contract,)
         return _write("".join(f"{documents[name]}\n" for name in wanted), stdout)
+
+
+# --- propose --------------------------------------------------------------------------
+
+_CHECKSUM: Final = re.compile(rb"[\x21-\x7e]{1,128}")
+
+
+class _Usage(Exception):
+    """A usage error of section 4.2; the text names a position, never a value."""
+
+
+def _handover(args: argparse.Namespace) -> list[admission.Handed]:
+    """The ``FILE`` arguments with their producers and original checksums, unread.
+
+    Raises :class:`_Usage`. Paths are compared as the raw bytes the system passed. A
+    producer string is stored as text, so one that is not UTF-8 is a usage error, named
+    by its position, never by its value.
+    """
+    raw = [os.fsencode(name) for name in args.files]
+    position: dict[bytes, int] = {}
+    for n, key in enumerate(raw, 1):
+        if key in position:
+            raise _Usage(f"FILE {n} repeats FILE {position[key]}")
+        position[key] = n
+    producers: dict[int, str] = {}
+    for n, (name, value) in enumerate(args.producer, 1):
+        target = position.get(os.fsencode(name))
+        if target is None:
+            raise _Usage(f"--producer {n} names no FILE argument")
+        if target in producers:
+            raise _Usage(f"--producer {n} repeats the file of an earlier --producer")
+        if not _utf8(value):
+            raise _Usage(f"--producer {n} is not UTF-8")
+        producers[target] = value
+    originals = _originals(position) if args.originals_from == "-" else {}
+    return [
+        admission.Handed(
+            n, Path(os.fsdecode(key)).read_bytes(), producers.get(n), originals.get(n)
+        )
+        for n, key in enumerate(raw, 1)
+    ]
+
+
+def _utf8(text: str) -> bool:
+    """Whether ``text`` is valid Unicode, so it can be stored as UTF-8. An argument that
+    was not UTF-8 reaches Python as text with lone surrogates (``os.fsdecode``)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _originals(position: dict[bytes, int]) -> dict[int, str]:
+    """The records of ``--originals-from -``: ``checksum``, a tab, the path, a NUL.
+
+    Standard input is read as bytes, never as text encoded again: a path is compared
+    byte for byte with the ``FILE`` argument (proposal 0005 section 4.2), and text
+    cannot say which bytes it was read from. Standard input that is closed, or that
+    offers no stream of bytes, is a usage error."""
+    buffer = getattr(sys.stdin, "buffer", None)  # sys.stdin is None if it is closed
+    try:
+        data = None if buffer is None else buffer.read()
+    except (OSError, ValueError):  # ValueError: the stream is closed
+        data = None
+    if not isinstance(data, bytes):
+        raise _Usage("--originals-from -: standard input cannot be read as bytes")
+    records = data.split(b"\0")
+    trailing = records.pop()  # what follows the last NUL byte
+    if trailing:
+        raise _Usage(f"record {len(records) + 1} is not ended by a NUL byte")
+    found: dict[int, str] = {}
+    for n, record in enumerate(records, 1):
+        checksum, tab, path = record.partition(b"\t")
+        if not tab:
+            raise _Usage(f"record {n} has no tab")
+        if _CHECKSUM.fullmatch(checksum) is None:
+            raise _Usage(
+                f"record {n}: the checksum is not 1 to 128 printable ASCII characters "
+                "without spaces"
+            )
+        target = position.get(path)
+        if target is None:
+            raise _Usage(f"record {n} names no FILE argument")
+        if target in found:
+            raise _Usage(f"record {n} repeats the file of an earlier record")
+        found[target] = checksum.decode("ascii")
+    return found
+
+
+def _propose(args: argparse.Namespace) -> int:
+    try:
+        handed = _handover(args)
+    except _Usage as exc:
+        return _fail(str(exc))
+    except OSError as exc:
+        return _fail(f"a FILE cannot be read: {exc.strerror or 'an I/O error'}")
+    try:
+        config = configuration.load(args.config)
+        store = staging.open_store()
+    except (configuration.ConfigError, staging.StoreError) as exc:
+        return _fail(str(exc))
+    try:
+        return _admit(store, config, handed, as_json=args.json)
+    except (configuration.ConfigError, staging.StoreError, _Refused) as exc:
+        return _fail(str(exc))
+    except sqlite3.Error:
+        return _fail("the staging store failed; nothing was recorded")
+    finally:
+        store.close()
+
+
+def _admit(
+    store: staging.Store,
+    config: configuration.Config,
+    handed: list[admission.Handed],
+    *,
+    as_json: bool,
+) -> int:
+    # Loading runs the ledger's plugins; standard output is for the report, kept as
+    # `export` keeps it for the contracts.
+    with _stdout_kept() as stdout:
+        # One transaction for the whole call (decision D4, until the writer lock of #38):
+        # begun before the first staging read, committed once at the end. Whatever raises
+        # inside, the ledger that does not load included, leaves the store as it was.
+        with store.transaction():
+            coa, _ = _read_ledger(config.main, [source.account for source in config.sources])
+            outcomes = admission.admit_statements(store, config, coa, handed)
+        for outcome in outcomes:
+            if outcome.status == "rejected":
+                shown = (
+                    f"{outcome.reason} ({outcome.detail})" if outcome.detail else outcome.reason
+                )
+                _say(f"error: file {outcome.position}: rejected: {shown}\n", sys.stderr)
+        if as_json:
+            report = json.dumps([_describe(o) for o in outcomes], ensure_ascii=True) + "\n"
+        else:
+            report = "".join(
+                f"file {o.position}: {o.status}\n" for o in outcomes if o.status != "rejected"
+            )
+        if report:
+            # The decisions are committed: a report that cannot be written is said on
+            # standard error, and the exit code still tells what admission did.
+            _write(report, stdout)
+    return _EXIT_REJECTED if any(o.status == "rejected" for o in outcomes) else 0
+
+
+def _describe(outcome: admission.Outcome) -> dict[str, object]:
+    return {
+        "position": outcome.position,
+        "checksum": outcome.checksum,
+        "status": outcome.status,
+        "reason": outcome.reason,
+    }
+
+
+def _say(text: str, stream: TextIO | None) -> None:
+    with contextlib.suppress(AttributeError, OSError, ValueError):
+        if stream is not None:
+            stream.write(text)
+            stream.flush()
 
 
 @contextlib.contextmanager
@@ -238,7 +461,8 @@ def _without_frames(error: str) -> str:
 
 @contextlib.contextmanager
 def _stdout_kept() -> Iterator[BinaryIO | None]:
-    """Keep standard output for the contracts; what else is written to it goes to stderr.
+    """Keep standard output for the output asked for (the contracts, or ``propose``'s
+    report); what else is written to it goes to stderr.
 
     Descriptor 1 is pointed at standard error, and left there for the rest of the
     process: whatever reaches it from now on, written while the ledger loads or as
@@ -248,11 +472,11 @@ def _stdout_kept() -> Iterator[BinaryIO | None]:
     (``2>&-``, as cron or a supervisor can start a command), descriptor 1 is pointed
     at :data:`os.devnull` instead.
 
-    Yields where the contracts go instead. If ``sys.stdout`` writes to descriptor 1, as
+    Yields where that output goes instead. If ``sys.stdout`` writes to descriptor 1, as
     in the installed command, it is a copy of the descriptor taken before, at 3 or
     above. If the caller has pointed ``sys.stdout`` elsewhere (a test does), it is
-    ``None``, and they go to ``sys.stdout``. A caller that goes on after the command
-    has returned puts descriptor 1 back itself.
+    ``None``, and the output goes to ``sys.stdout``. A caller that goes on after the
+    command has returned puts descriptor 1 back itself.
     """
     _flush(sys.stdout, sys.__stdout__)  # what was written before still goes out
     kept: BinaryIO | None
@@ -351,12 +575,15 @@ def _write_all(stream: BinaryIO, data: bytes) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line and return the exit code.
 
-    0 on success, 2 on a failure, 130 when interrupted (Ctrl-C, :func:`_interrupted`).
+    0 on success, 2 on a usage, configuration or ledger-load failure, 7 when ``propose``
+    rejected a statement, 130 when interrupted (Ctrl-C, :func:`_interrupted`).
     Arguments argparse refuses raise ``SystemExit(2)``. Descriptor 1 is left pointing
     at standard error, or at os.devnull if that is closed (:func:`_stdout_kept`).
     """
     try:
         args = _parser().parse_args(argv)
+        if args.command == "propose":
+            return _propose(args)
         return _export(args.ledger, args.source_account, args.contract)
     except (KeyboardInterrupt, BaseExceptionGroup) as exc:
         if not _interrupted(exc):

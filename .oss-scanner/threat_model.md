@@ -47,13 +47,21 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
 - **Pipeline** (Python; one process; designed only except the blocks named below): the
   stages from an admitted statement to an approved row. It stages proposals in SQLite
   (or PostgreSQL; proposal 0005 §11).
-  - The **staging store** is designed only: `src/autobook/staging.py` is a stub. Its
-    docstring still describes the earlier design (a read-back that records `applied`
-    and an undo that reads a GUID list); it is built to proposal 0005 §11, not to that
-    docstring.
-  - The **normaliser** (`pipeline/normaliser`) is built.
-  - `statement_source`, `admission`, `correlator`, `disposition`, `batch_gate`,
-    `review_file` and `model_adapter` under `pipeline/` are stubs.
+  - The **staging store** (`src/autobook/staging.py`) is built in part (#160), as far
+    as `autobook propose` needs it: SQLite at schema version 1, with the `statements`,
+    `statement_lines`, `proposals` and `correction_holds` tables of proposal 0005 §11
+    and only the columns admission writes (a proposal is staged `pending`, with the
+    line's facts and an `AB-` ULID). It is private (directory 0700, file 0600; a store
+    with wider permissions, another owner or another schema version is refused), and
+    one `propose` call is one `BEGIN IMMEDIATE` transaction, committed once or not at
+    all (*Statement admission*, below). PostgreSQL, and what apply, undo, the journal
+    and the review file need of the store (`applied`, revisions, claims, pre-images),
+    are designed only.
+  - Built under `pipeline/`: the **normaliser** (`normaliser`), and the OFX parser
+    (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
+    admission*, below). Nothing runs the normaliser on admitted lines yet.
+  - `correlator`, `disposition`, `batch_gate`, `review_file` and `model_adapter` under
+    `pipeline/` are stubs.
 - **paperless-ngx client** (`pipeline/paperless`, built; its one caller is the linkage
   backtest, below): reads
   bill metadata, document history and a count of visible documents from the user's
@@ -75,14 +83,83 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     program Autobook starts); it is never on a command line, in a file or in an error,
     nor on an error's `__context__`.
   - It downloads no statement, and stamping does not exist yet.
-- **Statement admission** (designed only: `pipeline/statement_source` and
-  `pipeline/admission` are stubs; proposal 0005 §5): parses each OFX file the driver
+- **Statement admission** (built in part, #160: `pipeline/statement_source`,
+  `pipeline/admission`, `staging` and `config` exist and `autobook propose` runs them; what
+  is still designed only is named below; proposal 0005 §5): parses each OFX file the driver
   hands over with Autobook's own standard-library parser (§4.1) and takes the account
   ID, currency, period, ledger balance and, per line, the ID, date, amount, name and
   memo from that file, from nothing else. A statement is admitted whole or rejected
   whole, with the reason recorded and no line staged (exit 7). A statement is never
   "repaired" to make it admissible: a line that rejects it is not dropped or changed
   instead (AGENTS.md, *Autobook does not second-guess a well-formed statement*).
+  - **As built (#160).** Every reason below that needs one statement, the configuration and
+    the ledger's `coa` is built, with the balance check by chaining, the hold scan of every
+    file not skipped, and these rejections in place of rules that come later: a statement
+    sharing a covered day with an admitted one of its source ("overlaps an admitted
+    statement"), a line key already staged for its source (a bank ID, or the `(checksum,
+    ordinal)` key of a source whose `ids` changed, which a FITID staged before can be
+    written as: one file's rejection, never a failed write that ends the call), one ending
+    before an admitted statement of its source in a currency it carries ("earlier than an
+    admitted statement"), one whose closing balance is dated after its period end, and any
+    statement of a `periodless` source. Each is fail-closed and judged again on the next
+    handover; no statement is admitted with an uncovered day. A source account's `open`
+    must declare each currency the statement uses: one that names none rejects it. The
+    parser refuses a repeated once-only element, an element it reads
+    standing out of its profile place (a nested list, balance, account aggregate, record or
+    correction marker; an `FI` outside the sign-on), a tag name not in upper case, an
+    aggregate of the profile written as a leaf or as an empty element, a `CURRENCY` that
+    names no currency, markup that is no tag (`<NAME x>`, a `<NAME` with no `>`, `<!x>`:
+    never read as text, so it cannot hide a record or a correction marker in a `NAME` or
+    `MEMO`), and a closing tag written with the `/` of an empty element (`</STMTTRN/>`, which
+    the scan still reads as the end of its record), instead of reading the first, dropping
+    the rest or taking `CURDEF`; it keeps `NAME` and `MEMO` exactly as written, trimming
+    nothing (an unclosed one's text is all of it up to the next tag, so the same bytes read
+    the same closed or unclosed), refuses a header declaring a character set other than
+    UTF-8 or ASCII (`ENCODING:USASCII` with `CHARSET:NONE`) as "unsupported character
+    set" instead of decoding it as UTF-8 (an ASCII file is read as ASCII: a byte above 127
+    in it does not parse), counts a nested statement as a second one, reads a card's issuer
+    from the sign-on only, reads amounts and dates in ASCII digits only (a fullwidth or
+    Arabic-Indic digit is no number), decides whole cents on the exact value of every line
+    and every stated balance (`AVAILBAL` included; a `BALLIST` entry of `BALTYPE` `PERCENT`
+    or `NUMBER` is a rate or a count, no balance), and rejects an amount outside SQLite's
+    64-bit integer as one file's problem; a balance whose amount is empty is no balance: it
+    dates nothing, so it moves no file ahead in a call, carries no currency, and its
+    currency counts for no currency check. A file cut off, even inside a character,
+    holding bytes not in its encoding (each read as U+FFFD, so what follows one is read
+    too), broken by a syntax error (stray text, markup that is no tag, a stray or missing
+    closing tag, an SGML comment, nesting deeper than 40 levels), or refused for its header
+    (another character set included) still has its intact records and balances scanned
+    for holds; past the depth limit the parser keeps no more than 40 levels open by letting
+    go of one below the element the new one opens in: the innermost one the scan reads
+    nothing of (only where every one open there is one it reads, the innermost but the
+    statement the new element is in), so wrappers of any depth and kind (records, balances,
+    accounts and statements included) hide no record, closing balance or statement from it,
+    and a correction marker read in an element let go of counts at once (but in a record
+    opened there, which counts it if intact); an element let go of stays open, remembered
+    in a few bytes, and ends only at its own closing tag or one around it, so a stray
+    closing tag after a nesting in a record cannot end it early and hide its marker; a
+    correction marker's name in markup that is
+    no tag still marks its record; what a comment holds is not read, and neither is a file
+    that opens with an XML declaration (OFX 2.x). The driver's original checksums are read from
+    standard input as bytes only, so a path is compared byte for byte; a standard input
+    that offers no bytes is a usage error, and so is a producer string that is not UTF-8
+    (staging stores it as text), named by its position, never its value. A malformed file
+    costs a few times its size in memory, and time in proportion to its size: the header is
+    checked one row at a time, only the statement the reader may return is kept as a tree,
+    and a closing tag finds what it ends in a few steps, an element of no profile by its
+    name in a hash table of the names open (Python's randomized string hash; with
+    `PYTHONHASHSEED` fixed, names could be crafted to share a bucket); tag names are never
+    interned. However many statements a file holds, its hold scan reads staging a bounded
+    number of times while the call holds the store (the admitted identities' sources once,
+    each matching source's admitted statements once, each distinct hold written once), so
+    a file of many statements cannot stretch the time the store is held per statement.
+    A reason is fixed text, and so is every line of standard error `propose` writes about a statement
+    (its argument position and the reason): a memo, name, account or institution ID, amount or
+    path never reaches either, or a stored reason. The store directory is mode 0700 and the
+    file 0600, and a store with wider permissions, another owner or another schema version is
+    refused. There is no writer lock yet (#38): one call is one SQLite `BEGIN IMMEDIATE`
+    transaction, committed once or not at all. Out-of-order rechecks, the pair rule, periodless
+    chains and the retry within a call are not built (#161).
   - **What rejects a statement** (proposal 0005 §5):
     - the file does not parse as OFX or is outside the v1 OFX profile (OFX 2.x, for
       example; proposal 0005 §4.6), or holds more than one statement;
@@ -102,7 +179,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
       does not declare, or the configuration does not list for the source;
     - a period that is missing ("period missing") or ends before it starts; a
       `DTSTART`, `DTEND` or `DTASOF` with a time other than `000000` (or `235959` on a
-      cutoff) ("intraday cutoff not supported"); a closing balance dated before the
+      cutoff) ("intraday cutoff not supported"), the `DTASOF` of every stated balance
+      (`AVAILBAL` and `BALLIST`'s too, which would otherwise carry their currency over the
+      whole day); a closing balance dated before the
       period starts; a line dated after the closing balance's date or the period end,
       or, in v1, before the period starts;
     - on a source whose IDs the configuration declares **bank-supplied**: a line
@@ -694,8 +773,7 @@ itself (report a bug in them only if Autobook's use of it is what makes it harmf
   the ledger package's writer is built, and the tests, image and session go with the
   one-off conversion (proposal 0005, *Backward compatibility*; AGENTS.md). A patch that
   extends a leftover on its old terms is itself a finding; the writer, read-back,
-  assertions and undo are built to proposal 0005 §10. The `staging.py` stub's docstring
-  dates from the same design (*What this project does*).
+  assertions and undo are built to proposal 0005 §10.
   - The import rule is already enforced, and removing or weakening that is a finding,
     not cleanup: ruff bans `gnucash` and `ofxstatement` across the project
     (`pyproject.toml:87-94`), and `tests/test_import_boundary.py` confines `beancount`

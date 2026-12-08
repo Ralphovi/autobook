@@ -18,14 +18,16 @@ tags:
 
 All under `src/autobook/`, one module per building block. Each stub module sets
 `__all__` to the one name of its entry point; a block that has been built
-(`normaliser`, `classifier`, `trial`, `contracts`, `paperless`, `bill_matcher`)
+(`normaliser`, `classifier`, `trial`, `contracts`, `paperless`, `bill_matcher`,
+`statement_source`, `admission`, `staging`, `config`)
 exports its real API instead.
 
 | Path | Block |
 |------|-------|
 | `contracts.py` | The versioned contracts (section 5.1). Standard library only. |
-| `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. |
-| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export` is built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
+| `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose` needs it (*Staging store*, below). |
+| `config.py` | The configuration file (proposal 0005 §4.5): `[ledger]` and `[[sources]]`, read with `tomllib`. Standard library only. |
+| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export` and `propose` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
 | `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
 | `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. The directory name is historical: it dates from the earlier design, which booked into a GnuCash book. |
 
@@ -36,7 +38,7 @@ replaced by the components of section 5.3 when the ledger package is built
 
 There is no launcher script: sequencing a run is the driver's job, and the
 driver is a separate project (section 5.4). The `autobook` command (section 5.5)
-is `cli.py`; so far it has one command, `autobook export`, and the backtest and
+is `cli.py`; so far it has two commands, `autobook export` and `autobook propose`, and the backtest and
 the linkage backtest run as `python -m autobook.pipeline.trial backtest` and
 `… linkage`. `import autobook` does not import the subpackages.
 
@@ -184,6 +186,102 @@ job (section 5.4).
   the file. Today the implemented normaliser reads its account-to-profile
   mapping from its own `accounts.toml` (below).
 
+**As built (#160).** `pipeline/statement_source.py` is the parser: a pure function,
+`read_statements(bytes)`, from the bytes of one file to its one `Statement`, or a
+`Refused` with a fixed reason (not OFX, OFX 2.x, another header, another character set,
+several statements, an investment statement). It reads the profile of proposal 0005 §4.6 and no more:
+unclosed leaf elements, `<BALAMT />` as absent, `NAME` and `MEMO` byte for byte (the five
+XML escapes and numeric references decoded, no length limit, nothing trimmed: an unclosed
+one's text is all of it up to the next markup, a line break and an indent before the next
+tag included, so the same bytes read the same closed or unclosed; normalisation is
+Autobook's, never the parser's), a date as its day
+(`DTUSER` unread; on `DTSTART`, `DTEND` and `DTASOF` the time is kept, a fraction of a
+second included, so that `000000.001` is an intraday cutoff), an amount as integer cents or as "missing", "invalid", "not whole
+cents" or "out of range" (whole cents decided on the exact decimal value, never rounded,
+never through a float; the range is SQLite's signed 64-bit integer), a line's or a
+balance's currency as its `CURRENCY`'s `CURSYM` over `CURDEF` (never `ORIGCURRENCY`), and
+the presence of `CORRECTFITID`, `CORRECTACTION` and `REVERSALFITID`. A date and an amount
+are read from ASCII digits only: a fullwidth or an Arabic-Indic digit names no number, so
+such an amount is "invalid" and such a date unusable. Every stated balance
+is read, its amount held to the same rules: `LEDGERBAL` (the closing balance), `AVAILBAL`
+(never the closing balance) and the entries of `BALLIST` that are money. An entry whose
+`BALTYPE` is `PERCENT` or `NUMBER` is a rate or a count, no balance, and is not read; one of
+another type, or of none, is read as money. A balance whose amount is empty
+dates nothing (§4.6 rule 2): its `DTASOF` is kept for the intraday check only. An element
+the profile allows once in its aggregate (a second `BANKTRANLIST`, `LEDGERBAL`, account
+aggregate or `CURDEF`; a second `TRNAMT`, `DTPOSTED`, `FITID`, `NAME`, `MEMO` or `CURRENCY`
+in a record), an element the parser reads standing anywhere but directly in its profile
+parent (a `BANKTRANLIST`, `LEDGERBAL` or account aggregate not directly in the statement, a
+record not directly in `BANKTRANLIST`, a correction marker not directly in a record, an
+`FI` outside the sign-on, and the like), a tag name not all in upper case (`<stmttrn>`), an
+aggregate of the profile written as a leaf or as an empty element (`<LEDGERBAL>12.50</LEDGERBAL>`,
+`<STMTTRN />`: an aggregate is always read as one, and text in it is a syntax error), and a
+`CURRENCY` that names no currency (no `CURSYM`, or an empty one) refuse the file as not
+OFX: the parser never picks the first of two values, never drops a record and never takes
+`CURDEF` for a currency the file left unsaid. So does markup that is no tag: a `<` followed
+by a letter, `/`, `!` or `?` that makes no `<NAME>`, `</NAME>`, `<NAME />` or comment
+(`<NAME x>`, a `<NAME` with no `>`, `<!x>`) is a syntax error, never text, since the
+profile writes a `<` in text as `&lt;`; a `<` followed by anything else is text. So text
+shaped like a tag can hide neither a record nor a correction marker in a `NAME` or `MEMO`.
+Only a start tag has an empty form: a closing tag written with its `/` (`</NAME/>`,
+`</STMTTRN />`) refuses the file too, though it is still read as the closing tag it names.
+A statement nested in another counts as a
+second statement. A card's issuer is read from the sign-on's `FI` (`SONRS`) only. A
+refusal still carries the **scan** admission needs for its holds: for every readable cash
+statement of the file, complete, misshapen or truncated (inside a character included), all
+in its encoding or not (a byte that is not is read as U+FFFD, so what follows it is
+scanned as what precedes it), its identity, every intact end-of-day closing balance and
+whether any intact record in it carries a correction marker, at any depth in the
+statement and whatever wraps them (past the nesting limit too, in elements of any kind)
+and whatever the case of the tag names. The header's `ENCODING` and `CHARSET` rows say
+how the body is read (proposal 0005 §4.6 rule 1): `ENCODING:UTF-8`, or `ENCODING:USASCII`
+with `CHARSET:NONE`, a row left out reading as `UTF-8` or `NONE` (the row's name in any
+case, its value exactly). Any other value (a code page such as `1252`, another spelling,
+an empty value) or either row given twice refuses the file as another character set: it
+is never read as UTF-8 in its place, which would make its names and memos other
+characters than the file says. An ASCII file is read as ASCII, so a byte above 127 in it
+is a syntax error. A file refused for its header (another version, a required row
+missing, a stray row, another character set) is refused with the header's reason, and
+the body behind it is still read, as UTF-8, for the scan; only a file that opens with an
+XML declaration (OFX 2.x) is not read, and yields no scan. The scan reads on past a
+syntax error (stray text, markup that is no tag, a stray or missing closing tag, an SGML
+comment, a byte not in the file's encoding, nesting deeper than 40 levels): a record that
+is itself well formed — its own start and end tags read, nothing of the profile left open
+in it — is intact wherever it stands, one whose closing tag is written `</STMTTRN/>`
+included. Markup that is no tag is read past as if it were not there, but one that begins
+with a correction marker's name (`<CORRECTACTION x>`) still marks the record it stands in.
+What a comment holds is not read. The header is checked one row at a time and none of it
+is kept; the body is read one tag ahead; no more than 40 levels are kept open: past that,
+to open one more, the parser lets go of one open below the element the new one opens in:
+the innermost one the scan reads nothing of (one of no profile, a list, a message set, a
+record), or, only where every one open there is one it reads (a statement, an account
+aggregate, a closing balance or its `CURRENCY`, the sign-on's path to its `FI`), the
+innermost one but the statement the new element is in. An element let go of ends there
+for the scan as if closed, but stays open, remembered in a few bytes, and ends where it
+would below the limit: at its own closing tag or at one around it, never at a closing tag
+of another name. Of what it holds until then no leaf is a value, but a record, an account
+aggregate, a closing balance or a statement opened in it is read whole, and a correction
+marker in it, or in what is still open in a record let go of, counts at once (but in a
+record opened there, which counts it if intact). So wrappers of any depth and of any kind
+(records, balances, accounts and statements included, and mixed) hide no record, closing
+balance or statement from the scan, which reads them as behind fewer wrappers; a stray
+closing tag after a nesting in a record ends nothing, so it hides no marker; what an
+element holding a nesting holds after it is read too, unless that element is one the
+scan reads let go of, which takes 38 such elements open one in another; and a closing
+tag finds what it ends in a few steps, however many elements are open: the innermost
+aggregate of the profile, or an element of no profile by its name, in a hash table of
+the names open. Only the one statement the reader may return is kept as a tree, and only
+while the file can still be well formed; the scan keeps only what it reports, statements
+that yield the same sharing one entry. So a large file of junk, or a long header, is
+refused in a few times its size in memory, and in time in proportion to its size.
+The configuration is `config.py` (`$XDG_CONFIG_HOME/autobook/config.toml`, or `--config
+PATH`): `[ledger]` `main` and `owned` (`owned` is recorded and not used yet), and per
+`[[sources]]` the ledger account as a path-component list, `kind = "bank" | "card"`, for
+a bank `bankid`, optional `branchid`, `acctid` and `accttype`, for a card `acctid` and an
+`issuer` of `org`, `fid` or both (each one given must match), `ids = "bank" |
+"synthesised"`, `currencies` and `periodless` (default false). An unknown key or a
+duplicate source is a usage error (exit 2) whose message never quotes a value.
+
 Autobook does not second-guess a well-formed statement. It cannot know how an
 OFX file was produced; it checks the file for consistency and its own work for
 correctness.
@@ -288,6 +386,79 @@ number in another currency is a different line. A reused line keeps its one
 proposal and is recorded for every statement it appears in
 (`statement_lines`), so each statement's closing-balance assertion knows which
 of its lines are not yet applied.
+
+**As built (#160).** `pipeline/admission.py` judges the files of one call one at a time
+in the fixed order of proposal 0005 §5 (the last day each covers, its closing date, its
+checksum; a file whose order cannot be read last; a closing balance without an amount
+dates nothing, so it moves no file ahead), each against staging as the files before
+it left it. Every file not skipped on an admitted checksum is also **scanned**, whatever
+rejects it, and the holds it raises (`cash_correction`, `balance_conflict`) are recorded;
+a hold raised again by the same file is the same hold. However many statements a file
+holds, its scan reads staging a bounded number of times, all while the call holds the
+store: the sources of the admitted identities once, the admitted statements of each
+source an identity of the file belongs to once, and each distinct hold is written once.
+A rejection records a fixed, value-free
+reason: never a memo, name, account or institution ID, amount or path. What is built, in the
+order the checks run:
+
+- the file: copies of one file with different producers or originals ("one file, two
+  producers", "one file, two originals"), parse failure, OFX 2.x, another header,
+  another character set ("unsupported character set"), several statements, an investment
+  statement;
+- the identity: "account identity is not configured", "matches several sources", and for a
+  card "card issuer not established";
+- "already admitted from the same original statement", a cash correction or reversal record
+  (with its hold), balances in more than one currency (a balance whose amount is empty is
+  no balance, §4.6 rule 2: its currency counts neither here nor for the currencies the
+  ledger account and the source must declare), a line without date, amount or
+  currency, "statement currency missing", an amount not in whole cents, an amount out of
+  range (outside SQLite's signed 64-bit integer: an ordinary rejection of that file, the
+  others of the call go on);
+- the ledger and the configuration: "ledger account is not open" (the account is missing,
+  opens after a line's day or the closing balance's as-of day — days of the period with
+  neither may come before it — or is closed before the last day the statement uses), a
+  currency the account's `open` directive does not declare (an `open` that names no
+  currency declares none: Beancount then allows any, but apply needs each one declared), a
+  currency the source does not list;
+- the period: "period missing", "intraday cutoff not supported" (a time of day on
+  `DTSTART`, `DTEND` or the `DTASOF` of any stated balance, `AVAILBAL`'s and `BALLIST`'s
+  included), "period ends before it starts", a closing balance dated before the period
+  starts, a line after the period end or the closing balance, a line before `DTSTART`;
+- bank-supplied IDs: "bank ID missing", "duplicate bank ID in the statement";
+- "conflicting closing balance" (the same as-of date, another amount), with its hold. It is
+  judged before the overlap: a conflicting balance is dated on a day the admitted statement
+  covers, so the overlap would otherwise always give its reason first;
+- **what this milestone rejects instead of resolving** (decisions D1 and D3 of #160): a source
+  configured `periodless = true` ("periodless sources not supported yet"); a statement
+  that shares a covered day with an admitted statement of its source ("overlaps an admitted
+  statement"), also across currencies and also when it would have matched count-aware both ways;
+  a line key already staged for its source: a bank ID ("bank ID already staged"), or the
+  `(checksum, ordinal)` key of a source whose `ids` turned to synthesised, which a bank ID
+  staged before was written as ("line key already staged"), one file's rejection and never
+  a failed write; a statement whose covered days end
+  before the latest covered day of an admitted statement of its source in a currency it
+  carries ("earlier than an admitted statement"); a statement whose closing balance is dated
+  after its period end ("closing balance after period end not supported yet": the days after
+  the period would be covered by no statement, section 5's `uncovered_day`, which #161
+  builds). All are fail-closed and judged again on the next handover. There is no retry
+  within a call and no pair rule. The memo-format reason is a sub-case of the overlap
+  rejection, and no memo-format version is recorded;
+- "previous statement not admitted": **in each currency the statement carries**, an
+  uncovered day before the first day it covers, after the latest day admitted statements of
+  the source carrying that currency cover, with or without movement in it. A statement and a
+  staged statement carry their `CURDEF` and the currency of every balance they state with an
+  amount and a usable date (section 5): an undated balance carries nothing, and neither does
+  one whose amount is empty, which dates nothing (§4.6 rule 2). Staging records
+  `balance_currency` only from such a balance, so both sides count alike;
+- the balance check by chaining: `passed` with the anchor's checksum, or `not_possible` with
+  `no_closing_balance`, `undated_balance` or `no_predecessor`, and "lines do not reconcile
+  with the previous statement's closing balance". No statement is admitted with
+  `uncovered_day`: an uncovered day of the interval rejects it as a missing statement. The
+  lines between are summed exactly, past 64 bits. There is no ledger seeding and no declared
+  gap: a source's first statement records `no_predecessor`.
+
+The lines of an admitted statement are staged once, each as a `pending` proposal keyed by
+its bank ID, or by `(checksum, ordinal)`, and recorded in `statement_lines`.
 
 ### Normaliser
 
@@ -1010,7 +1181,7 @@ statements(checksum PK,                   -- of the OFX file
            periodless,                          -- the source's periodless mode at admission (proposal 0005 §5, §9.3)
            coverage_start,                      -- the first day it covers: period_start (also for a periodless source's first statement), or for a later periodless one the day after its predecessor's closing date (proposal 0005 §5)
            opening_balance, closing_balance,  -- integer cents; opening chained from the previous statement (proposal 0005 §5), NULL without one
-           balance_currency, closing_balance_date,  -- the balances' currency; the closing balance's as-of date (LEDGERBAL DTASOF)
+           balance_currency, closing_balance_date,  -- the dated balances' currency (NULL if none states an amount with a usable date); the closing balance's as-of date (LEDGERBAL DTASOF)
            statement_currency,            -- the declared currency (CURDEF), for the FX-leg gate (proposal 0005 §7)
            ofx_identity,                  -- the qualified OFX identity admitted; a remap is refused (proposal 0005 §7)
            status, reason,                -- admitted | rejected; why rejected
@@ -1087,6 +1258,22 @@ a row was applied in; it is what `autobook undo BATCH` works from. A row is
 passed.
 
 Amounts are integer cents. Document fields are IDs and counts, never content.
+
+**As built (#160).** `staging.py` creates or opens SQLite at
+`$XDG_DATA_HOME/autobook/staging.sqlite3` (`~/.local/share/…` without it) with `PRAGMA
+user_version = 1`, and holds four tables, each as above but with only the columns
+`propose` writes: `statements` (no `assertion` columns), `proposals` (the line facts, `name`,
+`raw_memo`, `status = pending`, `proposal_id` = `AB-` and a ULID made from the standard
+library, and `ts`), `statement_lines` and `correction_holds` (its `hold_id` is derived from
+the kind, the file and the identity, so a hold raised again is the same row). The store
+directory is mode 0700 and the file 0600; a store that is another user's, or that group or
+others can reach, or whose schema version is not 1, is refused (exit 2).
+
+**One transaction per call (D4).** The writer lock, the journal and the pre-image checks are
+#38's. Until then a `propose` call holds SQLite's `BEGIN IMMEDIATE` from before its first
+staging read to one commit at the end, so a call that fails anywhere (a seam in staging that
+raises after the first file was written, a ledger that does not load) leaves every table as it
+was, and a second run waits, then is refused, instead of interleaving.
 
 Staging is SQLite under `$XDG_DATA_HOME` by default, with a PostgreSQL URI as
 an option, for one machine only: the writer lock and the batch journal are
@@ -1245,7 +1432,7 @@ editor or another program (proposal 0005 §4.2).
 | Command | Does | Touches the ledger |
 |---------|------|--------------------|
 | `autobook init` | Create the owned file with its header; print the `include` line for the user to add | creates the owned file |
-| `autobook propose [--producer FILE STRING]… [--originals-from -] FILE…` | Attach a producer string to the named `FILE`; original checksums are read from standard input, never from the arguments, which other users can see (proposal 0005 §4.2). Admit the statements, dedup, correlate, classify, dispose, run the batch gate, stage | read |
+| `autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -] [--json] FILE…` | Attach a producer string to the named `FILE`; original checksums are read from standard input, never from the arguments, which other users can see (proposal 0005 §4.2). Admit the statements, dedup, correlate, classify, dispose, run the batch gate, stage | read |
 | `autobook pending` | Count and list pending proposals; exit 1 when there are none | none |
 | `autobook review-file` | Write the review file to standard output | read (account list) |
 | `autobook decide --from FILE` | Parse a saved review file and record its decisions to staging; `--check` parses only | read (account list) |
@@ -1273,12 +1460,54 @@ Exit codes (proposal 0005 §4.3):
 | 6 | The read-back or an assertion failed; no row of the batch was committed | nothing of Autobook's remains: the owned file holds its previous content again. A change to another included file that caused the failure is someone else's edit and is left as it is. If the batch was exchanged in, the previous file was restored and the rejected batch is kept as a pre-image beside the owned file and recorded in staging; a matched-only batch wrote nothing, so there is nothing to restore and no pre-image |
 | 7 | A statement was rejected at admission; the reason is reported per file | no line staged from that statement; its rejection and any source hold it raises are recorded (proposal 0005 §5); the other statements of the call proceed (a periodless source's first call: all or none, its holds against a discarded statement discarded too, proposal 0005 §5) |
 
-The numbering is fixed when the first command that returns 3–7 lands.
+The numbering is fixed: `propose` returns 7, so the first command that returns 3–7 has
+landed. The ledger-load errors of `export` and `propose` stay at 2, provisionally, until
+the writer lock of #38 lands and the reader separates the refusals that are code 4.
 
-Of these commands, three exist today: `autobook export` (below), and the
+Of these commands, four exist today: `autobook export` and `autobook propose` (below), and the
 backtest and the linkage backtest, which for now run as `python -m
 autobook.pipeline.trial backtest` and `python -m autobook.pipeline.trial linkage`
 (section 6.6).
+
+### `autobook propose`
+
+```
+autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -]
+    [--json] FILE…
+```
+
+It reads the configuration (`$XDG_CONFIG_HOME/autobook/config.toml`, or `--config`), opens
+the staging store (`$XDG_DATA_HOME/autobook/staging.sqlite3`), loads the ledger the
+configuration names through the reader as `export` does (for the `coa`), and admits each
+`FILE` as *Admission and dedup* describes. It writes staging only: never the ledger. It
+starts no editor or other program.
+
+- `--producer FILE STRING` attaches a producer string to the `FILE` argument of the same path
+  string, and `--originals-from -` reads the original checksums from standard input as
+  NUL-ended `checksum<TAB>path` records, the path compared as raw bytes with the `FILE`
+  argument as the system passed it (proposal 0005 §4.2). The value is stored in
+  `statements.producer` and `statements.original_checksum`. Standard input is read as bytes
+  only, never as text encoded again, which could not say which bytes a path was.
+- A checksum that is not 1 to 128 printable ASCII characters without spaces, a record
+  without a tab or not ended by a NUL byte, a record or `--producer` naming no `FILE`, a second
+  one for the same file, a `--producer` string that is not UTF-8 (staging stores it as text;
+  "--producer N is not UTF-8"), the same path given twice, and, with `--originals-from -`, a
+  standard input that is closed or offers no stream of bytes are usage errors (exit 2) whose
+  message names the record's or argument's position and never the checksum or the producer
+  string.
+- Standard error carries one line per rejected file: `file N: rejected: REASON`, with the
+  argument position and the fixed reason only. Standard output carries `file N: admitted` or
+  `skipped` for the rest, or with `--json` one document, a list of `{position, checksum, status,
+  reason}`.
+- Standard output is kept for that report as `export` keeps it for the contracts (below):
+  what the ledger's plugins write to it, while the ledger loads or as the process ends,
+  goes to standard error. A report that cannot be written (a full disk, a closed pipe) is
+  said on standard error; the decisions were committed before it, so the exit code still
+  tells what admission did.
+- **Exit codes:** 0 when nothing is rejected (a call whose files are all skipped included); 7
+  when any statement is rejected, the others of the call proceeding and every decision
+  committed once; 2 for a usage, configuration or store error and for a ledger that does not
+  load (provisional, above). In exit 2 the store is left as it was.
 
 ### `autobook export`
 
