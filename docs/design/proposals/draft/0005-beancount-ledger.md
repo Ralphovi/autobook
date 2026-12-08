@@ -3691,19 +3691,16 @@ What misreports silently if this is subtly wrong:
     clearing path (§5).
   - A periodless source's chain is never restarted, and its setting and
     currency cannot change once it has an admitted statement (§5, §9.3).
-    Admission as built (#160) rejects every statement of a `periodless =
-    true` source ("periodless sources not supported yet").
+    As built (#161), a changed `periodless` setting refuses the run (exit 3)
+    and records nothing, not yet the holds of §9.3; a periodless statement in
+    another currency than its chain's is rejected at admission; both until
+    the version gate is built (#46).
   - There is no ledger seeding: a source's first statement records
-    `not_possible`/`no_predecessor` (§5, *No predecessor*), and a chain
-    cannot start from an earlier statement than the first admitted one
-    ("earlier than an admitted statement").
+    `not_possible`/`no_predecessor` (§5, *No predecessor*), and a periodless
+    chain cannot start from an earlier statement than the first admitted one
+    ("periodless statement out of order").
   - No gap can be declared (§5, *No predecessor*).
-  - A closing balance dated after its statement's period end rejects the
-    statement ("closing balance after period end not supported yet"), so no
-    statement is admitted with its check `not_possible`/`uncovered_day`
-    (§5): the days after the period would be covered by no statement. The
-    rule of §5 comes with #161; the rejection is checked on every handover.
-  - For the missing-statement and earlier-statement rules, a statement
+  - For the missing-statement rule, a statement
     carries its `CURDEF` and the currency of a balance it states with a
     usable date (§5, *Overlap is judged per currency*); an undated balance
     carries nothing, and neither does one whose amount is empty, which
