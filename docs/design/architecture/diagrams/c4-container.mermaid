@@ -4,17 +4,16 @@ graph TB
     driver["Driver (separate project)<br/>hands over OFX files and the saved review file"]
 
     subgraph autobook["Autobook — one process, one virtual environment"]
-        cli["Command line<br/>init · propose · pending · review-file · decide · apply · undo<br/>· status · forget · export · trial · rules (--json, exit codes 0–7)"]
+        cli["Command line<br/>init · propose · pending · review-file · decide · apply · undo<br/>· resolve · status · forget · export · trial · rules (--json, exit codes 0–7)"]
 
         subgraph inp["Input — never imports ofxstatement"]
             ofx["OFX parser<br/>(standard library only)"]
-            adm["Admission<br/>(whole statement or nothing; dedup, overlap rule, then balance check)"]
+            adm["Admission<br/>(whole statement or nothing: line keys, dedup,<br/>overlap rule, then balance check;<br/>line key = bank ID | statement checksum + ordinal)"]
         end
 
         subgraph pipeline["Pipeline — never imports beancount"]
             norm["Normaliser<br/>(profile per source account)"]
-            dedup["Line keys<br/>(bank ID | statement checksum + ordinal; resolved in admission)"]
-            corr["Correlator<br/>(transfers incl. transfers_pending, match_existing,<br/>payment providers per mode)"]
+            corr["Correlator<br/>(match_existing search before classification;<br/>transfer pairing incl. transfers_pending after the FX-leg gate;<br/>payment providers per mode)"]
             docs["Bill matcher<br/>(exact amount, confirmed correspondent, batch-wide)"]
             cls["Classifier<br/>rules → kNN → LLM (one precedence table)"]
             adapter["Model adapter<br/>(redaction boundary, account indices,<br/>local by default)"]
@@ -24,11 +23,11 @@ graph TB
             trial["Trial tooling<br/>rolling-origin backtest · rule mining · rule builder<br/>· pack validator · linkage backtest"]
         end
 
-        staging[("Staging store<br/>SQLite by default<br/>statements · proposals · transfers_pending · preimages")]
+        staging[("Staging store<br/>SQLite by default<br/>statements · proposals · correction_holds · clearing_accounts<br/>· transfers_pending · statement_lines · reviews · operations · preimages")]
 
         subgraph ledgerpkg["Ledger package — the only code that imports beancount (src/autobook/book/ today)"]
             reader["Reader<br/>accounts · corpus · existing entries with content hashes<br/>· root-name options · SHA-256 of every file · load errors"]
-            writer["Writer<br/>init · apply: check rows, render, compare, atomic replace,<br/>read back, assert, restore on failure · undo"]
+            writer["Writer<br/>init · apply: check rows, render, compare, checked atomic exchange,<br/>read back, assert, restore on failure · undo"]
         end
     end
 
@@ -39,7 +38,7 @@ graph TB
 
     driver --> cli
     cli --> ofx
-    ofx --> dedup --> adm --> norm --> corr --> docs --> cls --> disp --> gate --> staging
+    ofx --> adm --> norm --> corr --> docs --> cls --> disp --> gate --> staging
     cls --> adapter
     staging --> review
     review --> staging
