@@ -27,6 +27,9 @@ januar = "januar"
 februar = "februar"
 dokument = "dokument"
 alle = "alle"
+# OFX element names (CURRATE is the currency rate of a CURRENCY aggregate), written by
+# tests/fixtures/synthetic/ofx_builder.py and read by pipeline/statement_source.py.
+CURRATE = "CURRATE"
 
 [files]
 extend-exclude = [
