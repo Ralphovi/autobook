@@ -7,7 +7,7 @@ GitHub scopes the token's permissions per job (ADR-0003 sections 4 and 5):
     classify   reads issues, asks Claude once per issue, writes the plan as JSON.
                Runs with a read-only token; the only other credential is the Claude API
                identity token. It never writes to GitHub. An issue holding a
-               checksum-valid IBAN, a credential of a known shape or a GnuCash account
+               checksum-valid IBAN, a credential of a known shape or a ledger account
                path is not sent to the model at all (ADR-0003 section 5).
     apply      reads that plan, checks every label against the fixed sets in
                labels.json, and applies labels, an assignee and one comment. Runs with
@@ -124,7 +124,8 @@ def verdict_schema(areas: list[str]) -> dict:
     # Without a description per field, low effort fills each reason with a single word.
     about = {
         "type": "why it is a bug, an enhancement, documentation or a spike",
-        "severity": "what goes wrong for the user's book or data and why that is this severity",
+        "severity": ("what goes wrong for the user's ledger or data and why that is "
+                     "this severity"),
         "reach": "who runs into it and why that is this reach",
         "area": "which part of Autobook it is in",
         "overrides": "which overrides apply and why, or that none apply",
@@ -573,11 +574,11 @@ _SECRETS = re.compile("|".join([
     r"[\"']?\s*[:=]\s*[\"']?(?=[^\s\"']*\d)(?=[^\s\"']*[A-Za-z])[A-Za-z0-9_\-+/=!#%^&*~]{8,}",
 ]), re.ASCII)
 
-# A GnuCash account path under a standard top-level account, German or English, in any
-# case ("Ausgaben:Arzt", "expenses:Medical:Dentist"). An account name can be Art. 9 data on
-# its own (AGENTS.md: "a name like Kirchensteuer"). Imbalance-EUR and Orphan-EUR have no
-# path. A path under a top-level account the user named themselves is not recognised; that
-# residual risk is recorded in ADR-0003.
+# A ledger account path under a standard top-level account, German or English, in any
+# case ("Expenses:Medical", or a renamed root such as "Ausgaben:Arzt"). Beancount's
+# default roots are the English ones. An account name can be Art. 9 data on its own
+# (AGENTS.md: "a name like Kirchensteuer"). A path under a top-level account the user
+# named themselves is not recognised; that residual risk is recorded in ADR-0003.
 _ACCOUNT_PATH = re.compile(
     r"\b(?i:Ausgaben|Einnahmen|Aufwand|Aufwendungen|Erträge|Ertraege|Aktiva|Passiva|"
     r"Verbindlichkeiten|Eigenkapital|Vermögen|Vermoegen|Expenses|Expense|Income|Assets|"
@@ -606,9 +607,8 @@ _HELD_BACK = {
     "secret": ("it seems to contain a credential: a key, a token or a password",
                "Please rotate it, and edit it out of the issue; editing alone does not "
                "remove it from the issue's history. A placeholder such as `<token>` is fine."),
-    "account": ("it names an account from a GnuCash chart of accounts, which can be "
-                "personal data on its own",
-                "If it is from a real book, please replace it with a made-up one, and edit "
+    "account": ("it names a ledger account path, which can be personal data on its own",
+                "If it is from a real ledger, please replace it with a made-up one, and edit "
                 "the original out; editing alone does not remove it from the issue's "
                 "history. If it is already made up, a maintainer will triage the issue by "
                 "hand."),
