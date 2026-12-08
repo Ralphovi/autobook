@@ -30,15 +30,33 @@ The balance chain of section 5:
   periodless setting cannot change once it has an admitted statement
   (:class:`GateRefused`).
 
-What is rejected instead of resolved (decisions D1 and D3 of #160, split of #30): a
-statement that shares a covered day with an admitted statement of its source ("overlaps
-an admitted statement"), and one repeating a staged bank ID, or one whose ``(checksum,
-ordinal)`` key a source with changed ``ids`` staged as a bank ID ("line key already
-staged"). All fail closed and are checked again on the next handover. There is no
-declared gap, no ledger seeding and no chain restart.
+**Dedup and overlap** (section 5), so that each bank line is staged once, however many
+statements carry it:
 
-A reason is fixed text. It never holds a memo, a name, an account or institution ID,
-an amount or a path, so it can be recorded and shown as it is.
+* where the IDs are bank-supplied, a line whose ID is staged is that proposal if its
+  date, amount and currency agree (a different name or memo is recorded, and is no
+  conflict), else the statement is rejected ("conflicting line for a known bank ID");
+* otherwise a line takes the key ``(checksum, ordinal)``, unless it repeats a staged
+  line of the same ``(date, amount, currency, name, memo)``, counting repeats;
+* on the days a statement and an admitted one both cover, the lines of a currency both
+  carry match count-aware **both ways** (on the bank's ID, else on that tuple); the
+  statement that carries a currency the other only observes holds every line the other
+  has in it; and where neither carries a currency, every line in it, in either, must be
+  a proposal an admitted statement carrying it holds, or be keyed by a bank ID on both
+  sides (synthesised IDs cannot tell two such lines apart). A failure is "overlap with an
+  admitted statement is incomplete", or "memo format changed from N to M" where only
+  the names and memos differ and the producer strings say the format changed;
+* every admitted statement's lines, the reused ones included, are recorded in
+  ``statement_lines``, and the balance check counts each once.
+
+What is rejected instead of resolved: a changed memo format (decision D3 of #160), and a
+``(checksum, ordinal)`` key that a source with changed ``ids`` staged as a bank ID
+("line key already staged"). Both fail closed and are checked again on the next handover.
+There is no declared gap, no ledger seeding and no chain restart (D3).
+
+A reason is fixed text, but for the two version numbers of the memo-format reason,
+which are digits of the producer strings. It never holds a memo, a name, an account or
+institution ID, an amount or a path, so it can be recorded and shown as it is.
 
 Pipeline module: must never import `beancount` or `gnucash`; the ledger reaches it as
 the ``coa`` contract.
@@ -49,9 +67,11 @@ from __future__ import annotations
 import datetime
 import hashlib
 import itertools
+import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections import Counter, deque
+from collections.abc import Callable, Hashable, Sequence
+from dataclasses import dataclass, replace
 from typing import Final, Literal
 
 from autobook import staging
@@ -88,8 +108,9 @@ LINE_AFTER_CUTOFF: Final = "line dated after the period end or the closing balan
 LINE_BEFORE_PERIOD: Final = "line dated before the period starts"
 BANK_ID_MISSING: Final = "bank ID missing"
 BANK_ID_DUPLICATE: Final = "duplicate bank ID in the statement"
-OVERLAP: Final = "overlaps an admitted statement"
-BANK_ID_STAGED: Final = "bank ID already staged"
+OVERLAP_INCOMPLETE: Final = "overlap with an admitted statement is incomplete"
+MEMO_FORMAT_CHANGED: Final = "memo format changed from {} to {}"
+CONFLICTING_LINE: Final = "conflicting line for a known bank ID"
 LINE_KEY_STAGED: Final = "line key already staged"
 CONFLICTING_BALANCE: Final = "conflicting closing balance"
 MISSING_STATEMENT: Final = "previous statement not admitted"
@@ -105,6 +126,10 @@ PERIODLESS_UNLINKED: Final = "previous statement not admitted, or lines do not r
 
 _END_OF_DAY: Final = (None, "000000", "235959")
 _DAY: Final = datetime.timedelta(days=1)
+_VERSION: Final = re.compile("[0-9]+")
+# A synthesised key, as :func:`_key` writes it: a file's SHA-256 and an ordinal. A bank ID
+# of this shape is taken for one, which fails closed.
+_SYNTHESISED: Final = re.compile("[0-9a-f]{64}:[0-9]+")
 
 Status = Literal["admitted", "skipped", "rejected"]
 
@@ -512,12 +537,12 @@ class _Part:
     currency: str | None  # of its balances with a usable date
     closing: int | None  # integer cents
     day: datetime.date | None  # the closing balance's
-    lines: Sequence[tuple[datetime.date, str, int]]  # day, currency, cents
+    lines: Sequence[StagedLine]  # every line it holds, under its proposal's key
 
 
 def _parts(
     rows: list[staging.StatementRow],
-    lines: dict[str, list[tuple[datetime.date, str, int]]],
+    lines: dict[str, list[StagedLine]],
 ) -> list[_Part]:
     """The admitted statements of ``rows`` as the chain sees them, in the same order."""
     parts = []
@@ -542,8 +567,9 @@ def _parts(
 
 class _View:
     """One currency of one source: the days the statements carrying it cover, their
-    lines in it (a statement that only observes it contributes neither), and the dated
-    closing balances in it, in date order.
+    lines in it (a statement that only observes it contributes neither), each proposal
+    once however many of them hold it, and the dated closing balances in it, in date
+    order.
 
     Days are counted as ordinals, so the day after the last of the calendar is a number
     like any other. Sums are Python integers, which do not overflow."""
@@ -557,12 +583,15 @@ class _View:
             else:
                 runs.append((first, last))
         self._runs = runs
-        lines = sorted(
-            (day.toordinal(), amount)
+        # By key: a line two statements hold is one line (section 5, the balance check
+        # counts each once, as the overlap rule matched it).
+        proposals = {
+            line.key: (line.date.toordinal(), line.amount)
             for p in carrying
-            for day, in_currency, amount in p.lines
-            if in_currency == currency
-        )
+            for line in p.lines
+            if line.currency == currency
+        }
+        lines = sorted(proposals.values())
         self._days = [day for day, _ in lines]
         self._sums = list(itertools.accumulate((a for _, a in lines), initial=0))
         # (day, closing balance, statement), for every statement that states one dated
@@ -713,25 +742,27 @@ def _statement(
     if source.periodless:
         _periodless_shape(source, statement, start, end)
 
-    # Judged before the chain: a statement with a conflicting balance would mostly
-    # share a covered day with the admitted one, or not come after it, and its reason
-    # could then never be given.
+    # Judged before the overlap rule and the chain: a statement with a conflicting
+    # balance shares a covered day with the admitted one, or does not come after it, and
+    # could then be rejected for that and its reason never given.
     if conflict:
         raise _Reject(CONFLICTING_BALANCE)
     admitted = store.admitted(name)
     rechecks: list[tuple[str, BalanceCheck]] = []
+    lines = _staged(group.checksum, source, statement)
     if source.periodless:
+        # Its statements cover successive days, so none repeats a staged line.
         covers_from, recorded = _periodless_link(
-            store, group.checksum, source, statement, admitted, start
+            store, source, statement, admitted, start, lines
         )
     else:
-        _overlap(admitted, start, cutoff)
-        _new_keys(store, group.checksum, source, statement)
-        _missing(statement, admitted, start)
+        old = _parts(admitted, store.staged_lines(name))
+        lines = _dedup(store, source, lines, old)
+        new = _part(group.checksum, statement, (start, cutoff), lines)
+        _overlap(source, handed.producer, new, admitted, old)
+        _missing(statement, old, start)
         covers_from = start
-        recorded, rechecks = _chain(
-            store, group.checksum, name, statement, admitted, (start, cutoff)
-        )
+        recorded, rechecks = _chain(store, statement, new, admitted, old)
     balance = _closing(statement)
     row = AdmittedStatement(
         checksum=group.checksum,
@@ -749,7 +780,7 @@ def _statement(
         currency=statement.curdef or "",
         recorded=recorded,
     )
-    return row, _staged(group.checksum, source, statement), rechecks
+    return row, lines, rechecks
 
 
 def _source(config: Config, statement: ofx.Statement) -> Source:
@@ -787,18 +818,11 @@ def _dated_currencies(statement: ofx.Statement) -> set[str]:
 def _carried(statement: ofx.Statement) -> set[str]:
     """The currencies the statement carries: its ``CURDEF`` and the currency of every
     balance it states with a usable date (section 5); an undated balance carries
-    nothing. Counted as :func:`_carries` counts an admitted statement's."""
+    nothing. Counted as :func:`_parts` counts an admitted statement's."""
     carried = _dated_currencies(statement)
     if statement.curdef:
         carried.add(statement.curdef)
     return carried
-
-
-def _carries(row: staging.StatementRow, currency: str) -> bool:
-    """Whether an admitted statement carries ``currency``: its ``CURDEF``, or the
-    currency of a balance it states with a usable date (its ``balance_currency``, which
-    is recorded only for one)."""
-    return currency in (row.statement_currency, row.balance_currency)
 
 
 def _content(statement: ofx.Statement) -> None:
@@ -922,73 +946,234 @@ def _bank_ids(statement: ofx.Statement) -> None:
         raise _Reject(BANK_ID_DUPLICATE)
 
 
-def _overlap(
-    admitted: list[staging.StatementRow], start: datetime.date, cutoff: datetime.date
-) -> None:
-    """D1: a covered day shared with an admitted statement rejects (fail closed)."""
-    for row in admitted:
-        first, last = row.coverage_start, row.coverage_end
-        if first is not None and last is not None and first <= cutoff and start <= last:
-            raise _Reject(OVERLAP)
+def _tuple(line: StagedLine) -> Hashable:
+    """The overlap rule's tuple (section 5, *Dedup*)."""
+    return (line.date, line.amount, line.currency, line.name, line.memo)
 
 
-def _new_keys(store: Store, checksum: str, source: Source, statement: ofx.Statement) -> None:
-    """D1: a line key already staged rejects (fail closed).
-
-    Every key the statement would stage is looked for, a bank ID and a ``(checksum,
-    ordinal)`` alike: both kinds share the source's keys, so a source whose ``ids``
-    changed can meet a staged key of the other kind (a bank ID written as another
-    file's checksum and ordinal). That is one file's rejection, never a failed write."""
-    keys = [
-        _key(checksum, source, ordinal, line) for ordinal, line in enumerate(statement.lines)
-    ]
-    if store.staged_keys(_name(source), keys):
-        raise _Reject(BANK_ID_STAGED if source.ids == "bank" else LINE_KEY_STAGED)
+def _facts(line: StagedLine) -> Hashable:
+    """The tuple without its name and memo: what a changed memo format leaves alone."""
+    return (line.date, line.amount, line.currency)
 
 
-def _missing(
-    statement: ofx.Statement, admitted: list[staging.StatementRow], start: datetime.date
-) -> None:
-    """A missing statement (section 5): in each currency the statement carries, a day
-    nothing covers between the latest earlier day admitted statements of the source
-    cover in it and the first day this one covers. No admitted statement shares a day
-    with this one by now (D1)."""
-    for currency in _carried(statement):
-        earlier = [
-            r.coverage_end
-            for r in admitted
-            if r.coverage_end is not None and r.coverage_end < start and _carries(r, currency)
-        ]
-        if earlier and start - max(earlier) > _DAY:
-            raise _Reject(MISSING_STATEMENT)
+def _dedup(
+    store: Store, source: Source, lines: list[StagedLine], old: Sequence[_Part]
+) -> list[StagedLine]:
+    """The lines under the keys of the proposals they are (section 5, *Dedup*): a line
+    staged before takes that proposal's key, any other keeps its own.
+
+    Bank-supplied: the ID is the key, and a staged one must agree in date, amount and
+    currency. Synthesised: the lines of one tuple take, one each, the proposals of that
+    tuple that the admitted statements hold; what is left over is new. That the counts
+    are right on both sides is :func:`_overlap`'s to check.
+
+    A new ``(checksum, ordinal)`` key already staged rejects: both kinds of key share the
+    source's, so a source whose ``ids`` changed can meet a staged key of the other kind (a
+    bank ID written as another file's checksum and ordinal). That is one file's
+    rejection, never a failed write."""
+    name = _name(source)
+    if source.ids == "bank":
+        staged = store.line_facts(name, [line.key for line in lines])
+        if any(
+            line.key in staged and staged[line.key] != (line.date, line.amount, line.currency)
+            for line in lines
+        ):
+            raise _Reject(CONFLICTING_LINE)
+        return lines
+    held: dict[Hashable, dict[str, None]] = {}  # the keys of each tuple, in order
+    for part in old:
+        for line in part.lines:
+            held.setdefault(_tuple(line), {})[line.key] = None
+    free = {item: deque(keys) for item, keys in held.items()}
+    taken: set[str] = set()
+    keyed, new = [], []
+    for line in lines:
+        waiting = free.get(_tuple(line), deque())
+        # A proposal is one line of a statement, whatever tuples it is held under.
+        while waiting and waiting[0] in taken:
+            waiting.popleft()
+        if waiting:
+            taken.add(waiting[0])
+            keyed.append(replace(line, key=waiting.popleft()))
+        else:
+            new.append(line.key)
+            keyed.append(line)
+    if store.line_facts(name, new):
+        raise _Reject(LINE_KEY_STAGED)
+    return keyed
 
 
-def _chain(
-    store: Store,
+def _part(
     checksum: str,
-    name: str,
     statement: ofx.Statement,
-    admitted: list[staging.StatementRow],
     covers: tuple[datetime.date, datetime.date],
-) -> tuple[BalanceCheck, list[tuple[str, BalanceCheck]]]:
-    """The balance check, the pair rule and the rechecks (section 5) of a statement of a
-    source that is not periodless: its record, and the changed records of the admitted
-    statements. Raises :class:`_Reject`, having recorded the holds of the pair rule."""
+    lines: Sequence[StagedLine],
+) -> _Part:
+    """The statement being judged, as the overlap rule and the chain see it."""
     balance = _closing(statement)
-    new = _Part(
+    return _Part(
         checksum,
         *covers,
         frozenset(_carried(statement)),
         next(iter(_dated_currencies(statement)), None),
         None if balance is None else balance.amount,
         _balance_day(balance),
-        [
-            (line.posted, line.currency, line.amount)
-            for line in statement.lines
-            if line.posted is not None and line.currency and line.amount is not None
-        ],
+        lines,
     )
-    old = _parts(admitted, store.staged_lines(name))
+
+
+def _overlap(
+    source: Source,
+    producer: str | None,
+    new: _Part,
+    admitted: list[staging.StatementRow],
+    old: list[_Part],
+) -> None:
+    """The overlap rule (section 5), against every admitted statement of the source; or
+    :class:`_Reject`.
+
+    Where it fails, but would not if names and memos were left out, and each statement it
+    fails against states another memo-format version than this one, the memo format is
+    the reason given (section 4.6 rule 7). Not for bank-supplied IDs, whose rule compares
+    no memo."""
+    identified = source.ids == "bank"
+    item = (lambda line: line.key) if identified else _tuple
+    held = _held(old)
+    failed = [
+        row
+        for row, part in zip(admitted, old, strict=True)
+        if not _matched(new, part, item, identified, held)
+    ]
+    if not failed:
+        return
+    version = _memo_format(producer)
+    if (
+        not identified
+        and version is not None
+        and all(_matched(new, part, _facts, identified, held) for part in old)
+    ):
+        before = [_memo_format(row.producer) for row in failed]
+        if all(v is not None and v != version for v in before):
+            raise _Reject(MEMO_FORMAT_CHANGED.format(before[0], version))
+    raise _Reject(OVERLAP_INCOMPLETE)
+
+
+def _held(parts: Sequence[_Part]) -> dict[str, set[str]]:
+    """For each currency, the proposals in it that an admitted statement carrying it
+    holds. Every line a statement holds lies in its coverage, so that statement covers
+    the line's day."""
+    found: dict[str, set[str]] = {}
+    for part in parts:
+        for line in part.lines:
+            if line.currency in part.carries:
+                found.setdefault(line.currency, set()).add(line.key)
+    return found
+
+
+def _matched(
+    new: _Part,
+    old: _Part,
+    item: Callable[[StagedLine], Hashable],
+    identified: bool,
+    held: dict[str, set[str]],
+) -> bool:
+    """Whether two statements agree on the days both cover, each currency judged on its
+    own (section 5, *Overlap is judged per currency*). ``item`` is what makes two lines
+    the same one; ``identified``, whether that is the bank's ID; ``held``, the proposals
+    of each currency that an admitted statement carrying it holds (:func:`_held`)."""
+    first, last = max(new.first, old.first), min(new.last, old.last)
+    if first > last:
+        return True
+    mine, theirs = _on(new, first, last, item), _on(old, first, last, item)
+    # Every currency either has a line in, not only on the shared days: one neither
+    # carries is judged on the whole of both statements.
+    for currency in {line.currency for line in (*new.lines, *old.lines)}:
+        ours, others = mine.get(currency, Counter()), theirs.get(currency, Counter())
+        if currency in new.carries and currency in old.carries:
+            agreed = ours == others
+        elif currency in new.carries:
+            agreed = others <= ours
+        elif currency in old.carries:
+            agreed = ours <= others
+        else:
+            agreed = _told_apart(new, old, currency, identified, held.get(currency, set()))
+        if not agreed:
+            return False
+    return True
+
+
+def _told_apart(
+    new: _Part, old: _Part, currency: str, identified: bool, held: set[str]
+) -> bool:
+    """Whether every line in a currency neither statement carries, in either of them and
+    on any day, is shown to be one line or another (section 5, *Overlap is judged per
+    currency*): it is a proposal an admitted statement carrying the currency holds, or
+    it is keyed by its bank ID.
+
+    A new line is such a proposal only if dedup gave it that key, one line each, so a
+    repeat is counted. Bank IDs tell lines apart only if both sides have them: a line an
+    admitted statement staged under a synthesised ``(checksum, ordinal)`` key, before its
+    source turned to bank-supplied IDs, cannot be found by the ID the bank gives it now,
+    and staging it again under that ID would book it twice."""
+    return all(
+        line.key in held or (identified and not _SYNTHESISED.fullmatch(line.key))
+        for line in (*new.lines, *old.lines)
+        if line.currency == currency
+    )
+
+
+def _on(
+    part: _Part,
+    first: datetime.date,
+    last: datetime.date,
+    item: Callable[[StagedLine], Hashable],
+) -> dict[str, Counter[Hashable]]:
+    """The statement's lines dated ``first`` to ``last``, counted per currency."""
+    found: dict[str, Counter[Hashable]] = {}
+    for line in part.lines:
+        if first <= line.date <= last:
+            found.setdefault(line.currency, Counter())[item(line)] += 1
+    return found
+
+
+def _memo_format(producer: str | None) -> str | None:
+    """The memo-format version of a producer string: its last space-separated token, where
+    that is a non-negative integer (section 4.1); else None, an unknown version. Kept as
+    its digits, without leading zeros, so no length of it can fail a conversion."""
+    if producer is None:
+        return None
+    token = producer.split(" ")[-1]
+    if not _VERSION.fullmatch(token):
+        return None
+    return token.lstrip("0") or "0"
+
+
+def _missing(statement: ofx.Statement, old: list[_Part], start: datetime.date) -> None:
+    """A missing statement (section 5): in each currency the statement carries, a day
+    nothing covers between the latest earlier day admitted statements of the source
+    cover in it and the first day this one newly covers. Where an admitted statement
+    covers this one's first day, no such day exists: an older gap only leaves the check
+    not possible."""
+    for currency in _carried(statement):
+        carrying = [p for p in old if currency in p.carries]
+        if any(p.first <= start <= p.last for p in carrying):
+            continue
+        earlier = [p.last for p in carrying if p.last < start]
+        if earlier and start - max(earlier) > _DAY:
+            raise _Reject(MISSING_STATEMENT)
+
+
+def _chain(
+    store: Store,
+    statement: ofx.Statement,
+    new: _Part,
+    admitted: list[staging.StatementRow],
+    old: list[_Part],
+) -> tuple[BalanceCheck, list[tuple[str, BalanceCheck]]]:
+    """The balance check, the pair rule and the rechecks (section 5) of a statement of a
+    source that is not periodless: its record, and the changed records of the admitted
+    statements. Raises :class:`_Reject`, having recorded the holds of the pair rule."""
+    checksum = new.checksum
     views = _views([*old, new])
 
     # The statement's own check first: its failure is a rejection without a hold, since
@@ -1044,11 +1229,11 @@ def _periodless_shape(
 
 def _periodless_link(
     store: Store,
-    checksum: str,
     source: Source,
     statement: ofx.Statement,
     admitted: list[staging.StatementRow],
     start: datetime.date,
+    lines: list[StagedLine],
 ) -> tuple[datetime.date, BalanceCheck]:
     """Chain a periodless statement onto its source's latest (section 5, *A periodless
     source*): the first day it covers, and its record. The source's first statement
@@ -1060,7 +1245,7 @@ def _periodless_link(
     assert closes is not None  # noqa: S101
     assert balance.amount is not None  # noqa: S101
     if not admitted:
-        _new_keys(store, checksum, source, statement)
+        _dedup(store, source, lines, ())
         return start, BalanceCheck("not_possible", "no_predecessor")
     previous = max(admitted, key=lambda r: r.closing_balance_date or datetime.date.min)
     after, opening = previous.closing_balance_date, previous.closing_balance
@@ -1072,7 +1257,7 @@ def _periodless_link(
         raise _Reject(PERIODLESS_ORDER)
     if any(line.posted is not None and line.posted <= after for line in statement.lines):
         raise _Reject(PERIODLESS_EARLY_LINE)
-    _new_keys(store, checksum, source, statement)
+    _dedup(store, source, lines, ())  # a staged ID here is on another day: it conflicts
     if opening + sum(line.amount or 0 for line in statement.lines) != balance.amount:
         raise _Reject(PERIODLESS_UNLINKED)
     return after + _DAY, BalanceCheck("passed", None, previous.checksum, opening)

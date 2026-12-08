@@ -174,6 +174,9 @@ job (section 5.4).
   name, version and memo-format version. It is recorded with the statement and is part of
   the version tuple (section 8.3): a changed producer string means a converter
   was updated, which can change every memo without any Autobook code changing.
+  **The memo-format version comes last** (proposal 0005 §4.1): it is the string's last
+  space-separated token, where that is a non-negative integer in ASCII digits. A producer
+  string of any other shape has an unknown version.
 - The **configuration** binds a file to the ledger. Per source it names the
   qualified OFX account identity (the account ID with its institution
   qualifier, for a credit card the configured issuer matched against the
@@ -387,7 +390,7 @@ proposal and is recorded for every statement it appears in
 (`statement_lines`), so each statement's closing-balance assertion knows which
 of its lines are not yet applied.
 
-**As built (#160, #161).** `pipeline/admission.py` judges the files of one call one at a time
+**As built (#160, #161, #31).** `pipeline/admission.py` judges the files of one call one at a time
 in the fixed order of proposal 0005 §5 (the last day each covers, its closing date, its
 checksum; a file whose order cannot be read last; a closing balance without an amount
 dates nothing, so it moves no file ahead), each against staging as the files before
@@ -438,19 +441,43 @@ order the checks run:
 - "conflicting closing balance" (the same as-of date, another amount), with its hold. It is
   judged before the chain: such a statement would mostly share a covered day with the
   admitted one, or not come after it, and that reason would otherwise always be given first;
-- **what is rejected instead of resolved** (decisions D1 and D3 of #160): for a source that
-  is not periodless, a statement that shares a covered day with an admitted statement of its
-  source ("overlaps an admitted statement"), also across currencies and also when it would
-  have matched count-aware both ways; and for any source a line key already staged for it: a
-  bank ID ("bank ID already staged"), or the `(checksum, ordinal)` key of a source whose
-  `ids` turned to synthesised, which a bank ID staged before was written as ("line key
-  already staged"), one file's rejection and never a failed write. All are fail-closed and
-  judged again on the next handover. The memo-format reason is a sub-case of the overlap
-  rejection, and no memo-format version is recorded;
+- **dedup**, so that each line is staged once however many statements carry it. With
+  bank-supplied IDs, a line whose ID is staged is that proposal if its date, amount and
+  currency agree, else "conflicting line for a known bank ID"; the proposal is not changed,
+  and a different name or memo is recorded on the statement's `statement_lines` row. With
+  synthesised IDs the lines of one `(post_date, amount, currency, name, raw_memo)` take,
+  one each, the proposals of that tuple the source's admitted statements hold, and what is
+  left over is new, keyed `(checksum, ordinal)`. A new key already staged (the
+  `(checksum, ordinal)` key of a source whose `ids` turned to synthesised, which a bank ID
+  staged before was written as) is "line key already staged", one file's rejection and
+  never a failed write;
+- **the overlap rule**, for a source that is not periodless, against each admitted
+  statement of the source on the days both cover, each currency on its own. In a currency
+  both carry, the lines on those days match count-aware **both ways**, on the bank's ID
+  where the IDs are bank-supplied and else on the tuple above, so the same number in
+  another currency is another line and separate statements per currency are both admitted.
+  In a currency one carries and the other only observes (a line's own `CURRENCY`), the
+  carrying statement holds every line the other has in it on those days, whichever arrived
+  first. In a currency neither carries, neither can show whether two lines in it are one,
+  so every line in it in either statement, on a shared day or not, must be shown to be
+  one line or another by something else: it is a proposal that an admitted statement
+  carrying the currency holds (and so covers its day; one each, counting repeats), or it
+  is keyed by a bank ID on both sides. A line an admitted statement staged under a
+  synthesised `(checksum, ordinal)` key, before its source's `ids` turned to bank, is
+  not found by the bank ID it now comes with, so it needs a carrier too. Any other line
+  rejects the incoming statement, whichever arrived first; a statement with no line in
+  the currency is not rejected for one a carrier holds. A failure is "overlap with an
+  admitted statement is incomplete";
+- "memo format changed from N to M" in its place (synthesised IDs only), where the overlap
+  would match with names and memos left out, this statement's producer string states
+  memo-format version M, and every admitted statement it fails against states another
+  one, N (the first of them in coverage order names it). The two numbers are the only part
+  of any reason that comes from the input. The original-checksum reason is checked first;
 - "previous statement not admitted": **in each currency the statement carries**, an
-  uncovered day before the first day it covers, after the latest earlier day admitted
-  statements of the source carrying that currency cover, with or without movement in it. A
-  statement with no earlier covered day (it arrives before the ones admitted) is not rejected
+  uncovered day before the first day it covers that no admitted statement already covers,
+  after the latest earlier day admitted statements of the source carrying that currency
+  cover, with or without movement in it. A statement with no earlier covered day (it
+  arrives before the ones admitted), or whose first day is already covered, is not rejected
   for it. A statement and a staged statement carry their `CURDEF` and the currency of every balance they state with an
   amount and a usable date (section 5): an undated balance carries nothing, and neither does
   one whose amount is empty, which dates nothing (§4.6 rule 2). Staging records
@@ -459,7 +486,9 @@ order the checks run:
   `no_closing_balance`, `undated_balance`, `no_predecessor` or `uncovered_day` (a day of the
   interval, a day after the period end up to a later as-of date included, that no statement
   carrying the currency covers), and "lines do not reconcile with the previous statement's
-  closing balance", without a hold. The lines between are summed exactly, past 64 bits. There
+  closing balance", without a hold. The lines between are summed exactly, past 64 bits,
+  each proposal once however many statements hold it; on the days this statement covers the
+  overlap rule has made them its own. There
   is no ledger seeding and no declared gap: a source's first statement records
   `no_predecessor`;
 - **the pair rule**, once the statement's own check has not failed: in each currency, any two
@@ -489,8 +518,11 @@ on its admitted statements refuses the run with exit code 3 (proposal 0005 §9.3
 is recorded: not yet the holds §9.3 has a refused run keep, which come with the rest of the
 version gate (#46).
 
-The lines of an admitted statement are staged once, each as a `pending` proposal keyed by
-its bank ID, or by `(checksum, ordinal)`, and recorded in `statement_lines`.
+Each line of an admitted statement is recorded in `statement_lines`, pointing at its one
+proposal: a new `pending` one keyed by its bank ID, or by `(checksum, ordinal)`, or the one
+an earlier statement staged. What v1 does not resolve stays rejected (decision D3 of #160):
+a changed memo format, a replaced or corrected statement, a declared gap, a ledger seed and
+a restarted chain.
 
 ### Normaliser
 
@@ -1237,6 +1269,7 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
           matched_entry,                  -- match_existing: the candidate found at proposal
           released_entry,                 -- the matched_entry an undo released; audit only
           match_source,                   -- search | rebound (orphaned row) | chosen (trade-screen choice, proposal 0005 §18.1)
+          revision,                       -- incremented on every re-proposal of the row
           status,                         -- pending|approved|skipped|rejected|applied|unverified
                                           -- skipped releases the row's claim; it returns as `?` next time;
                                           -- unverified keeps its claim and approval evidence until resolved (proposal 0005 §10.4)
@@ -1260,7 +1293,9 @@ transfers_pending(counterpart_account, amount, currency, window_start, window_en
                   proposal_id)            -- first side of a cross-batch transfer
 
 statement_lines(statement_checksum, ordinal,  -- PK; every line of every admitted statement
-                source_account, line_key) -- its proposal, also when an earlier statement staged it
+                source_account, line_key, -- its proposal, also when an earlier statement staged it
+                name, raw_memo)           -- what this statement says where it differs from
+                                          -- the proposal's (bank-supplied IDs); else NULL
 
 operations(operation_id PK,              -- a ULID per apply or undo attempt, also in its journal
            batch, operation,              -- apply | undo
@@ -1291,15 +1326,32 @@ passed.
 
 Amounts are integer cents. Document fields are IDs and counts, never content.
 
-**As built (#160).** `staging.py` creates or opens SQLite at
+**As built (#160, #31).** `staging.py` creates or opens SQLite at
 `$XDG_DATA_HOME/autobook/staging.sqlite3` (`~/.local/share/…` without it) with `PRAGMA
-user_version = 1`, and holds four tables, each as above but with only the columns
-`propose` writes: `statements` (no `assertion` columns), `proposals` (the line facts, `name`,
-`raw_memo`, `status = pending`, `proposal_id` = `AB-` and a ULID made from the standard
-library, and `ts`), `statement_lines` and `correction_holds` (its `hold_id` is derived from
-the kind, the file and the identity, so a hold raised again is the same row). The store
-directory is mode 0700 and the file 0600; a store that is another user's, or that group or
-others can reach, or whose schema version is not 1, is refused (exit 2).
+user_version = 2`, and holds every table and column of the block above except the three
+document columns (`doc_id`, `doc_match`, `doc_candidates`), which come with proposal 0002's
+linking. `proposals` has the primary key `(source_account, line_key)`, so a line cannot be
+staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the line facts,
+`name`, `raw_memo`, `status = pending`, `proposal_id` = `AB-` and a ULID made from the
+standard library, `revision` 0 and `ts`; no disposition yet) and `correction_holds` (its
+`hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
+same row). `clearing_accounts`, `transfers_pending`, `reviews`, `operations` and `preimages`
+are created empty and nothing writes them yet, and no assertion is recorded.
+
+**Upgrade.** A version 1 store (the four tables `propose` wrote first) is upgraded in place
+when it is opened: columns and tables are added in one transaction, and no row is dropped or
+changed. That upgrade is committed before the call judges any file, so it stands even if
+the call then fails. A new store has the same schema as an upgraded one.
+
+**Queries.** `pending_queue(store)` is the pending review queue and `status_counts(store)`
+the number of proposals per status. Both leave out rows dispositioned `out_of_scope`
+(proposal 0005 §8). No command calls them yet, and nothing writes that disposition yet.
+The coverage and drift metrics do not exist yet; whatever builds them **must** leave
+`out_of_scope` rows out too.
+
+The directory is mode 0700 and the file 0600; a store that is another user's, or that group
+or others can reach, or whose schema version is unknown, is refused (exit 2). The
+PostgreSQL URI below is not built yet.
 
 **One transaction per call (D4).** The writer lock, the journal and the pre-image checks are
 #38's. Until then a `propose` call holds SQLite's `BEGIN IMMEDIATE` from before its first
@@ -1539,7 +1591,8 @@ starts no editor or other program.
 - **Exit codes:** 0 when nothing is rejected (a call whose files are all skipped included); 7
   when any statement is rejected, the others of the call proceeding and every decision
   committed once; 2 for a usage, configuration or store error and for a ledger that does not
-  load (provisional, above). In exit 2 the store is left as it was.
+  load (provisional, above). In exit 2 the store's rows are left as they were (a version 1
+  store may already have been upgraded, *Staging store*).
 
 ### `autobook export`
 

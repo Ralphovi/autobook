@@ -25,7 +25,7 @@ checksum = base.checksum
 world = base.world
 descriptor_1_restored = base.descriptor_1_restored
 
-OVERLAPS = "overlaps an admitted statement"
+OVERLAPS = "overlap with an admitted statement is incomplete"
 MISSING = "previous statement not admitted"
 DOES_NOT_RECONCILE = "does not reconcile with an admitted statement"
 OWN_CHECK = "lines do not reconcile with the previous statement's closing balance"
@@ -242,8 +242,13 @@ def test_a_missing_statement_rejection_is_tried_again_after_the_others(world: Wo
         line("20260212", "-4.00"),
         line("20260222", "-2.00"),
     )
-    assert reasons(world, b_, a) == [None, OVERLAPS]
+    # Judged again once B is in, A repeats B's line of the 12th: it is admitted, and the
+    # line stays B's proposal.
+    assert reasons(world, b_, a) == [None, None]
     assert holds(world) == []
+    assert world.staged(b_) == (3, 3)
+    assert world.staged(a) == (0, 1)
+    assert recorded(world, a) == passed(JAN, 98500)
 
 
 def test_the_retry_ends_once_a_pass_admits_nothing(world: World) -> None:
@@ -355,7 +360,8 @@ def test_a_rejected_file_is_compared_over_admitted_coverage(
 ) -> None:
     world.admit(FIRST_TEN)
     world.admit(NEXT_TEN)
-    rejected = st("20260202", closes, balance, line("20260205", "-10.00"))
+    # Rejected by the overlap rule: it lacks the line of the 5th.
+    rejected = st("20260202", closes, balance)
     assert reasons(world, rejected) == [OVERLAPS]
     expected = [] if against is None else [conflict(rejected, rejected, against)]
     assert holds(world) == expected

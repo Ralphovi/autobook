@@ -144,8 +144,9 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    whole days an admitted statement also covers, the lines must match both
    ways in a currency both carry; in a currency only one carries, its lines
    must include every line the other only observes; in a currency both
-   only observe, with synthesised IDs, any observed line in the overlap
-   rejects the incoming statement (proposal 0005 §5).
+   only observe, any line in it in either statement rejects the incoming
+   one unless an admitted statement carrying the currency holds it, or a
+   bank ID keys it on both sides (proposal 0005 §5).
 5. Missing statement, then the balance check. For a source that is not
    periodless (a periodless source chains instead, below), whether or not
    the statement states a balance, in each currency it carries, an uncovered day between
