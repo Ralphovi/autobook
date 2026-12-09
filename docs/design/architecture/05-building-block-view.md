@@ -589,13 +589,23 @@ Two profiles ship in the package, in `src/autobook/pipeline/profiles/`:
   (`DD.MM.`, `DD.MM.YYYY`); month-year (`01.2025`); standalone digit runs; and
   whitespace-delimited fragments made only of punctuation. The date and time rules
   run before the digit-run rule. Digits inside a word, as in a creditor ID, and
-  multi-word merchant names survive.
+  multi-word merchant names survive. So do digits that `&` joins into a name
+  (`1&1`): the digit-run rule keeps a run that has `&` and a digit right next to it,
+  on either side. Runs that stand alone or are joined by any other punctuation
+  (`0815/4711`, `*4711`) are removed, because they are references and sequence
+  numbers that vary from one payment to the next.
 - `sepa` extends `default` with the structured-purpose tags of the German MT940
   field 86 and the CAMT export. The full tag set is `EREF+` `KREF+` `MREF+` `CRED+`
   `DEBT+` `COAM+` `OAMT+` `SVWZ+` `ABWA+` `ABWE+` `IBAN+` `BIC+` `BREF+` `RREF+`
   `PURP+`. Every tag of the set ends the value of the tag before it, and a tag is
   found with no word boundary in front, because some exports glue the fields
-  (`EREF+NOTPROVIDEDSVWZ+…`). Each tag is handled one of two ways:
+  (`EREF+NOTPROVIDEDSVWZ+…`). Line breaks (`\n`, `\r\n` or `\r`, one or more) may
+  split a tag between any two of its characters, also right before the `+`: field 86
+  wraps at a fixed width, a producer may join the lines with a break, and the OFX
+  parser keeps it in the memo. A split tag counts as the whole tag, both for its own
+  value and as the end of the value before it. A line break inside a value stays a
+  word separator (but see the current limits below). Each tag is handled one of two
+  ways:
 
 | Tags | Handling | Why |
 |------|----------|-----|
@@ -607,6 +617,25 @@ can be a person's name, and an IBAN the sender typed into the `SVWZ+` text is no
 removed (a rule for any IBAN-shaped text would also remove creditor IDs, which have
 the same shape). The guard is the adapter boundary (section 8.5): a remote backend
 receives a token only if it matches a pack entry or the user's allowlist.
+
+Current limits of the package profiles:
+
+- A tag split by a space or any other character that is not a line break (`IBA N+`)
+  is not recognised. It does not end the value before it, and after a kept value its
+  own value stays in the token, even an IBAN. So the producer must keep such a tag
+  whole.
+- Because a tag is found with no word boundary in front, a word that ends in a tag's
+  letters and is followed by `+` is read as that tag: `ARABIC+` leaves `ARA`. Since
+  line breaks may split a tag, the same happens across a wrapped value: a line that
+  ends in the first letters of a tag (`…IB`, `…SV`), followed by a line that starts
+  with the rest of that tag and `+` (`AN+`, `WZ+`), is read as the tag and ends the
+  value. This matching problem is open, tracked in Ralphovi/autobook#183. It is to
+  be solved by a different approach, not by anchoring tags, which would miss glued
+  fields.
+- A numeric name joined by punctuation other than `&` (`24/7`), or by `&` with
+  spaces around it (`1 & 1`), is still erased. Conversely, digits joined by `&`
+  cannot be told apart from a pair of references, so `BEISPIELMARKT 4711&0815`
+  keeps `4711&0815` under every package profile. That is the cost of keeping `1&1`.
 
 **User directory.** `$XDG_CONFIG_HOME/autobook/normaliser/`, or
 `~/.config/autobook/normaliser/` when `XDG_CONFIG_HOME` is unset, empty or not an

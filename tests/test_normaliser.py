@@ -121,6 +121,12 @@ def _all_tags(tags: tuple[str, ...], separator: str) -> str:
     return separator.join(f"{tag}{values[tag]}" for tag in tags)
 
 
+def _split(tag: str, line_break: str, letters: int) -> str:
+    """``tag`` with ``line_break`` after its first ``letters`` letters, at most all of them."""
+    at = min(letters, len(tag) - 1)  # `BIC+` has three letters
+    return f"{tag[:at]}{line_break}{tag[at:]}"
+
+
 # --- the public API ---------------------------------------------------------------
 
 
@@ -170,6 +176,26 @@ def test_a_memo_that_is_all_noise_gives_an_empty_token(tmp_path: Path) -> None:
     assert _token(tmp_path, "SAGT DANKE 4711 05.03.") == ""
 
 
+@pytest.mark.parametrize(
+    ("memo", "expected"),
+    [
+        # Digits joined by `&` are part of the name.
+        ("1&1 TELECOM", "1&1 TELECOM"),
+        ("H&M 4711", "H&M"),
+        # Digit runs joined by other punctuation are references, and are removed.
+        ("BEISPIELMARKT *4711", "BEISPIELMARKT"),
+        ("BEISPIELMARKT 0815/4711", "BEISPIELMARKT"),
+        ("BEISPIELMARKT (4711)", "BEISPIELMARKT"),
+        ("MIETE 03/2025", "MIETE"),
+        ("BEISPIELMARKT 4711-0815", "BEISPIELMARKT"),
+    ],
+)
+def test_default_memos_give_the_expected_token(
+    memo: str, expected: str, tmp_path: Path
+) -> None:
+    assert _token(tmp_path, memo) == expected
+
+
 # --- (b) SEPA memos on an account mapped to `sepa` ----------------------------------
 
 
@@ -196,6 +222,69 @@ def test_no_sepa_tag_and_no_dropped_value_survives(memo: str, tmp_path: Path) ->
         assert value in rest
         rest = rest.replace(value, "")
     assert rest.strip() == ""
+
+
+@pytest.mark.parametrize("letters", [1, 2, 3, 4])
+@pytest.mark.parametrize(
+    "line_break", ["\n", "\r\n", "\r", "\n\n"], ids=["lf", "crlf", "cr", "two-lf"]
+)
+def test_a_sepa_tag_split_by_line_breaks_is_the_same_tag(
+    line_break: str, letters: int, tmp_path: Path
+) -> None:
+    """``letters`` of each tag's letters come before the break, the rest after it."""
+    whole = _all_tags(SEPA_TAGS, " ")
+    split = whole
+    for tag in SEPA_TAGS:
+        split = split.replace(tag, _split(tag, line_break, letters))
+    assert not any(tag in split for tag in SEPA_TAGS)
+    # The same assertions as for whole tags.
+    test_no_sepa_tag_and_no_dropped_value_survives(split, tmp_path)
+    norm = _sepa(tmp_path)
+    assert norm.normalise(split, GIROKONTO).token == norm.normalise(whole, GIROKONTO).token
+
+
+@pytest.mark.parametrize("letters", [1, 2, 3, 4])
+@pytest.mark.parametrize(
+    "line_break", ["\n", "\r\n", "\r", "\n\n"], ids=["lf", "crlf", "cr", "two-lf"]
+)
+@pytest.mark.parametrize("tag", list(KEPT_VALUES))
+def test_a_split_kept_tag_ends_the_dropped_value_before_it(
+    tag: str, line_break: str, letters: int, tmp_path: Path
+) -> None:
+    """Right after a dropped value, only the split kept tag's own boundary saves its value.
+
+    In the matrix above, `ABWA+` and `ABWE+` follow another kept tag, so whether a split
+    one also ends a dropped value is checked only here.
+    """
+    dropped = f"EREF+{DROPPED_VALUES['EREF+']} "
+    split = f"{dropped}{_split(tag, line_break, letters)}{KEPT_VALUES[tag]}"
+    whole = f"{dropped}{tag}{KEPT_VALUES[tag]}"
+    norm = _sepa(tmp_path)
+    assert norm.normalise(split, GIROKONTO).token == KEPT_VALUES[tag]
+    assert norm.normalise(whole, GIROKONTO).token == KEPT_VALUES[tag]
+
+
+@pytest.mark.parametrize("letters", [1, 2, 3, 4])
+@pytest.mark.parametrize(
+    "line_break", ["\n", "\r\n", "\r", "\n\n"], ids=["lf", "crlf", "cr", "two-lf"]
+)
+@pytest.mark.parametrize("tag", list(DROPPED_VALUES))
+def test_a_split_dropped_tag_after_a_kept_value_drops_its_own_value(
+    tag: str, line_break: str, letters: int, tmp_path: Path
+) -> None:
+    """Right after a kept value, only the split dropped tag's own match removes its value.
+
+    In the matrix above, most dropped tags follow another dropped value. That value runs
+    on over a tag it does not recognise and takes the tag's value with it, so the token
+    comes out right even when the split tag is not found. Here nothing before the tag
+    can remove its value.
+    """
+    kept = f"SVWZ+{KEPT_VALUES['SVWZ+']} "
+    split = f"{kept}{_split(tag, line_break, letters)}{DROPPED_VALUES[tag]}"
+    whole = f"{kept}{tag}{DROPPED_VALUES[tag]}"
+    norm = _sepa(tmp_path)
+    assert norm.normalise(split, GIROKONTO).token == KEPT_VALUES["SVWZ+"]
+    assert norm.normalise(whole, GIROKONTO).token == KEPT_VALUES["SVWZ+"]
 
 
 @pytest.mark.parametrize(
@@ -241,6 +330,17 @@ def test_memos_that_differ_only_in_a_kept_value_get_different_tokens(
         ("SVWZ+ZAHLUNG 1234 ABWA+MUSTERBAECKEREI", "ZAHLUNG MUSTERBAECKEREI"),
         ("SVWZ+BEISPIELMARKT IBAN+DE00ZZZ BIC+TESTDEFF", "BEISPIELMARKT"),
         ("SVWZ+BEISPIELMARKT//MUENCHEN/DE 2025-03-05T10:11:12", "BEISPIELMARKT//MUENCHEN/DE"),
+        # A tag split by line breaks is still a tag.
+        ("SVWZ+BEISPIELMARKT\nIBA\nN+DE00ZZZ000", "BEISPIELMARKT"),
+        ("SVWZ+BEISPIELMARKT IBAN\n+DE00ZZZ000", "BEISPIELMARKT"),
+        ("SVWZ+BEISPIELMARKT IB\r\nAN+DE00ZZZ000", "BEISPIELMARKT"),
+        ("SVWZ+BEISPIELMARKT IB\rAN+DE00ZZZ000", "BEISPIELMARKT"),
+        ("SVWZ+BEISPIELMARKT IB\n\nAN+DE00ZZZ000", "BEISPIELMARKT"),
+        ("EREF+ZZZ0815 SV\nWZ+BEISPIELMARKT", "BEISPIELMARKT"),
+        ("EREF+ZZZ0815 S\nV\r\nW\rZ\n+BEISPIELMARKT", "BEISPIELMARKT"),
+        # A line break inside a value separates words and does not end the value.
+        ("SVWZ+BEISPIELMARKT FILIALE\nNORD", "BEISPIELMARKT FILIALE NORD"),
+        ("SVWZ+BEISPIELMARKT FILIALE\r\nNORD", "BEISPIELMARKT FILIALE NORD"),
     ],
 )
 def test_sepa_memos_give_the_expected_token(memo: str, expected: str, tmp_path: Path) -> None:

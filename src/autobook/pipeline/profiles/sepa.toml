@@ -8,6 +8,12 @@
 #   EREF+ KREF+ MREF+ CRED+ DEBT+ COAM+ OAMT+ SVWZ+ ABWA+ ABWE+ IBAN+ BIC+ BREF+ RREF+ PURP+
 # Every tag of the set ends the value of the tag before it. A tag is found with no
 # word boundary in front, because some exports glue the fields: EREF+NOTPROVIDEDSVWZ+...
+#
+# Line breaks may split a tag anywhere, also right before the `+`: field 86 wraps at a
+# fixed width and a producer may join its lines with a break. So each pattern allows
+# `[\r\n]*` between any two characters of a tag. Nothing else may stand there, and a
+# line break inside a value stays a word separator. (?x) ignores the layout whitespace
+# and the comments inside a pattern.
 
 extends = "default"
 
@@ -18,10 +24,32 @@ extends = "default"
 #    after DEBT+. A BIC names a bank, not a merchant. (?s) lets a value span a line
 #    break.
 [[rules]]
-pattern = '(?s)(?:EREF|KREF|MREF|DEBT|COAM|OAMT|IBAN|BIC|BREF|RREF|PURP)\+.*?(?=(?:EREF|KREF|MREF|CRED|DEBT|COAM|OAMT|SVWZ|ABWA|ABWE|IBAN|BIC|BREF|RREF|PURP)\+|\Z)'
+pattern = '''(?sx)
+# A dropped tag,
+(?: E[\r\n]*R[\r\n]*E[\r\n]*F | K[\r\n]*R[\r\n]*E[\r\n]*F | M[\r\n]*R[\r\n]*E[\r\n]*F
+  | D[\r\n]*E[\r\n]*B[\r\n]*T | C[\r\n]*O[\r\n]*A[\r\n]*M | O[\r\n]*A[\r\n]*M[\r\n]*T
+  | I[\r\n]*B[\r\n]*A[\r\n]*N | B[\r\n]*I[\r\n]*C         | B[\r\n]*R[\r\n]*E[\r\n]*F
+  | R[\r\n]*R[\r\n]*E[\r\n]*F | P[\r\n]*U[\r\n]*R[\r\n]*P
+) [\r\n]*\+
+# its value,
+.*?
+# up to the next tag of the full set or the end.
+(?= (?: E[\r\n]*R[\r\n]*E[\r\n]*F | K[\r\n]*R[\r\n]*E[\r\n]*F | M[\r\n]*R[\r\n]*E[\r\n]*F
+      | C[\r\n]*R[\r\n]*E[\r\n]*D | D[\r\n]*E[\r\n]*B[\r\n]*T | C[\r\n]*O[\r\n]*A[\r\n]*M
+      | O[\r\n]*A[\r\n]*M[\r\n]*T | S[\r\n]*V[\r\n]*W[\r\n]*Z | A[\r\n]*B[\r\n]*W[\r\n]*A
+      | A[\r\n]*B[\r\n]*W[\r\n]*E | I[\r\n]*B[\r\n]*A[\r\n]*N | B[\r\n]*I[\r\n]*C
+      | B[\r\n]*R[\r\n]*E[\r\n]*F | R[\r\n]*R[\r\n]*E[\r\n]*F | P[\r\n]*U[\r\n]*R[\r\n]*P
+    ) [\r\n]*\+
+  | \Z
+)
+'''
 
 # 2. Kept tags: SVWZ+ CRED+ ABWA+ ABWE+. The tag is removed and its value stays (the
 #    `default` rules then clean it), because the value tells merchants apart: the
 #    purpose text, the creditor ID, the ultimate debtor, the ultimate creditor.
 [[rules]]
-pattern = '(?:SVWZ|CRED|ABWA|ABWE)\+'
+pattern = '''(?x)
+(?: S[\r\n]*V[\r\n]*W[\r\n]*Z | C[\r\n]*R[\r\n]*E[\r\n]*D
+  | A[\r\n]*B[\r\n]*W[\r\n]*A | A[\r\n]*B[\r\n]*W[\r\n]*E
+) [\r\n]*\+
+'''
