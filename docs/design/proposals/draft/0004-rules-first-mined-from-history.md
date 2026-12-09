@@ -233,6 +233,55 @@ unchanged.
 
 None of these reopens a row of 0001's *Rejected alternatives*.
 
+## R1 result
+
+Recorded 2026-12-09 for #181, from `autobook trial backtest` on the author's
+ledger: 190 held-out months (2011-02 to 2026-11; the history starts 2011-01),
+21,310 test rows. Mining thresholds as in §2 (6 rows, 98 % agreement); kNN gates
+`max_distance` 0.4 and `min_margin` 0.9, chosen by the human on the
+novel-stratum sweep. Counts only.
+
+| Method | Rows | Accepted | Correct | Precision | Coverage |
+|---|---:|---:|---:|---:|---:|
+| `rule`, all | 21,310 | 5,968 | 5,932 | 99.4 % | 28.0 % |
+| `rule`, seen | 10,943 | 5,117 | 5,088 | 99.4 % | 46.8 % |
+| `rule`, novel | 10,367 | 851 | 844 | 99.2 % | 8.2 % |
+| kNN on the residual, all | 15,342 | 2,991 | 2,914 | 97.4 % | 19.5 % |
+| kNN on the residual, novel | 9,516 | 1,901 | 1,849 | 97.3 % | 20.0 % |
+| token-Bayes on the residual, all | 15,342 | 15,296 | 8,932 | 58.4 % | 99.7 % |
+| `rule`, then kNN | 21,310 | 8,959 | 8,846 | 98.7 % | 42.0 % |
+| kNN alone, for comparison | 21,310 | 7,872 | 7,765 | 98.6 % | 36.9 % |
+
+- **Rules decide the head** at near-perfect held-out precision: 28.0 % of volume
+  at 99.4 %. That is not most volume, so kNN's priority does not drop (§5, R1).
+- **kNN abstains reliably on the residual.** At gates 0.5/0.5 its precision rises
+  with the confidence band (66.1 %, 74.9 %, 95.5 %), and the novel sweep trades
+  precision for coverage smoothly, without a cliff: at least 95 % precision at
+  26.9 % coverage (gates 0.5/0.8), 97 % at 20.0 % (0.5/1.0), 98 % at 15.9 %
+  (0.3/0.9), and never 99 %. Token-Bayes cannot abstain (99.7 % coverage at
+  58.4 %).
+- **Looser gates buy coverage at a marginal precision of about 91 %.** At
+  0.5/0.8, rules and kNN together decide 47.7 % at 97.8 %; the 1,214 extra rows
+  are 90.7 % correct. The gates start strict and are lowered on evidence
+  (architecture chapter 9, orders 12 and 13).
+- **Rule coverage depends on the kNN gates**, because merchant-pattern seeds must
+  pass them: 28.0 % at 0.4/0.9, 29.1 % at 0.5/0.8, 30.5 % at 0.5/0.5.
+- **Limits.** A transfer between two imported accounts is not a corpus row, so
+  the report's transfer counts are 0 by construction. The report does not count
+  the rows that carry a creditor ID, so the split between tier 1 and tier 4 is
+  unknown (0 creditor IDs refused). No ambiguity flags were set. The sweep runs
+  kNN alone on the whole novel stratum; at the chosen gates 0.4/0.9 it gives
+  97.3 % at 19.7 % there, and the residual's novel rows agree (97.3 % at
+  20.0 %).
+- **Corpus.** The corpus was exported with `autobook export` from the author's
+  Beancount ledger, which was built outside the GnuCash conversion: B1
+  (architecture chapter 9, order 2) has not run, so these numbers are not on the
+  verified conversion.
+
+**Decision: proceed.** History is dense and consistent enough for kNN to abstain
+reliably on the residual the rules leave. The cost is that 58 % of rows go on to
+the later tiers and the human at these gates.
+
 ## Graduation criteria
 
 1. R1: the backtest report carries method `rule` and the residual results, and
