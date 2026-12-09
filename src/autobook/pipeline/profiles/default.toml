@@ -39,9 +39,11 @@ pattern = '\b\d{1,2}\.\d{1,2}\.(?:\d{4}\b)?'
 pattern = '\b\d{1,2}\.\d{4}\b'
 
 # 8. Standalone digit runs, such as sequence numbers. Digits inside a word, as in a
-#    creditor ID, are kept.
+#    creditor ID, are kept. So is a run with `&` and a digit right next to it, because
+#    those digits are part of a name (1&1). Runs joined by any other punctuation
+#    (0815/4711) are removed.
 [[rules]]
-pattern = '\b\d+\b'
+pattern = '(?<!\d&)\b\d+\b(?!&\d)'
 
 # 9. Whitespace-delimited fragments made only of punctuation, such as the ` . ` or
 #    ` - ` the rules above leave behind. A fragment with a letter or a digit in it
