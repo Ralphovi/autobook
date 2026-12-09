@@ -279,9 +279,21 @@ def test_the_report_holds_the_planted_numbers(tmp_path: Path) -> None:
 
 def test_the_residual_is_what_the_backtest_abstains_on(tmp_path: Path) -> None:
     report = _report(tmp_path)
+    accounts: dict[tuple[str, ...], contracts.Root] = {
+        row.source_account: "assets" for row in ROWS
+    }
+    accounts.update({row.destination_account: "expenses" for row in ROWS})
+    accounts.update({GEHALT: "income"})
+    coa = contracts.CoaContract(
+        accounts=tuple(
+            contracts.CoaAccount(path, root, datetime.date(2020, 1, 1), None, ("EUR",))
+            for path, root in accounts.items()
+        )
+    )
     knn = trial.backtest(
         contracts.CorpusContract(rows=ROWS),
         _norm(tmp_path),
+        coa=coa,
         max_distance=MAX_DISTANCE,
         min_margin=MIN_MARGIN,
     )["methods"]["knn"]["strata"]["all"]

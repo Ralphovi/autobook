@@ -41,6 +41,29 @@ def _norm(tmp_path: Path) -> Any:
     return normaliser.load(empty)
 
 
+def _coa() -> Any:
+    """The accounts of the synthetic corpus, as a `coa` contract object."""
+    roots: dict[tuple[str, ...], contracts.Root] = {
+        GIROKONTO: "assets",
+        ZWEITKONTO: "assets",
+        LEBENSMITTEL: "expenses",
+        MIETE: "expenses",
+        GEHALT: "income",
+    }
+    return contracts.CoaContract(
+        accounts=tuple(
+            contracts.CoaAccount(path, root, datetime.date(2020, 1, 1), None, ("EUR",))
+            for path, root in roots.items()
+        )
+    )
+
+
+def _coa_file(directory: Path) -> Path:
+    path = directory / "coa.json"
+    path.write_text(contracts.coa_to_json(_coa()), encoding="utf-8")
+    return path
+
+
 def _row(
     memo: str,
     destination: tuple[str, ...],
@@ -85,7 +108,7 @@ def _run(
     min_margin: float = MIN_MARGIN,
 ) -> dict[str, Any]:
     return trial.backtest(
-        corpus, _norm(tmp_path), max_distance=max_distance, min_margin=min_margin
+        corpus, _norm(tmp_path), coa=_coa(), max_distance=max_distance, min_margin=min_margin
     )
 
 
@@ -114,6 +137,8 @@ def _cli(source: Path, out: Path, normaliser_dir: Path) -> int:
             "backtest",
             "--corpus",
             str(source),
+            "--coa",
+            str(_coa_file(out.parent)),
             "--out",
             str(out),
             "--max-distance",
@@ -188,10 +213,19 @@ def test_a_calendar_month_without_rows_is_listed_with_zero_counts(tmp_path: Path
     # it holds no row.
     assert (months["first"], months["last"], months["tested"]) == ("2025-01", "2025-03", 2)
     zero = {"rows": 0, "accepted": 0, "correct": 0}
-    assert months["by_month"]["2025-02"] == {"knn": zero, "token_bayes": zero}
+    assert months["by_month"]["2025-02"] == {
+        "knn": zero,
+        "token_bayes": zero,
+        "rule": zero,
+        "residual": {"knn": zero, "token_bayes": zero},
+    }
     # The empty month does not cut the history: March is still classified on January.
     one = {"rows": 1, "accepted": 1, "correct": 1}
-    assert months["by_month"]["2025-03"] == {"knn": one, "token_bayes": one}
+    march = months["by_month"]["2025-03"]
+    assert (march["knn"], march["token_bayes"]) == (one, one)
+    # Three January rows are too few to mine a rule from: the whole row is the residual.
+    assert march["rule"] == {"rows": 1, "accepted": 0, "correct": 0}
+    assert march["residual"] == {"knn": one, "token_bayes": one}
 
     # Two empty months across a year end, listed in calendar order.
     corpus = _corpus(
@@ -312,7 +346,8 @@ def test_a_relative_profile_path_never_reaches_stderr(
     # A refused threshold is still named: that name comes from the code, not the data.
     empty = tmp_path / "empty"
     empty.mkdir()
-    argv = ["backtest", "--corpus", str(source), "--out", str(out)]
+    argv = ["backtest", "--corpus", str(source), "--coa", str(_coa_file(tmp_path))]
+    argv += ["--out", str(out)]
     argv += ["--max-distance", "1.5", "--min-margin", "0.5", "--normaliser-dir", str(empty)]
     assert trial.main(argv) == 2
     assert not out.exists()
@@ -390,7 +425,7 @@ def test_seen_is_decided_within_the_source_account_and_sign(tmp_path: Path) -> N
 def test_leave_one_out_is_reported_only_as_an_upper_bound(tmp_path: Path) -> None:
     report = _run(_planted(), tmp_path)
 
-    assert set(report["methods"]) == set(METHODS)
+    assert set(report["methods"]) == {*METHODS, "rule"}
     strata = report["upper_bound"]["knn_leave_one_out"]["strata"]
     # Every row is scored, the first month included. "Seen" means another row of the
     # partition has the token: ALPHA and BRAVO four times each, ZULU KIOSK once.
@@ -547,4 +582,4 @@ def test_leave_one_out_measures_age_from_the_row_itself(tmp_path: Path) -> None:
 def test_thresholds_are_refused_even_when_no_month_is_tested(tmp_path: Path) -> None:
     one_month = _corpus(*_january())
     with pytest.raises(ValueError, match="max_distance"):
-        trial.backtest(one_month, _norm(tmp_path), max_distance=1.5, min_margin=0.5)
+        trial.backtest(one_month, _norm(tmp_path), coa=_coa(), max_distance=1.5, min_margin=0.5)

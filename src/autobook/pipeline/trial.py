@@ -3,25 +3,29 @@
 Design: `docs/design/architecture/05-building-block-view.md`.
 
 This module holds the **rolling-origin backtest**, the **linkage backtest** (proposal
-0002 D2) and their command line:
-``python -m autobook.pipeline.trial backtest --corpus <corpus.json> --out <report.json>
---max-distance <x> --min-margin <y> [--normaliser-dir <dir>]``, and
-``python -m autobook.pipeline.trial linkage`` with the same options, ``--currency``,
-``--before-days``, ``--after-days``, ``--paperless-url``, ``--bill-type``,
+0002 D2) and their command lines: ``autobook trial backtest`` and
+``python -m autobook.pipeline.trial backtest``, with the same options (``--corpus
+<corpus.json> --coa <coa.json> --out <report.json> --max-distance <x> --min-margin <y>``,
+``[--normaliser-dir <dir>] [--clearing-account <account>]... [--ambiguity-flag <WORD>]...
+[--json]``), and ``python -m autobook.pipeline.trial linkage`` with the options of
+``backtest`` less ``--coa``, ``--clearing-account`` and ``--ambiguity-flag``, plus
+``--currency``, ``--before-days``, ``--after-days``, ``--paperless-url``, ``--bill-type``,
 ``--credit-note-type`` and ``--total-field``.
 
 For every calendar month m after the first, the rows dated before the first day of m
 are the history, and month m is the test set. Nothing dated in m or later enters m's
-index or its token-Bayes counts, so no row's own future votes for it. Results are per
-method (the gated kNN of the classifier, and token-Bayes as the negative control), per
-confidence band and per stratum (a memo seen before in the history, or novel). Gate
-thresholds are chosen on the novel stratum: the report carries a sweep of it. A
-leave-one-out number is reported under ``upper_bound`` only, and is never used for
-thresholds.
+index, its token-Bayes counts or the rules mined for it, so no row's own future votes for
+it. Results are per method (``rule``, the candidates :mod:`autobook.pipeline.mining`
+mines from the history; the gated kNN of the classifier; and token-Bayes as the negative
+control), per confidence band and per stratum (a memo seen before in the history, or
+novel). The kNN and the token-Bayes are also reported on the **residual**, the rows
+``rule`` did not decide. Gate thresholds are chosen on the novel stratum: the report
+carries a sweep of it. A leave-one-out number is reported under ``upper_bound`` only, and
+is never used for thresholds.
 
 The backtest's report holds counts, rates, versions, thresholds and months only: no
-memo, token, merchant, account, amount or day (ch.8 section 8.5). It is evidence;
-thresholds are set by a human, never by this module.
+memo, token, merchant, creditor ID, account, amount or day (ch.8 section 8.5). It is
+evidence; thresholds are set by a human, never by this module.
 
 The linkage backtest measures how many bank rows paperless's bills could be linked to,
 and how many of the rows the kNN abstains on gain a bill. The rows are matched one
@@ -55,12 +59,20 @@ import sys
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, TextIO, TypeVar
 
-from autobook.contracts import CORPUS_NAME, ContractError, CorpusContract, corpus_from_json
-from autobook.pipeline import paperless
+from autobook.contracts import (
+    COA_NAME,
+    CORPUS_NAME,
+    CoaContract,
+    ContractError,
+    CorpusContract,
+    coa_from_json,
+    corpus_from_json,
+)
+from autobook.pipeline import mining, paperless
 from autobook.pipeline.bill_matcher import (
     BankRow,
     BillMatchError,
@@ -83,13 +95,15 @@ __all__ = [
     "REPORT_VERSION",
     "SWEEP_DISTANCES",
     "SWEEP_MARGINS",
+    "add_backtest_arguments",
     "backtest",
     "linkage",
     "main",
+    "run",
     "run_trial",
 ]
 
-REPORT_VERSION: Final = 1
+REPORT_VERSION: Final = 2
 LINKAGE_REPORT_VERSION: Final = 1
 
 # Band edges over confidence: [0, 0.5), [0.5, 0.7), [0.7, 0.9), [0.9, 1].
@@ -202,9 +216,13 @@ def _by_month(rows: Sequence[IndexRow]) -> dict[_Month, list[int]]:
     return {month: found.get(month, []) for month in _calendar(min(found), max(found))}
 
 
+def _start(month: _Month) -> datetime.date:
+    return datetime.date(month[0], month[1], 1)
+
+
 def _history(rows: Sequence[IndexRow], month: _Month) -> list[IndexRow]:
     """The rows dated before the month's first day: all that may speak for its rows."""
-    start = datetime.date(month[0], month[1], 1)
+    start = _start(month)
     return [row for row in rows if row.post_date < start]
 
 
@@ -281,6 +299,15 @@ def _sweep(outcomes: Sequence[_Outcome]) -> list[dict[str, Any]]:
     return sweep
 
 
+def _abstained(outcome: _Outcome) -> _Outcome:
+    """The same row with the method's answer taken back: an abstention, for every count.
+
+    ``nearest_distance`` and ``margin`` go too, so the threshold sweep, which re-applies
+    the gates to them, cannot accept it either.
+    """
+    return _Outcome(seen=outcome.seen, accepted=False, correct=False, confidence=None)
+
+
 def _knn_outcome(
     index: KnnIndex,
     row: IndexRow,
@@ -288,6 +315,7 @@ def _knn_outcome(
     seen: bool,
     *,
     exclude: IndexRow | None = None,
+    clearing: Collection[_Account] = (),
 ) -> _Outcome:
     result = index.query(
         row.token,
@@ -298,6 +326,10 @@ def _knn_outcome(
         exclude=exclude,
     )
     truth = row.destination_account
+    # Proposal 0005 section 18.1: a prediction of a clearing account is never credited, the
+    # threshold sweep's included.
+    if result.candidate in clearing:
+        return _Outcome(seen=seen, accepted=False, correct=False, confidence=None)
     return _Outcome(
         seen=seen,
         accepted=result.accepted,
@@ -309,9 +341,11 @@ def _knn_outcome(
     )
 
 
-def _bayes_outcome(bayes: _TokenBayes, row: IndexRow, seen: bool) -> _Outcome:
+def _bayes_outcome(
+    bayes: _TokenBayes, row: IndexRow, seen: bool, *, clearing: Collection[_Account] = ()
+) -> _Outcome:
     verdict = bayes.classify(row.token, (row.source_account, row.sign))
-    if verdict is None:
+    if verdict is None or verdict[0] in clearing:
         return _Outcome(seen=seen, accepted=False, correct=False, confidence=None)
     account, posterior = verdict
     return _Outcome(
@@ -334,48 +368,190 @@ def _counts(outcomes: Sequence[_Outcome]) -> dict[str, int]:
     }
 
 
+def _rule_outcome(decision: mining.Decision | None, row: IndexRow, seen: bool) -> _Outcome:
+    if decision is None:
+        return _Outcome(seen=seen, accepted=False, correct=False, confidence=None)
+    return _Outcome(
+        seen=seen,
+        accepted=True,
+        correct=decision.destination == row.destination_account,
+        confidence=decision.confidence,
+    )
+
+
+@dataclass
+class _Tally:
+    """The outcomes and counts of the tested rows, as `backtest` reports them.
+
+    Never leaves this module. ``residual_*`` hold only the rows ``rule`` did not decide.
+    ``transfers`` counts every tested transfer row; ``rule_transfers`` and
+    ``residual_transfers`` split them by whether ``rule`` decided the row.
+    """
+
+    knn: list[_Outcome] = field(default_factory=list)
+    token_bayes: list[_Outcome] = field(default_factory=list)
+    rule: list[_Outcome] = field(default_factory=list)
+    residual_knn: list[_Outcome] = field(default_factory=list)
+    residual_bayes: list[_Outcome] = field(default_factory=list)
+    flagged: int = 0
+    transfers: int = 0
+    rule_transfers: int = 0
+    residual_transfers: int = 0
+    refused: dict[str, int] = field(
+        default_factory=lambda: dict.fromkeys(mining.CREDITOR_ID_REFUSALS, 0)
+    )
+
+    def add(
+        self,
+        *,
+        knn: _Outcome,
+        token_bayes: _Outcome,
+        rule: _Outcome,
+        decided: bool,
+        carries_flag: bool,
+        transfer: bool,
+        refusal: str | None,
+    ) -> None:
+        self.knn.append(knn)
+        self.token_bayes.append(token_bayes)
+        self.rule.append(rule)
+        self.transfers += transfer
+        if refusal is not None:
+            self.refused[refusal] += 1
+        if decided:
+            self.rule_transfers += transfer
+            return
+        # A row `rule` did not decide. A flagged one is still work for the human, so it
+        # stays a residual row, as an abstention. A transfer stays and is scored as usual:
+        # production routes it to `match_existing`, and the count lets a reader take it
+        # out.
+        self.flagged += carries_flag
+        self.residual_transfers += transfer
+        self.residual_knn.append(knn)
+        self.residual_bayes.append(token_bayes)
+
+    def extend(self, other: _Tally) -> None:
+        self.knn.extend(other.knn)
+        self.token_bayes.extend(other.token_bayes)
+        self.rule.extend(other.rule)
+        self.residual_knn.extend(other.residual_knn)
+        self.residual_bayes.extend(other.residual_bayes)
+        self.flagged += other.flagged
+        self.transfers += other.transfers
+        self.rule_transfers += other.rule_transfers
+        self.residual_transfers += other.residual_transfers
+        for reason, count in other.refused.items():
+            self.refused[reason] += count
+
+    def counts(self) -> dict[str, Any]:
+        """One month's entry of ``months.by_month``."""
+        return {
+            "knn": _counts(self.knn),
+            "token_bayes": _counts(self.token_bayes),
+            "rule": _counts(self.rule),
+            "residual": {
+                "knn": _counts(self.residual_knn),
+                "token_bayes": _counts(self.residual_bayes),
+            },
+        }
+
+
 def backtest(
     corpus: CorpusContract,
     normaliser: Normaliser,
     *,
+    coa: CoaContract,
     max_distance: float,
     min_margin: float,
+    clearing_accounts: Collection[_Account] = (),
+    ambiguity_flags: Collection[str] = (),
 ) -> dict[str, Any]:
     """Run the rolling-origin backtest and return the report (the object the CLI writes).
 
+    At every origin month the rules are mined again from the history alone
+    (:func:`autobook.pipeline.mining.mine`, cutoff the month's first day) and applied to
+    the month: method ``rule``. ``knn`` and ``token_bayes`` are reported over all the
+    month's rows, and again over the **residual**, the rows ``rule`` did not decide. The
+    origin month is the held-out period of the rules, so no inner cutoff and no unproven
+    filter apply.
+
+    A **transfer** is a row whose destination is an imported account, the
+    ``source_account`` of some corpus row: taken over the whole corpus, since which
+    accounts are imported is configuration. A rule decides a transfer whenever it matches
+    one, and as no candidate names an imported account it is scored as an error; the
+    report counts the transfers ``rule`` decided and those it left in the residual.
+
+    ``coa`` must hold every corpus destination; ``clearing_accounts`` and
+    ``ambiguity_flags`` are those of the mining library. Wherever the kNN or token-Bayes
+    is scored (the methods, the residual, the months and the novel sweep), a prediction
+    of a clearing account and any prediction for a row whose token carries a flag count
+    as abstentions: never credit what production would refuse (proposal 0005 section
+    18.1; AGENTS.md). The leave-one-out upper bound is a ceiling and is not changed.
+
     Raises :class:`KnnError` for thresholds the kNN index refuses, even when the corpus
-    is too short to test a month.
+    is too short to test a month, and :class:`mining.MiningError` for a setting or a
+    corpus destination the ``coa`` refuses.
     """
     # Validates the thresholds up front; an empty index is fine.
     KnnIndex.build([], max_distance=max_distance, min_margin=min_margin)
-    rows = index_rows(corpus, normaliser)
+    imported = {row.source_account for row in corpus.rows}
+    exclusions = mining.Exclusions(coa, clearing_accounts, ambiguity_flags, imported)
+    exclusions.check_destinations(
+        (row.destination_account for row in corpus.rows), "corpus.rows"
+    )
+    clearing = exclusions.clearing
+    mined_rows = mining.mining_rows(corpus, normaliser)
+    rows = tuple(mined.row for mined in mined_rows)
 
     # Every calendar month of the range, one without rows too: it is tested, with zero
     # counts, so the per-month list has no hole.
     by_month = _by_month(rows)
     months = list(by_month)
 
-    knn_all: list[_Outcome] = []
-    bayes_all: list[_Outcome] = []
+    tally = _Tally()
     monthly: dict[str, Any] = {}
     for month in months[1:]:
         history = _history(rows, month)
         index = KnnIndex.build(history, max_distance=max_distance, min_margin=min_margin)
         bayes = _TokenBayes(history)
+        # The very rows of `history`, as mining rows: nothing dated in `month` or later.
+        start = _start(month)
+        rules = mining.RuleSet(
+            mining.mine(
+                [mined for mined in mined_rows if mined.row.post_date < start],
+                coa=coa,
+                cutoff=start,
+                max_distance=max_distance,
+                min_margin=min_margin,
+                clearing_accounts=clearing,
+                ambiguity_flags=exclusions.flags,
+                imported_accounts=imported,
+            ),
+            exclusions,
+        )
         known = {(r.source_account, r.sign, r.token) for r in history}
-        knn_month: list[_Outcome] = []
-        bayes_month: list[_Outcome] = []
+        month_tally = _Tally()
         for position in by_month[month]:
             row = rows[position]
             seen = (row.source_account, row.sign, row.token) in known
-            knn_month.append(_knn_outcome(index, row, normaliser, seen))
-            bayes_month.append(_bayes_outcome(bayes, row, seen))
-        monthly[_label(month)] = {
-            "knn": _counts(knn_month),
-            "token_bayes": _counts(bayes_month),
-        }
-        knn_all.extend(knn_month)
-        bayes_all.extend(bayes_month)
+            knn = _knn_outcome(index, row, normaliser, seen, clearing=clearing)
+            token_bayes = _bayes_outcome(bayes, row, seen, clearing=clearing)
+            # Production never pre-marks a flagged merchant by memo pattern, kNN or LLM.
+            carries_flag = exclusions.carries_flag(row.token)
+            if carries_flag:
+                knn, token_bayes = _abstained(knn), _abstained(token_bayes)
+            decision = mining.apply_candidates(rules, mined_rows[position])
+            month_tally.add(
+                knn=knn,
+                token_bayes=token_bayes,
+                rule=_rule_outcome(decision, row, seen),
+                decided=decision is not None,
+                carries_flag=carries_flag,
+                transfer=exclusions.is_transfer(row.destination_account),
+                refusal=mining.creditor_id_refusal(corpus.rows[position].raw_memo),
+            )
+        monthly[_label(month)] = month_tally.counts()
+        tally.extend(month_tally)
 
     return {
         "report": "backtest",
@@ -385,6 +561,8 @@ def backtest(
             "max_distance": max_distance,
             "min_margin": min_margin,
             "half_life_days": HALF_LIFE_DAYS,
+            "rule_min_rows": mining.MIN_ROWS,
+            "rule_min_agreement": mining.MIN_AGREEMENT,
         },
         "bands": _band_labels(),
         "months": {
@@ -394,9 +572,21 @@ def backtest(
             "by_month": monthly,
         },
         "methods": {
-            "knn": _method_report(knn_all),
-            "token_bayes": _method_report(bayes_all),
+            "knn": _method_report(tally.knn),
+            "token_bayes": _method_report(tally.token_bayes),
+            "rule": {**_method_report(tally.rule), "transfers": tally.rule_transfers},
         },
+        "residual": {
+            "rows": len(tally.residual_knn),
+            "flagged": tally.flagged,
+            "transfers": tally.residual_transfers,
+            "methods": {
+                "knn": _method_report(tally.residual_knn),
+                "token_bayes": _method_report(tally.residual_bayes),
+            },
+        },
+        "transfers": tally.transfers,
+        "creditor_id_refused": tally.refused,
         "upper_bound": {
             "knn_leave_one_out": {
                 "strata": _strata(
@@ -404,7 +594,7 @@ def backtest(
                 )
             },
         },
-        "novel_sweep": _sweep(knn_all),
+        "novel_sweep": _sweep(tally.knn),
     }
 
 
@@ -661,25 +851,50 @@ def run_trial() -> None:
 # --- command line -----------------------------------------------------------------
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="python -m autobook.pipeline.trial", description="Trial tooling (scenario 1)."
-    )
-    commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser(
-        "backtest",
-        help="rolling-origin backtest of a corpus export; writes a counts-only JSON report",
-    )
-    run.add_argument("--corpus", required=True, type=Path, help="a `corpus` contract file")
-    run.add_argument("--out", required=True, type=Path, help="where to write the report")
-    run.add_argument("--max-distance", required=True, type=float, help="distance gate")
-    run.add_argument("--min-margin", required=True, type=float, help="margin gate")
-    run.add_argument(
+def add_backtest_arguments(parser: argparse.ArgumentParser) -> None:
+    """The options of the backtest command, for ``python -m autobook.pipeline.trial`` and
+    for ``autobook trial backtest`` alike: both build their run from :func:`_run_backtest`."""
+    parser.add_argument("--corpus", required=True, type=Path, help="a `corpus` contract file")
+    parser.add_argument("--coa", required=True, type=Path, help="a `coa` contract file")
+    parser.add_argument("--out", required=True, type=Path, help="where to write the report")
+    # No `type=` on the numbers: argparse's refusal would quote the value.
+    parser.add_argument("--max-distance", required=True, help="distance gate")
+    parser.add_argument("--min-margin", required=True, help="margin gate")
+    parser.add_argument(
         "--normaliser-dir",
         type=Path,
         default=None,
         help="user normaliser directory (default: the user config directory)",
     )
+    parser.add_argument(
+        "--clearing-account",
+        action="append",
+        default=[],
+        metavar="ACCOUNT",
+        help="a clearing account of the coa's assets, as the ledger writes it; repeatable",
+    )
+    parser.add_argument(
+        "--ambiguity-flag",
+        action="append",
+        default=[],
+        metavar="WORD",
+        help="an upper-case word that marks an ambiguous merchant; repeatable",
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="accepted; the report is JSON either way"
+    )
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m autobook.pipeline.trial", description="Trial tooling (scenario 1)."
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    backtest_command = commands.add_parser(
+        "backtest",
+        help="rolling-origin backtest of a corpus export; writes a counts-only JSON report",
+    )
+    add_backtest_arguments(backtest_command)
     link = commands.add_parser(
         "linkage",
         help="linkage backtest against paperless's bills; writes a counts-only JSON report",
@@ -713,7 +928,11 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _fail(message: str) -> int:
-    sys.stderr.write(f"error: {message}\n")
+    # As `autobook.cli._fail`. AttributeError: started with standard error closed,
+    # sys.stderr is None. OSError, ValueError: its file is gone, or it was closed. The
+    # exit code is still returned, and no report is written.
+    with contextlib.suppress(AttributeError, OSError, ValueError):
+        sys.stderr.write(f"error: {message}\n")
     return _EXIT_USAGE
 
 
@@ -722,6 +941,12 @@ _FIELD: Final = re.compile(r"(?P<root>[A-Za-z_]+)(?:\[\d+\])*(?:\.[A-Za-z_]+(?:\
 
 # Where a kNN error the command line can cause is located: the threshold it refused.
 _THRESHOLDS: Final = frozenset({"max_distance", "min_margin"})
+
+# Where the mining library's refusal of a `backtest` setting can be located.
+_MINING: Final = frozenset({"clearing_accounts", "ambiguity_flags", CORPUS_NAME})
+
+# An account path as the ledger writes it (`Assets:Bank`), and as `autobook export` does.
+_SEPARATOR: Final = ":"
 
 # Where the matcher's or paperless's refusal of a `linkage` setting can be located.
 _SETTINGS: Final = frozenset(
@@ -846,6 +1071,40 @@ def _check_out(out: Path, report_file: _ReportFile) -> None:
         raise _UnwritableReportError from None
 
 
+class _CoaFileError(Exception):
+    """The ``--coa`` file could not be read or is not a ``coa`` contract."""
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__()
+        self.cause = cause
+
+
+def _read_coa(path: Path) -> CoaContract:
+    try:
+        return coa_from_json(path.read_text(encoding="utf-8"))
+    except (ContractError, OSError, UnicodeDecodeError) as exc:
+        raise _CoaFileError(exc) from None
+
+
+def _run_backtest(
+    args: argparse.Namespace, corpus: CorpusContract, normaliser: Normaliser
+) -> dict[str, Any]:
+    """The `backtest` report, for either command line. The numbers are parsed here."""
+    max_distance = _number(float, args.max_distance, KnnError, "max_distance")
+    min_margin = _number(float, args.min_margin, KnnError, "min_margin")
+    return backtest(
+        corpus,
+        normaliser,
+        coa=_read_coa(args.coa),
+        max_distance=max_distance,
+        min_margin=min_margin,
+        clearing_accounts=tuple(
+            tuple(name.split(_SEPARATOR)) for name in args.clearing_account
+        ),
+        ambiguity_flags=tuple(args.ambiguity_flag),
+    )
+
+
 def _run_linkage(
     args: argparse.Namespace,
     corpus: CorpusContract,
@@ -889,7 +1148,11 @@ def _run_linkage(
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line; 0 on success, 2 on a failure (no report is written)."""
-    args = _parser().parse_args(argv)
+    return run(_parser().parse_args(argv))
+
+
+def run(args: argparse.Namespace) -> int:
+    """Run parsed arguments: this module's own command line, or ``autobook trial backtest``."""
     report_file = _ReportFile(args.out)
     try:
         return _run(args, report_file)
@@ -897,19 +1160,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         report_file.discard()
 
 
-def _run(args: argparse.Namespace, report_file: _ReportFile) -> int:  # noqa: PLR0911 - one per refusal
+def _run(args: argparse.Namespace, report_file: _ReportFile) -> int:  # noqa: PLR0911, PLR0912 - one per refusal
     try:
         corpus = corpus_from_json(args.corpus.read_text(encoding="utf-8"))
         normaliser = load_normaliser(args.normaliser_dir)
         if args.command == "linkage":
             report = _run_linkage(args, corpus, normaliser, report_file)
         else:
-            report = backtest(
-                corpus,
-                normaliser,
-                max_distance=args.max_distance,
-                min_margin=args.min_margin,
-            )
+            report = _run_backtest(args, corpus, normaliser)
+    except _CoaFileError as exc:
+        if isinstance(exc.cause, ContractError):
+            return _refused("the coa file is not a valid `coa` contract", exc.cause, {COA_NAME})
+        return _fail(f"cannot read the coa: {type(exc.cause).__name__}")
+    except mining.MiningError as exc:
+        return _refused("the mining settings were refused", exc, _MINING)
     except ContractError as exc:
         return _refused("the corpus file is not a valid `corpus` contract", exc, {CORPUS_NAME})
     except NormaliserError as exc:

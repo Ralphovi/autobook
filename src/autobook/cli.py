@@ -1,9 +1,12 @@
 """The ``autobook`` command (ch.5 section 5.5; proposal 0005 sections 4.2 and 4.3).
 
 Built so far: ``autobook export``, which prints the reader's ``coa`` and
-``corpus`` contracts and is read-only, and ``autobook propose``, which admits OFX
-statements into the staging store (:mod:`autobook.pipeline.admission`). Both reach the
-ledger only through :mod:`autobook.book.reader` and :mod:`autobook.contracts`.
+``corpus`` contracts and is read-only, ``autobook propose``, which admits OFX
+statements into the staging store (:mod:`autobook.pipeline.admission`), and
+``autobook trial backtest``, the rolling-origin backtest of an exported corpus
+(:mod:`autobook.pipeline.trial`), which reads two contract files and writes one report
+file. ``export`` and ``propose`` reach the ledger only through :mod:`autobook.book.reader`
+and :mod:`autobook.contracts`; ``trial`` opens no ledger.
 
 Standard output carries what was asked for, ``export``'s contracts or ``propose``'s
 report, or nothing: every one is built before any is written; whatever else is written
@@ -82,7 +85,9 @@ _TRACEBACK: Final = re.compile(
 _LOCATION: Final = re.compile(r'File ".*", line \d+')
 
 
-def _parser() -> argparse.ArgumentParser:
+def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
+    """The command line. ``trial_options`` adds the options of ``trial backtest``, which
+    :func:`main` asks for only when the call is a ``trial`` one: see there."""
     parser = argparse.ArgumentParser(
         prog="autobook",
         description="Books OFX bank statements into a Beancount ledger.",
@@ -132,6 +137,18 @@ def _parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="print one JSON document: each file's result"
     )
     propose.add_argument("files", nargs="+", metavar="FILE", help="an OFX statement")
+    trial_command = commands.add_parser(
+        "trial", help="trial tooling over an exported corpus; writes only its report file"
+    )
+    trial_commands = trial_command.add_subparsers(dest="trial_command", required=True)
+    backtest = trial_commands.add_parser(
+        "backtest",
+        help="rolling-origin backtest with rule mining; writes a counts-only JSON report",
+    )
+    if trial_options:
+        from autobook.pipeline import trial  # noqa: PLC0415 - see `main`
+
+        trial.add_backtest_arguments(backtest)
     return parser
 
 
@@ -585,16 +602,27 @@ def _write_all(stream: BinaryIO, data: bytes) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line and return the exit code.
 
-    0 on success, 2 on a usage, configuration or ledger-load failure, 3 when ``propose``
-    is refused for a changed periodless setting, 7 when it rejected a statement, 130 when
-    interrupted (Ctrl-C, :func:`_interrupted`).
-    Arguments argparse refuses raise ``SystemExit(2)``. Descriptor 1 is left pointing
-    at standard error, or at os.devnull if that is closed (:func:`_stdout_kept`).
+    0 on success, 2 on a usage, configuration or ledger-load failure (for ``trial
+    backtest``, a refusal, with no report written), 3 when ``propose`` is refused for a
+    changed periodless setting, 7 when it rejected a statement, 130 when interrupted
+    (Ctrl-C, :func:`_interrupted`).
+    Arguments argparse refuses raise ``SystemExit(2)``. For ``export`` and ``propose``,
+    descriptor 1 is left pointing at standard error, or at os.devnull if that is closed
+    (:func:`_stdout_kept`); ``trial`` writes no standard output.
     """
     try:
-        args = _parser().parse_args(argv)
+        # The trial tooling loads numpy and scikit-learn. With standard error closed
+        # (`2>&-`) that import leaves a library open at descriptor 2, which `_stdout_kept`
+        # would take for standard error: so only a `trial` call imports it, and `export`
+        # and `propose` stay as they were.
+        words = sys.argv[1:] if argv is None else list(argv)
+        args = _parser(trial_options=words[:1] == ["trial"]).parse_args(argv)
         if args.command == "propose":
             return _propose(args)
+        if args.command == "trial":
+            from autobook.pipeline import trial  # noqa: PLC0415 - see above
+
+            return trial.run(args)
         return _export(args.ledger, args.source_account, args.contract)
     except (KeyboardInterrupt, BaseExceptionGroup) as exc:
         if not _interrupted(exc):
