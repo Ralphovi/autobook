@@ -532,27 +532,48 @@ Export the corpus with `autobook export` (or use a cached export) and run the
 before m and test on month m. Report precision and coverage per method and per
 confidence band, stratified by memo seen before versus novel, with token-Bayes
 as the negative control; gate thresholds are set on the novel stratum.
+At every month m the rules are also mined again, from the rows before m alone
+(proposal 0004; section 5.2, *Trial tooling*), and applied to m: method `rule`, with the
+same strata and bands as `knn`. The kNN and the token-Bayes are also reported on the
+**residual**, the rows `rule` did not decide.
 Leave-one-out is computed only as an upper bound. The command is
 
 ```
-python -m autobook.pipeline.trial backtest --corpus <corpus.json> --out <report.json> \
-    --max-distance <x> --min-margin <y> [--normaliser-dir <dir>]
+autobook trial backtest --corpus <corpus.json> --coa <coa.json> --out <report.json> \
+    --max-distance <x> --min-margin <y> [--normaliser-dir <dir>] \
+    [--clearing-account <account>]… [--ambiguity-flag <WORD>]… [--json]
 ```
 
-This is the implemented entry point. The design lists the same backtest as
-`autobook trial backtest` (section 5.5).
+`python -m autobook.pipeline.trial backtest` stays, with the same options and the same
+report. `--coa` is the `coa` contract of the same ledger (`autobook export --contract
+coa`): every corpus destination must be one of its accounts, and clearing accounts are
+checked against it. A **transfer** is a row booked to an imported account, the
+`source_account` of some corpus row: it is never mined, and the report counts the
+transfers a rule decided (scored as errors) and those left in the residual.
+`--clearing-account` names a clearing account as the ledger writes it
+(`Assets:Clearing`); it must be an `assets` account of the `coa`. `--ambiguity-flag` is an
+upper-case word (`[A-Z0-9]+`); a token that starts with it, as a whole word, is never
+mined, and the kNN and token-Bayes are credited nothing for it. Both are caller-supplied
+until the rules file and S1 exist, and empty by default. `--json` is accepted: the report
+is JSON either way. The creditor IDs of tier 1 are read from the memos under the trust
+rule of section 5.2, and the report counts the memos whose `CRED+` tag was refused.
 
 `--max-distance` and `--min-margin` have no default: thresholds are a human
-decision on the report, never a default of the tool. `--normaliser-dir` is passed
+decision on the report, never a default of the tool. They are read as numbers by the
+command itself, so a value that is not one is refused by field, not quoted by the
+argument parser. `--normaliser-dir` is passed
 to `normaliser.load`; omitted, the default user directory applies. A corpus file
-that is not a valid `corpus` contract, an unreadable file, a refused normaliser
-profile, thresholds or a row that the kNN index refuses, or a report that cannot
+that is not a valid `corpus` contract, a coa file that is not a valid `coa` contract,
+an unreadable file, a refused normaliser
+profile, thresholds or a row that the kNN index refuses, a corpus destination the `coa`
+does not hold, a clearing account or an ambiguity flag that is refused, or a report that cannot
 be written gives a one-line message on stderr, exit code 2 and no report; success
 writes the JSON report and exits 0. The report is written to a new file in
 `--out`'s directory and then moved over `--out`, so a write that fails part way
 leaves what `--out` held before. The message names the kind of error and, at
 most, the corpus field or the threshold it was raised at
-(`corpus.rows[3].amount_cents`, `max_distance`), never the error's own text: that
+(`corpus.rows[3].amount_cents`, `max_distance`, `clearing_accounts[0]`,
+`ambiguity_flags[0]`, `coa`), never the error's own text: that
 quotes the refused value (an amount, a date) or a profile path. A refused
 normaliser profile gets no location at all: its location is a path the user
 chose.
@@ -590,7 +611,8 @@ of this module; the codes of proposal 0005 §4.3 are not implemented here. A mis
 flag is refused by the argument parser itself, also with code 2. A corpus or a
 normaliser profile is refused as for the backtest.
 
-The rule builder, rule mining (proposal 0004), pack
+The rule builder, `autobook trial mine` (proposal 0004; its mining function exists, the
+candidate file and the command do not), pack
 validator and linkage backtest are the same machinery applied to a candidate
 rule, the user's history, a pack, or bill links. A successful trial records, with
 `autobook trial accept`, the version tuple that production will require.

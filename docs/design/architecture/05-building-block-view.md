@@ -38,9 +38,10 @@ replaced by the components of section 5.3 when the ledger package is built
 
 There is no launcher script: sequencing a run is the driver's job, and the
 driver is a separate project (section 5.4). The `autobook` command (section 5.5)
-is `cli.py`; so far it has two commands, `autobook export` and `autobook propose`, and the backtest and
-the linkage backtest run as `python -m autobook.pipeline.trial backtest` and
-`… linkage`. `import autobook` does not import the subpackages.
+is `cli.py`; so far it has three commands, `autobook export`, `autobook propose` and
+`autobook trial backtest`, and the linkage backtest runs as
+`python -m autobook.pipeline.trial linkage` (`python -m autobook.pipeline.trial backtest`
+stays, with the same options). `import autobook` does not import the subpackages.
 
 ## 5.1 One process and one store
 
@@ -1157,7 +1158,8 @@ Contains the **backtest**, which is **rolling-origin**: for each calendar month 
 after the first, the index holds the rows dated before the first day of m and the
 test set is month m. Nothing dated in m or later enters m's index or token-Bayes
 counts (a row's own date does not bound the past; the month boundary does), so a
-row's future never votes for it. Results are reported per method and per
+row's future never votes for it. The rules are mined from that same history and applied
+to month m (below). Results are reported per method and per
 confidence band, with token-Bayes as a negative control, and stratified by whether
 the memo was seen before in the index or is novel; gate thresholds are set on the
 **novel** stratum. Leave-one-out remains only as an upper bound and for the rule
@@ -1169,18 +1171,81 @@ the **pack validator**, and from proposal 0002 the **linkage backtest**.
 Recurring debits get no special treatment: they are mined like any other group
 and mostly become creditor-ID rules.
 
-Built so far: the backtest and the linkage backtest, with their command lines
-(`python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6).
+Built so far: the backtest, with rule mining (`autobook.pipeline.mining`, build step
+2g, R1), and the linkage backtest, with their command lines (`autobook trial backtest`,
+`python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6). The rule
+miner's candidate file and `autobook trial mine` (#179), the rules file and the rule
+engine (#42) and LLM-drafted candidates (#45) are not built.
+
+**Rule mining** (`mining.mine`, proposal 0004 §2 and §3 as amended by proposal 0005).
+A library function: it reads rows and writes nothing, and it never imports `gnucash` or
+`beancount`. It mines two tiers from the rows dated before a `cutoff` and scores each
+candidate on the rows dated on or after it:
+
+- **Tier 1, creditor ID.** Rows grouped by `(source_account, sign, creditor_id)`. The ID
+  is read from the corpus row's `raw_memo`, never from the normalised token, with the
+  SEPA tags found as the `sepa` profile finds them (no word boundary in front, line
+  breaks anywhere inside a tag), whatever profile the account maps to. It is trusted
+  only where the bank puts it: the memo must hold exactly one `CRED+` tag, and that tag
+  must stand before any `SVWZ+`, `ABWA+` or `ABWE+` tag, which the counterparty or the
+  user writes. Its value, up to the next tag, must have the SEPA creditor-identifier
+  shape. Any other row has no creditor ID and goes to tier 4, so text in the purpose
+  field can at most remove a row's creditor ID, never substitute one. The rule assumes
+  that a bank's field 86 puts the creditor ID before the purpose text; the backtest
+  report counts every refusal by reason, so a real history can show whether it bites.
+- **Tier 4, merchant pattern.** The rows with no creditor ID, per
+  `(source_account, sign)`, form a kNN index under the caller's gates. A token *t* is a
+  seed when the query for *t* passes both gates, the rows whose token is exactly *t* all
+  name one destination, and that destination is the query's candidate. Other merchants'
+  rows take part in the query and its gates, but cannot veto a seed. The seed proposes
+  the pattern `^` + *t* + `(?!\w)`: anchored at the start and at the end of a word, so it
+  matches `MUSTER GMBH.` and `ZETA MARKT` but `ZETA` does not match `ZETAX`. The rows
+  whose token matches the pattern are the group. The kNN gates the cluster here and does
+  not classify; a pattern over several different tokens is drafted (by the LLM, #45),
+  not mined.
+- **Thresholds.** A group is a candidate with at least 6 rows, at least 0.98 of its
+  recency-weighted votes (the kNN half-life, ages to the cutoff) on one destination, and
+  its latest row agreeing (all of them, if several share the latest date).
+- **Never mined:** a row whose token carries an ambiguity flag (`^FLAG(?!\w)`), a
+  transfer (a destination that is an imported account, the `source_account` of some
+  corpus row) and a row booked to a clearing account. A row booked to an own account no
+  statement is imported for (a loan, a savings account) is mined like any other, because
+  production classifies it. Flags and clearing accounts are caller-supplied until the
+  rules file (#42) and S1 (#127) exist; a clearing account must be an `assets` account of
+  the `coa`, or the run refuses at `clearing_accounts[<i>]`.
+- **Held-out scoring is never circular.** A candidate's held-out coverage, precision and
+  disagreeing rows are those of the rows dated on or after the cutoff that it would
+  decide. A row several agreeing tier-4 candidates decide together counts for each of
+  them. A candidate with none is *unproven*, with no precision. A group whose rows all
+  lie on or after the cutoff yields no candidate. The default cutoff is twelve months
+  before the newest row.
+- **Applying candidates** (one order, for the held-out scoring and the backtest alike): a
+  tier-1 candidate for the row's creditor ID decides; otherwise a flagged token is not
+  decided; otherwise the tier-4 candidates whose pattern matches decide, if they name
+  one destination. A transfer is not exempt: a rule that matches it decides it.
+
+The backtest calls it at every origin month m with the rows dated before m and cutoff m,
+and applies every candidate to month m: m is the held-out period, so the backtest applies
+no inner cutoff and no unproven filter.
 
 The backtest's method:
 
-- **Methods.** `knn` is the gated kNN of the classifier (confidence is the vote
+- **Methods.** `rule` is what the mined candidates decide (confidence is the
+  deciding candidate's agreement on its mining rows, the lowest of several tier-4
+  matches); it has the same strata and bands as `knn`. `knn` is the gated kNN of the
+  classifier (confidence is the vote
   share of the winner); `token_bayes`, the negative control, is multinomial naive
   Bayes over the words of the token per `(source_account, sign)`, Laplace
   smoothing over the partition's vocabulary, class priors from counts, no
   recency, and abstains only on an empty partition (confidence is the winner's
   normalised posterior). A word the partition's history does not hold is
   skipped, so a token with no known word (or a blank one) goes by the priors.
+- **Production refusals are abstentions.** Wherever `knn` or `token_bayes` is scored (the
+  methods, the residual, the months and the sweep), a prediction of a clearing account
+  (proposal 0005 §18.1) and any prediction for a row whose token carries an ambiguity
+  flag count as abstentions: production never pre-marks a flagged merchant by memo
+  pattern, kNN or LLM. With no flag and no clearing account given, the numbers are those
+  of a run without them.
 - **Strata.** A test row is `seen` if the index holds a row of the same
   `(source_account, sign)` with the same token, `novel` otherwise; every result
   is also given for `all`. Each carries `rows`, `accepted`, `correct`,
@@ -1194,15 +1259,31 @@ The backtest's method:
   the stored results; no re-query, and it never feeds back into the run. A row
   that passes a cell's gates counts as correct when the vote's candidate is the
   truth.
+- **Residual.** `residual` holds `rows`, `flagged`, `transfers` and the `knn` and
+  `token_bayes` results (strata and bands) over only the rows `rule` did not decide;
+  their index and counts still hold the whole history, as in production. A flagged row
+  stays in `rows`, because it is work for the human, and `flagged` counts it.
+- **Transfers.** `transfers` counts the test rows whose destination is an imported
+  account; `methods.rule.transfers` those a rule decided, each also scored in `rule` and
+  necessarily an error, since no candidate names an imported account; and
+  `residual.transfers` those left in the residual, scored as usual. Production routes
+  them to `match_existing`, so a reader can take them out. The two parts add up to
+  `transfers`.
+- **Refused creditor IDs.** `creditor_id_refused` counts the test rows with a `CRED+` tag
+  but no accepted creditor ID, by reason: `multiple`, `after_purpose` and `malformed`.
 - **Upper bound.** `upper_bound.knn_leave_one_out`: one index over all rows,
-  every row queried with `exclude=row`. Never under `methods`, never in the sweep.
+  every row queried with `exclude=row`. Never under `methods`, never in the sweep. It is
+  a ceiling, not an estimate of production, so no refusal above applies to it.
 - **Report** (JSON): `report`, `report_version`, `normaliser_version`,
-  `thresholds`, `bands`, `months` (`first`, `last`, `tested`, `by_month`; every
-  calendar month after the first is tested and listed, one with no rows with zero
-  counts), `methods`, `upper_bound`, `novel_sweep`. **Privacy:** counts, rates,
-  versions, thresholds and months only; no memo, token, merchant, account, amount
-  or day, and no per-account breakdown (ch.8 section 8.5).
-- **Not yet:** per-cluster results (they come with the rule builder).
+  `thresholds` (the gates, the half-life and the miner's 6 rows and 0.98), `bands`,
+  `months` (`first`, `last`, `tested`, `by_month`: `knn`, `token_bayes`, `rule` and
+  `residual` counts; every calendar month after the first is tested and listed, one with
+  no rows with zero counts), `methods`, `residual`, `transfers`, `creditor_id_refused`,
+  `upper_bound`, `novel_sweep`. `report_version` is 2. **Privacy:** counts, rates,
+  versions, thresholds and months only; no memo, token, merchant, creditor ID, account,
+  amount or day, and no per-account breakdown (ch.8 section 8.5).
+- **Not yet:** per-cluster results (they come with the rule builder), the rule file and
+  `trial mine` (#179).
 
 The linkage backtest's method (`trial.linkage`, proposal 0002 §8 *D2*):
 
@@ -1554,7 +1635,7 @@ editor or another program (proposal 0005 §4.2).
 | `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |
 | `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed. | read |
 | `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |
-| `autobook trial backtest …` | Rolling-origin backtest | read |
+| `autobook trial backtest …` | Rolling-origin backtest | none |
 | `autobook trial linkage …` | Linkage backtest, proposal 0002 D2; reads paperless | none |
 | `autobook trial mine` | Mine rule candidates from history (proposal 0004) | read |
 | `autobook trial accept` | Record this trial's version tuple for production | none |
@@ -1577,10 +1658,9 @@ The numbering is fixed: `propose` returns 7, so the first command that returns 3
 landed. The ledger-load errors of `export` and `propose` stay at 2, provisionally, until
 the writer lock of #38 lands and the reader separates the refusals that are code 4.
 
-Of these commands, four exist today: `autobook export` and `autobook propose` (below), and the
-backtest and the linkage backtest, which for now run as `python -m
-autobook.pipeline.trial backtest` and `python -m autobook.pipeline.trial linkage`
-(section 6.6).
+Of these commands, four exist today: `autobook export` and `autobook propose` (below),
+`autobook trial backtest` (section 6.6), and the linkage backtest, which for now runs as
+`python -m autobook.pipeline.trial linkage`.
 
 ### `autobook propose`
 

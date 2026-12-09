@@ -16,7 +16,7 @@ in [paperless-ngx](https://docs.paperless-ngx.com/), it can resolve part of
 that; the rest stays with the user.
 
 > **Status: design, with the first building blocks implemented.** The memo
-> normaliser, the kNN index and the rolling-origin backtest exist. Nothing
+> normaliser, the kNN index, rule mining and the rolling-origin backtest exist. Nothing
 > writes to a ledger yet. The design is
 > [proposal 0005](docs/design/proposals/draft/0005-beancount-ledger.md), with
 > [proposal 0002](docs/design/proposals/draft/0002-document-driven-booking-via-paperless.md)

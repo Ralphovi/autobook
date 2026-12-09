@@ -25,6 +25,7 @@ IMPLEMENTED = {
     "autobook.pipeline.admission",
     "autobook.pipeline.bill_matcher",
     "autobook.pipeline.classifier",
+    "autobook.pipeline.mining",
     "autobook.pipeline.normaliser",
     "autobook.pipeline.paperless",
     "autobook.pipeline.statement_source",

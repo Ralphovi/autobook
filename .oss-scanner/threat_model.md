@@ -330,16 +330,29 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     matcher cannot see (*Known gaps*).
   - A link changes no amount, date or account; it only makes document conditions
     available to rules and a document link available to the writer.
-- **Rolling-origin backtest** (`pipeline/trial`, built;
-  `python -m autobook.pipeline.trial backtest`): run by hand over a corpus export, it
-  measures the kNN tier, with token-Bayes as a negative control, month by month: each
-  month is tested against an index of the rows dated before it only. It is evidence for
-  the gate thresholds, which a human sets; it never sets them.
-  - It reads only the corpus file and the normaliser profiles (it builds no paperless
-    client and reads no token) and writes nothing but `--out`.
+- **Rolling-origin backtest** (`pipeline/trial` and `pipeline/mining`, built;
+  `autobook trial backtest`, or `python -m autobook.pipeline.trial backtest`): run by
+  hand over a corpus export, it measures the rules it mines from history (method
+  `rule`), and the kNN tier, with token-Bayes as a negative control, on all rows and on
+  the residual the rules leave, month by month: each month is tested against an index,
+  and rules, mined from the rows dated before it only. It is evidence for the gate
+  thresholds and for proposal 0004, which a human decides; it never sets them.
+  - It reads only the corpus file, the `coa` file (`--coa`) and the normaliser profiles
+    (it builds no paperless client, reads no token and opens no ledger) and writes
+    nothing but `--out`.
+  - Tier-1 rules are keyed on a creditor ID extracted from the counterparty-influenced
+    `raw_memo`. The ID is trusted only from a memo with exactly one `CRED+` tag that
+    stands before any `SVWZ+`, `ABWA+` or `ABWE+` tag, so text in the purpose field can at
+    most remove a row's creditor ID, sending it to the merchant-pattern tier; it cannot
+    substitute one. The rule assumes the bank writes the creditor ID before the purpose
+    text; the report counts refused IDs by reason so a real history can show where it
+    does not hold.
+  - The mining library's `Candidate` and `MiningRow` hold creditor IDs, tokens and
+    accounts in memory; those fields are kept out of `repr` and out of every message, and
+    a refused setting is named by its field, never its value.
   - The report holds counts, rates, versions, thresholds and months only: no memo,
-    token, merchant, account, amount or day. It is written to a new file beside `--out`
-    and moved over it, as the linkage backtest's is.
+    token, merchant, creditor ID, account, amount or day. It is written to a new file
+    beside `--out` and moved over it, as the linkage backtest's is.
 - **Linkage backtest** (`pipeline/trial`, `python -m autobook.pipeline.trial linkage`;
   proposal 0002 D2): run by hand over a corpus export, it matches the corpus's rows
   against paperless's bills month by month and writes a report the user decides

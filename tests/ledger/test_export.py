@@ -215,6 +215,9 @@ def test_the_exported_corpus_is_a_backtest_input(
     assert export(ledger(tmp_path), "--contract", "corpus") == 0
     (line,) = documents(capsys.readouterr().out)
     corpus = write(tmp_path, "corpus.json", line + "\n")
+    assert export(ledger(tmp_path), "--contract", "coa") == 0
+    (coa_line,) = documents(capsys.readouterr().out)
+    coa = write(tmp_path, "coa.json", coa_line + "\n")
     report = tmp_path / "report.json"
     normaliser_dir = tmp_path / "normaliser"
     normaliser_dir.mkdir()
@@ -224,6 +227,8 @@ def test_the_exported_corpus_is_a_backtest_input(
             "backtest",
             "--corpus",
             str(corpus),
+            "--coa",
+            str(coa),
             "--out",
             str(report),
             "--max-distance",
