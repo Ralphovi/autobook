@@ -317,8 +317,15 @@ def test_every_admitted_statement_whose_recheck_fails_is_named(world: World) -> 
     assert world.staged(filler) == (0, 0)
     for other in (JAN, early_march, april):
         assert checksum(other) in result.err
-    assert sorted(holds(world), key=str) == sorted(
-        [conflict(filler, JAN, early_march), conflict(filler, JAN, april)], key=str
+
+    # Compare as lists sorted on a canonical key, with each statement set listed in sorted
+    # order: a set's iteration order (and so its str()) depends on PYTHONHASHSEED. Sorting
+    # keeps the count, so a missing or duplicated hold still fails.
+    def canonical(found: list[tuple[str, str, set[str]]]) -> list[tuple[str, str, list[str]]]:
+        return sorted((kind, raiser, sorted(named)) for kind, raiser, named in found)
+
+    assert canonical(holds(world)) == canonical(
+        [conflict(filler, JAN, early_march), conflict(filler, JAN, april)]
     )
     assert recorded(world, april) == UNCOVERED  # nothing of the newcomer is kept
 
