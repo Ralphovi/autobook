@@ -1,7 +1,7 @@
 ---
 created: 23.10.2026 21:00
 type: proposal
-status: draft
+status: accepted
 author: Eduard Ralph
 tracking-issue: 92
 tags:

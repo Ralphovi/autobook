@@ -48,7 +48,7 @@ The whole system design is [proposal 0005](proposals/draft/0005-beancount-ledger
 OFX statements into a Beancount ledger.
 [Proposal 0002](proposals/draft/0002-document-driven-booking-via-paperless.md)
 (bills from paperless-ngx) and
-[proposal 0004](proposals/draft/0004-rules-first-mined-from-history.md) (rules
+[proposal 0004](proposals/accepted/0004-rules-first-mined-from-history.md) (rules
 first, mined from history) apply with the changes 0005 lists.
 [Proposal 0001](proposals/draft/0001-gnucash-auto-booking-pipeline.md) and
 [proposal 0003](proposals/draft/0003-windowed-interface-and-command-line.md)
@@ -95,7 +95,7 @@ Start a section from [`templates/architecture.md`](templates/architecture.md).
    — the processes, components and contracts.
 3. [Proposal 0005](proposals/draft/0005-beancount-ledger.md), then
    [proposal 0002](proposals/draft/0002-document-driven-booking-via-paperless.md)
-   and [proposal 0004](proposals/draft/0004-rules-first-mined-from-history.md)
+   and [proposal 0004](proposals/accepted/0004-rules-first-mined-from-history.md)
    — the full reasoning, alternatives, and what each build step contains. The
    execution order is
    [architecture section 9](architecture/09-build-order-and-roadmap.md).

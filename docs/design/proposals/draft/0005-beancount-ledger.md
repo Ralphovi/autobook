@@ -21,7 +21,7 @@ tags:
 > accepted, and are withdrawn then.
 >
 > [Proposal 0002](0002-document-driven-booking-via-paperless.md) (bills from
-> paperless) and [proposal 0004](0004-rules-first-mined-from-history.md)
+> paperless) and [proposal 0004](../accepted/0004-rules-first-mined-from-history.md)
 > (rules first, mined from history) still apply, read against this document
 > where they say "0001". What changes in them is listed under *Relation to the
 > other proposals*.
@@ -3673,11 +3673,12 @@ What misreports silently if this is subtly wrong:
   and a rule confining `beancount` to the ledger package.
 - **Rules and the index.** Account names in rules follow the conversion's
   rename table. The kNN index is rebuilt on every run in any case.
-- **Documents.** Proposals 0001–0004 are drafts, so none is frozen. ADR-0002
-  is accepted and is superseded by ADR-0005. ADR-0006 ends the permanent
-  exclusion of securities and foreign-currency postings that 0001 recorded. ADR-0001 and ADR-0003 mention
-  GnuCash in examples only. `AGENTS.md`, the README and the architecture
-  chapters already describe this design.
+- **Documents.** Proposals 0001–0003 are drafts, so none is frozen; proposal
+  0004 is accepted. ADR-0002 is accepted and is superseded by ADR-0005.
+  ADR-0006 ends the permanent exclusion of securities and foreign-currency
+  postings that 0001 recorded. ADR-0001 and ADR-0003 mention GnuCash in
+  examples only. `AGENTS.md`, the README and the architecture chapters already
+  describe this design.
 - **The interim tool** (`autobook-2025`) books into the GnuCash book. It
   finishes, or stops, before the export that B1 converts.
 

@@ -19,7 +19,7 @@ proposals 0001 (the GnuCash design) and 0003 (windows and command line), which
 stay in `draft/` until 0005 is accepted and are withdrawn then.
 [Proposal 0002](../proposals/draft/0002-document-driven-booking-via-paperless.md)
 (bills from paperless) and
-[proposal 0004](../proposals/draft/0004-rules-first-mined-from-history.md)
+[proposal 0004](../proposals/accepted/0004-rules-first-mined-from-history.md)
 (rules first, mined from history) still apply, with the changes listed in
 proposal 0005's section *Relation to the other proposals*; where they say
 "0001", read 0005.

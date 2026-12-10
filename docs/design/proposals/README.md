@@ -20,12 +20,13 @@ Start one from [`../templates/proposal.md`](../templates/proposal.md).
 | [0001](draft/0001-gnucash-auto-booking-pipeline.md) | GnuCash auto-booking pipeline | — |
 | [0002](draft/0002-document-driven-booking-via-paperless.md) | Document-driven booking — statements and bills from paperless-ngx | — |
 | [0003](draft/0003-windowed-interface-and-command-line.md) | Windowed interface, user journey and command line | [#73](https://github.com/Ralphovi/autobook/issues/73) |
-| [0004](draft/0004-rules-first-mined-from-history.md) | Rules first — mined from history | [#92](https://github.com/Ralphovi/autobook/issues/92) |
 | [0005](draft/0005-beancount-ledger.md) | Autobook: OFX statements into a Beancount ledger — the whole system design; replaces 0001 and 0003 | [#100](https://github.com/Ralphovi/autobook/issues/100) |
 
 ## Accepted
 
-None yet.
+| # | Title | Tracking |
+|---|-------|----------|
+| [0004](accepted/0004-rules-first-mined-from-history.md) | Rules first — mined from history | [#92](https://github.com/Ralphovi/autobook/issues/92) |
 
 ---
 
@@ -51,7 +52,8 @@ only review interface.
 Proposal 0004 amends 0001 the way 0002 does: the rules tier is built first and
 mined from the user's history, and kNN is judged on the residual. Its milestones
 R1 and R2 ride on 0001's steps 2 and 6, so the execution order keeps its
-sequence. It is accepted when R1, rule mining in the backtest, has reported.
+sequence. It was accepted when R1 had reported: the result and the decision are
+its *R1 result* section (#181).
 
 Proposal 0005 is a new whole-system design and is self-contained. Autobook is
 handed OFX statements and books them into a Beancount v3 plain-text ledger; the

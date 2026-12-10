@@ -21,10 +21,10 @@ that; the rest stays with the user.
 > [proposal 0005](docs/design/proposals/draft/0005-beancount-ledger.md), with
 > [proposal 0002](docs/design/proposals/draft/0002-document-driven-booking-via-paperless.md)
 > (bills from paperless-ngx) and
-> [proposal 0004](docs/design/proposals/draft/0004-rules-first-mined-from-history.md)
+> [proposal 0004](docs/design/proposals/accepted/0004-rules-first-mined-from-history.md)
 > (rules mined from history), described in
-> [`docs/design/architecture/`](docs/design/architecture/README.md). All three
-> are drafts.
+> [`docs/design/architecture/`](docs/design/architecture/README.md). 0005 and
+> 0002 are drafts; 0004 is accepted.
 >
 > Autobook was first designed for GnuCash. Proposal 0005 replaces that design;
 > parts of the test scaffolding still date from it.
@@ -140,7 +140,7 @@ touching a ledger.
 | [`docs/design/`](docs/design/README.md) | **Start here.** Decision records, proposals, and the living architecture description. |
 | [`docs/design/proposals/draft/0005-beancount-ledger.md`](docs/design/proposals/draft/0005-beancount-ledger.md) | The design. |
 | [`docs/design/proposals/draft/0002-document-driven-booking-via-paperless.md`](docs/design/proposals/draft/0002-document-driven-booking-via-paperless.md) | Bills from paperless-ngx. |
-| [`docs/design/proposals/draft/0004-rules-first-mined-from-history.md`](docs/design/proposals/draft/0004-rules-first-mined-from-history.md) | Rules first, mined from history. |
+| [`docs/design/proposals/accepted/0004-rules-first-mined-from-history.md`](docs/design/proposals/accepted/0004-rules-first-mined-from-history.md) | Rules first, mined from history. |
 | [`docs/design/architecture/`](docs/design/architecture/README.md) | The living description of the design. |
 
 ## License
