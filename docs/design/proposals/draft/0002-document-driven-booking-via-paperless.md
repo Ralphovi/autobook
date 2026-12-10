@@ -598,6 +598,9 @@ precedes step 2 except the D0 spikes. The execution order of all steps is set in
   evidence — reports per-rule precision for document-keyed rules separately from
   other rules, and the review queue size with and without them.
 - **Stopping point:** yes — the proposal graduates here.
+- **Status:** deferred until there is meaningful demand for document-keyed rules
+  (*D2 result*, #182). This stopping point and graduation criterion 4 are settled
+  when the proposal is accepted.
 
 ### 9. Deferred: line-item splits
 
@@ -646,6 +649,89 @@ prevent.
 
 **Paperless as the source of truth for "booked".** Rejected (§6.2). A tag in
 another system that any user or workflow can remove cannot carry idempotency.
+
+## D2 result
+
+Recorded 2026-12-10 for #182, on the author's paperless instance and corpus, with the
+restricted Autobook user, read-only. Counts only.
+
+**D0, the checks on bills.**
+
+- **Original download and checksum:** the restricted user downloads a bill's
+  original, and its SHA-256 matches the checksum the API reports. Downloading a
+  named version works too, but every bill has a single version, so whether a version
+  request selects an older file is unproven.
+- **Custom-field query by type and date range:** not needed. Bills carry no date
+  field; the date the match uses is paperless's `created`. The total is a monetary
+  custom field, which the read-only client reads by document type.
+- **Audit log and actors:** `PAPERLESS_AUDIT_LOG_ENABLED` is on, but the history
+  endpoint refuses the restricted user (HTTP 403), because it serves only a document's
+  owner, unowned documents, or a superuser (#146). The AI filing on this instance runs
+  outside paperless and writes through the API with a user's token, so its changes
+  carry that user as the actor, not `System`. §5.2's actor test therefore cannot tell
+  a machine-set tag from a human-set one here.
+- **Ownership:** every document has an owner. The 2,319 documents that had none were
+  given one before the run, keeping their permissions, and new documents get one when
+  they are consumed. The restricted user sees the 762 bills and 0 other documents.
+
+**D2, the linkage report.** `python -m autobook.pipeline.trial linkage` over the corpus
+months 2011-01 to 2026-11 (21,328 rows), window 30 days before and 60 after the bill's
+`created` date, kNN gates 0.4/0.9 (the R1 decision). 716 of the 762 bills carry a
+total; 46 have none and are skipped, and no duplicates were dropped. The totals were
+extracted by a model from paperless's text and written only where the figure is
+printed in the text.
+
+- **Matching:** 253 rows pair with exactly one bill (1.2 %), 408 are ambiguous
+  (1.9 %), 20,667 have no candidate (96.9 %).
+- **Lag** (post date minus `created`, 253 pairs): median 3 days, quartiles 2 and 7,
+  5th and 95th percentiles −22 and 34; 192 pairs (75.9 %) at 1 to 7 days, 7 (2.8 %)
+  within 2 days of the window's edges.
+- **Associations** (upper bound, all months): of 44 correspondents with pairs, 28
+  agree with one merchant token at 90 % or more, but they hold 31 of the 253 pairs; 6
+  agree below 50 % and hold 115.
+- **The residual** (the kNN's abstentions, a proxy for the cascade's): 163 of the
+  13,438 abstained rows gain a linked bill (1.2 %). Judged on earlier months only, the
+  bill's correspondent agrees with the row's token on 30, disagrees on 94, and has no
+  earlier pair on 39.
+
+The share is bounded by how many payments have a bill, and in this private book most
+never will. The split by period below was counted on a second, identical run (same
+totals):
+
+| Period | Rows | Bills with a total | Abstained | With a linked bill | Share | Agrees | Disagrees | No earlier pair |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2011–2015 | 4,546 | 0 | 3,299 | 0 | 0.0 % | 0 | 0 | 0 |
+| 2016–2023 | 10,260 | 183 | 6,170 | 37 | 0.6 % | 17 | 11 | 9 |
+| 2024 | 2,194 | 130 | 1,446 | 34 | 2.4 % | 7 | 20 | 7 |
+| 2025 | 2,447 | 189 | 1,425 | 66 | 4.6 % | 4 | 50 | 12 |
+| 2026 (rows to November) | 1,881 | 214 | 1,098 | 26 | 2.4 % | 2 | 13 | 11 |
+| 2024 to 2026 | 6,522 | 533 | 3,969 | 126 | 3.2 % | 13 | 83 | 30 |
+
+- **Coverage limits the share.** Even in 2025, the best year, there are about 8 bills
+  per 100 rows, and 4.6 % of the residual gains a bill.
+- **Agreement does not grow with coverage.** Where the correspondent was paired before,
+  its bank token usually differs (83 against 13 since 2024). Few associations would be
+  confirmed (§4.4), and without one a bill feeds no rule. The cause is not established.
+- **Exact amounts leave some bills unpaired.** On a sample of 133 bills, 85 of the
+  122 in euros had a debit of exactly their total in the window. Four independent
+  readings of the 37 without one gave the same total for 36 of them, so the gap is on
+  the payment side (other channels, fees, discounts), not in the reading.
+- **A business book is untested.** There almost every payment has a receipt and payments
+  often carry the invoice number, so both limits may be far smaller. This data cannot show
+  it.
+- **Residual proxy.** The report's residual is the kNN's abstentions, not the full
+  cascade's; re-measure on the cascade's residual when D4 is reconsidered.
+
+**Decision: keep D3; defer D4.** The share is small, so by §8 D2's rule this proposal
+is revised rather than built as planned. D1 has already left the build order
+(architecture ch.9), so the revision is the one recorded here. D3 is kept: a link from
+a booking to its bill is useful without changing any classification. Its reach is
+bounded too, because a match counts as `linked` only with a confirmed correspondent
+association (§4.2, §4.4), and this data suggests few would be confirmed. D4 is deferred
+until there is meaningful demand for document-keyed rules: in a private book they
+would reach a few percent of the residual at most, and their tag-provenance check
+(§5.2) is not available on this instance. Accepting this proposal, and settling what
+graduation means without D1 and D4, is a separate step.
 
 ## Graduation criteria
 
@@ -714,15 +800,17 @@ What silently misreports if this is subtly wrong:
   PDF parsing in each plugin and lose FITIDs; exports keep FITIDs but usually
   lack balances. Mixing per bank is allowed by the design; the plugins' work
   differs.
-- **Tag provenance — answered.** `GET /api/documents/{id}/history/` gives the
-  actor of each change (§5.2), given `PAPERLESS_AUDIT_LOG_ENABLED`; D0 confirms
-  it on the real instance.
-- **[OPEN] Date window.** Defaults come from D2's lag distribution. Per document
-  type or global?
-- **[OPEN] Paperless permissions.** A dedicated paperless user for Autobook, with
-  view permission on statement and bill types only, seems right. It only works
-  if every other document has an owner: unowned documents are visible to all
-  users. D0 checks this; open until it does.
+- **[OPEN] Tag provenance.** D0 found that the history endpoint refuses the
+  restricted Autobook user (#146), and that an AI filing that writes through the API
+  with a user's token is recorded as that user, not `System` (*D2 result*). §5.2's
+  actor test does not work on this instance. It matters only to D4, which is
+  deferred; §5.2 is revisited with D4.
+- **[OPEN] Date window.** D2's lag distribution supports the default of 30 days
+  before and 60 after the bill's `created` date (*D2 result*). Per document type or
+  global?
+- **Paperless permissions — answered.** A dedicated Autobook user with view
+  permission on the bill types only works: D0 found every document owned, and the
+  restricted user sees the bills and nothing else (*D2 result*).
 - **[OPEN] Stamping default.** Off by default (§6.2). Revisit after D3 if users
   routinely want it.
 - **[OPEN] Line-item splits** (§9) — after D4, if D2 justifies it.
