@@ -25,7 +25,7 @@ body:
         with
         [proposal 0002](https://github.com/Ralphovi/autobook/blob/main/docs/design/proposals/draft/0002-document-driven-booking-via-paperless.md)
         and
-        [proposal 0004](https://github.com/Ralphovi/autobook/blob/main/docs/design/proposals/draft/0004-rules-first-mined-from-history.md)
+        [proposal 0004](https://github.com/Ralphovi/autobook/blob/main/docs/design/proposals/accepted/0004-rules-first-mined-from-history.md)
         as it lists them, described in
         [docs/design/architecture/](https://github.com/Ralphovi/autobook/tree/main/docs/design/architecture).
         Read them before opening — the proposals also record alternatives already

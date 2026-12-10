@@ -6,7 +6,7 @@ outcome is. The design it describes is
 into a Beancount ledger), applying
 [proposal 0002](../docs/design/proposals/draft/0002-document-driven-booking-via-paperless.md)
 (documents via paperless-ngx) and
-[proposal 0004](../docs/design/proposals/draft/0004-rules-first-mined-from-history.md)
+[proposal 0004](../docs/design/proposals/accepted/0004-rules-first-mined-from-history.md)
 (rules mined from history) where 0005's *Relation to the other proposals* lists them.
 Proposal 0001 and proposal 0003, the earlier design, are superseded. The architecture is
 described in [the architecture](../docs/design/architecture/README.md); the design-level
