@@ -941,6 +941,118 @@ builder reports conflicts between any two tiers on historical rows.
   (proposal 0004): creditor-ID and memo-pattern candidates, scored on a held-out
   period, with `created-by: mined` and `mined_cutoff`. Mining never produces a
   split specification.
+
+  In `autobook.pipeline.rules`: `load(path=None)` reads the rules file,
+  `classify(row, rules, coa, *, knn=None, clearing_accounts=None,
+  not_auto=frozenset())` decides one row, and
+  `conflict_report(rows, rules, *, clearing_accounts=None, knn=None)` counts
+  disagreements on history. Nothing writes the file yet, and `autobook propose` does not call
+  the engine yet.
+  - *File.* TOML, `$XDG_CONFIG_HOME/autobook/rules.toml`
+    (`~/.config/autobook/rules.toml` without it). It must be a regular file of
+    the user with no permission for group or others; anything else is refused
+    before it is parsed.
+
+    ```toml
+    version = 1
+    ambiguity_flags = ["AMAZON", "PAYPAL"]  # tier 3: words of A-Z and 0-9
+
+    [[rule]]
+    id = "rewe"
+    source = "Aktiva:Bank:Girokonto"
+    sign = "out"
+    match = { pattern = '^REWE(?!\w)' }
+    target = "Ausgaben:Lebensmittel"
+    priority = 0
+    auto = true
+    created-by = "user"
+
+    [[rule]]
+    id = "versicherung-bundle"
+    match = { creditor_id = "DE98ZZZ09999999999" }
+    splits = [
+      { account = "Ausgaben:Versicherung:Haftpflicht", type = "fixed", cents = 1250 },
+      { account = "Ausgaben:Versicherung:Hausrat", type = "remainder" },
+    ]
+
+    [[rule]]
+    id = "mined-0007"
+    source = "Aktiva:Bank:Girokonto"
+    sign = "out"
+    match = { pattern = '^ZETA\ MARKT(?!\w)' }
+    target = "Ausgaben:Lebensmittel"
+    created-by = "mined"
+    mined_cutoff = 2025-03-31
+    held_out = { coverage = 40, correct = 40 }
+
+    [[rule]]
+    id = "broker-trade"
+    kind = "trade"
+    source = "Aktiva:Broker:Verrechnung"
+    match = { pattern = '^WERTPAPIERKAUF(?!\w)' }
+    ```
+
+  - *Keys.* At the top: `version` (required, `1`), `ambiguity_flags` and the
+    `[[rule]]` tables. Per rule:
+
+    | Key | Value |
+    |-----|-------|
+    | `id` | Required, unique, `[a-z0-9][a-z0-9-]*` |
+    | `match` | Required. Exactly one of `pattern` (tier 4, the rule-pattern language of proposal 0005 section 6.1) and `creditor_id` (tier 1, a SEPA creditor identifier in upper case without spaces) |
+    | `target` | An account in colon form. Exactly one of `target` and `splits`, except in a trade rule |
+    | `splits` | A non-empty list of `{ account, type = "fixed", cents }` (a positive integer) and at most one `{ account, type = "remainder" }` |
+    | `source` | Optional account; absent means any. Required for a mined and for a trade rule |
+    | `sign` | Optional, `"out"` or `"in"`; absent means either. Required for a mined rule |
+    | `priority` | Optional integer, default `0` |
+    | `auto` | Optional boolean, default `true` |
+    | `created-by` | Optional: `"user"` (default), `"mined"` or `"llm"` |
+    | `mined_cutoff` | Optional TOML local date: where the held-out period started |
+    | `held_out` | Optional `{ coverage, correct }`, integer counts, `correct <= coverage` |
+    | `kind` | Absent, or `"trade"`: a trade rule has a `source`, matches by `pattern` only and has no `target` and no `splits` |
+
+    An unknown key is refused, so a document-keyed condition (tier 2, deferred,
+    #182) is too. Any fault refuses the whole file; the error names the rule's
+    position (from 1), its id and the field, never a pattern or a creditor ID,
+    and for a TOML syntax error the line. Accounts are not checked at load.
+  - *Row.* Source account, sign, date, amount in integer cents (a magnitude),
+    currency, normalised token and creditor ID. `row_from_memo` takes the last
+    two from the raw memo, the creditor ID through the miner's extractor
+    (`mining.read_creditor_id`).
+  - *Result.* Either one `account`, or for a split the `postings` (source first,
+    ledger signs, summing to zero); `method` (`rule` or `knn`), `rule_id` (the
+    first in the file where several rules agree), `pre_markable`, `trade_line`.
+    A queued row has none of the destination fields, only a `queue_reason`: a
+    code and the ids of the rules involved.
+  - *Order.* Trade recognition first (below), then tier 1, the flag, tier 4 and
+    the caller's kNN result; tiers 2 and 6 are empty. Within a tier only the
+    matching rules of the highest `priority` present count, and if their targets
+    differ the row is queued (`rules-disagree`). A flagged token is never
+    pre-marked below tier 1, though the proposal is still shown. A rule with
+    `auto = false`, or whose id the caller lists in `not_auto`, never pre-marks;
+    where several rules agree on a row, one such rule is enough to hold it back.
+  - *Queued instead of proposed* (the next tier is not asked): a split that
+    cannot sum exactly to the amount, fixed postings over it included, or whose
+    remainder posting would get 0 cents (`split-mismatch`); a destination, any
+    posting of a split included, that is the row's source account (`destination-is-source`), is a clearing account
+    reached without a trade rule (`clearing-account`), is not open on the row's
+    date (`account-not-open`) or does not allow its currency
+    (`currency-not-allowed`). This holds for a kNN account too.
+  - *Trade lines* (proposal 0005 sections 6 and 18.1). A line a trade rule
+    matches goes to the active clearing account given for its source, never
+    elsewhere. It is queued, still as a trade line, when the source has none
+    (`no-clearing-account`), when the token carries a flag (`ambiguity-flag`),
+    when a creditor-ID or memo-pattern rule that would otherwise decide it names
+    anything else (`trade-conflict`), or when the clearing account is not open or
+    does not allow the currency. kNN plays no part. The rest of section 18.1
+    (matching, claims, evidence screens, retired clearing accounts) is S1's
+    (#127).
+  - *Conflict report.* Over the miner's `MiningRow`s: for every row two matching
+    rules would book differently, whatever their priority, the count per pair of
+    rule ids and per pair of tiers. With `knn` (the caller's kNN result for a
+    row, usually a leave-one-out query), an accepted prediction that names
+    another account than a matching rule counts per rule id and per pair of
+    tiers too (`knn` is a tier there). Counts and rule ids only. The flag
+    proposes no account, so it is not counted.
 - **kNN.** Character n-gram TF-IDF (term frequency–inverse document frequency;
   `char_wb`, 3–5) over the user's own corpus, one index per
   `(source_account, sign)`, cosine distance, exponential recency decay

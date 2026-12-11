@@ -846,11 +846,13 @@ A rule's `priority` orders rules within a tier only.
 
 #### 6.1 Rules
 
-A versioned file, owned by the user. Rules are data: id, match, target,
+A versioned TOML file, owned by the user and private to them
+(`$XDG_CONFIG_HOME/autobook/rules.toml`). Rules are data: id, match, target,
 priority, `created-by` (`user`, `mined`, `llm`), `auto`, and the held-out
 score at acceptance. They are built first and mostly **mined from the user's
 own history**; a human accepts each one against a measurement on a held-out
-period (proposal 0004).
+period (proposal 0004). The full schema is in architecture chapter 5,
+*Classifier*.
 
 - **Creditor ID**: exact, stable across memo reformatting, unique per company.
   Covers most recurring debits — insurance, utilities, telephone,
@@ -974,21 +976,23 @@ through it.
 - **Refusal.** A refused pattern raises one error, `<rule id>: <reason>`. It
   never holds the pattern, which may hold a private name (0004 §4,
   *Privacy*), or a memo, and chains no other error. The rules file's parser
-  adds the file and line.
+  reports it at the rule's position, id and field.
 
 **Split templates.** A rule may target a split specification for fixed-ratio
 cases:
 
-```yaml
-- id: versicherung-bundle
-  match: {creditor_id: DE98ZZZ09999999999}
-  splits:
-    - {account: "Ausgaben:Versicherung:Haftpflicht", type: fixed, cents: 1250}
-    - {account: "Ausgaben:Versicherung:Hausrat",     type: remainder}
+```toml
+[[rule]]
+id = "versicherung-bundle"
+match = { creditor_id = "DE98ZZZ09999999999" }
+splits = [
+  { account = "Ausgaben:Versicherung:Haftpflicht", type = "fixed", cents = 1250 },
+  { account = "Ausgaben:Versicherung:Hausrat", type = "remainder" },
+]
 ```
 
-Amounts are **integer cents**, never a decimal a YAML parser would read as a
-float. A computed split must sum exactly to the line's amount; a mismatch
+Amounts are **integer cents**; a float or a string is refused when the file is
+loaded. A computed split must sum exactly to the line's amount; a mismatch
 fails the row. **Splits are rules-tier only**: kNN and the LLM return a single
 account.
 

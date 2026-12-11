@@ -12,7 +12,8 @@ they come from backtest evidence, never from code (AGENTS.md).
 Only ``observed`` and ``corrected`` rows can enter an index, all normalised under one
 normaliser version. Refusal is an error (:class:`KnnError`), never a silent skip.
 
-``classify`` is still the stub: the cascade itself arrives with a later build step.
+The cascade that puts this tier below the rules is
+:func:`autobook.pipeline.rules.classify`, which takes a :class:`KnnResult`.
 
 Pipeline module: must never import `gnucash`.
 """
@@ -38,7 +39,6 @@ __all__ = [
     "KnnError",
     "KnnIndex",
     "KnnResult",
-    "classify",
     "index_rows",
 ]
 
@@ -442,8 +442,3 @@ class KnnIndex:
             share=share,
             failed_gates=frozenset(failed),
         )
-
-
-def classify() -> None:
-    """Entry point of the classifier block."""
-    raise NotImplementedError
