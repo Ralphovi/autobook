@@ -856,10 +856,125 @@ period (proposal 0004).
   Covers most recurring debits — insurance, utilities, telephone,
   subscriptions, rent by direct debit — with certainty. Creditor IDs are
   registered business identifiers and may be shared.
-- **Memo pattern**: a regular expression on the normalised memo.
+- **Memo pattern**: a pattern in the rule-pattern language below, matched
+  against the normalised memo.
 - Counterparty IBANs may belong to individuals: local only, never shared.
 - **Ambiguity flags** force `?` for merchants whose lines cannot be told apart
   from the memo. Only a tier above the flag may decide such a line.
+
+**Rule-pattern language.** One language for every memo pattern, whoever wrote
+it (mined, hand-written or drafted by the LLM; only `created-by` differs), and
+for the ambiguity flags. `autobook.pipeline.rule_pattern` implements it: the
+miner, the rules file's parser and the rule engine compile every pattern
+through it.
+
+- **Dialect.** Python `re` syntax on `str`, with Unicode semantics and no
+  flags, restricted to the safe subset below.
+- **Subject.** A pattern matches the normalised token (§6.4): upper-cased with
+  `str.upper()`, the profile's noise removed, whitespace runs as one space.
+  Matching is case-sensitive, so patterns are written in upper case; there are
+  no inline flags, so `(?i)` cannot change that. Memos come in any script and
+  language: the language restricts a pattern's structure, never which
+  characters a literal or a class may hold.
+- **Meaning.** That of `re.search`: the pattern's own anchors decide where it
+  may match. Every accepted pattern starts with `^` and no flag is allowed (so
+  no `MULTILINE`), so `search` and `match` agree; the implementation calls
+  `Pattern.match`.
+- **Literal form and token boundary.** The literal form of a token `T` is `^` +
+  `re.escape(T)` + `(?!\w)`: it matches a token that starts with `T` where no
+  word character follows. It replaces 0004 §2's `^TOKEN\b`, because `\b` after
+  a non-word character needs a word character next: `^MUSTER\ GMBH\.\b` never
+  matches the token `MUSTER GMBH.`. The miner proposes exactly this form. A
+  hand-written pattern may use `\b`, but after a non-word character `\b` does
+  not mean "end of the token"; write `(?!\w)`.
+- **Ambiguity flags.** A flag is a word of `A-Z` and `0-9`. A token carries the
+  flag `W` when the literal form of `W` matches it. The flags are combined into
+  one anchored `^(?:W1|…|Wn)(?!\w)`, which has no quantifier, so a match costs
+  at most the flags' total length and a long flag list keeps loading. No flag
+  at all matches no token, in constant time.
+- **Safe subset.** Checked when a pattern is compiled, never by a timeout, so a
+  rule's result never depends on the machine's load. The check is a whitelist.
+  It accepts literal characters and escaped literals (`\.`, `\*`, …); the
+  classes `\w \W \d \D \s \S`; bracket classes `[…]` and `[^…]` without an
+  unescaped `[` inside and without the set operators `--`, `&&`, `~~` and
+  `||`; `.`; `\b`; a leading `^` (required) and a trailing `$`; plain groups
+  `(…)` and non-capturing groups `(?:…)`; the lookaheads `(?=…)` and `(?!…)`;
+  `|` inside a group; and the quantifiers `?`, `*`, `+`, `{n}`, `{m,n}` and
+  `{m,}`, greedy or lazy. A count `m` or `n` is written in the digits `0`–`9`
+  and read as a decimal number, as `re` reads it, so `{02}` is `{2}`.
+  Everything else is refused: `{,n}` and `{,}` (write `{0,n}` and `*`),
+  backreferences, lookbehinds, inline and scoped flags, named groups,
+  comments, conditionals, and Python 3.11's atomic groups and possessive
+  quantifiers, which a portable subset leaves out. Where `re` reads a
+  character two ways, the pattern must escape it: a `{` that starts no
+  quantifier is written `\{`, and a `]` first in a class `\]`. A pattern is
+  refused when:
+  - it does not compile, or uses anything outside the whitelist. Groups nested
+    more than 100 deep count as not compiling: CPython's compiler recurses for
+    every group, and a fixed limit keeps the refusal independent of the
+    caller's stack;
+  - it does not start with `^`, or has a `|` outside every group (the branch
+    after it would lack the anchor), a `^` after the start or a `$` before the
+    end;
+  - it holds more than one **variable quantifier** (`?`, `*`, `+`, `{m,n}`
+    with `m < n`, `{m,}`; a fixed `{n}` or `{n,n}` does not count, and counts
+    compare as numbers, so `{2,02}` is fixed);
+  - a quantifier applies to `\b`, `^`, `$` or a lookahead, or stands inside a
+    lookahead;
+  - a quantified group holds a quantifier or an alternation (`(A+)+`,
+    `(A|AA)+`);
+  - its step bound is over the limits (below);
+  - it is longer than 4,096 characters, unless it is an exact literal form;
+  - it matches the empty string (`^`, `^.*`, `^(?!\w)`): it would decide a row
+    with no token text behind it. A pattern that matches every non-empty token
+    (`^.`) is accepted on purpose: how broad a rule is shows in its held-out
+    numbers and the conflict report (0004 *Risks*, "A pattern too broad"), not
+    in the language.
+- **Step bound.** An upper bound `a + b·n` on the backtracking steps of one
+  match on a token of `n` characters, read from the pattern's structure:
+  - a literal, an escaped literal, `.`, a `\w`-style class and `\b` cost 1
+    step. A bracket class costs 1 plus its number of members: a member is a
+    character, a range `X-Y` or an escape such as `\w` or `\.`, and the
+    negating `^` is not one. `re` checks a class it cannot fold into a bitmap
+    one member at a time, so a large class under a repeat is slow. The leading
+    `^` and the trailing `$` cost 1 step each;
+  - a fixed `{n}` on an item of `s` steps costs `1 + n·s`. The one variable
+    quantifier, with least count `m`, on an item of `s` steps costs
+    `1 + (m+1)·s` steps plus `s` per character, in `1 + n` ways;
+  - a group costs the sum over its branches of 1 plus the branch's steps, and
+    its ways are the sum of theirs. A lookahead has one way;
+  - in a row of items, `steps(x, rest) = steps(x) + ways(x)·steps(rest)`, and
+    the ways multiply. With one variable quantifier, two terms that grow with
+    `n` never multiply.
+
+  A pattern is refused when `a` is over **65,536** or `b` is over **1,024 per
+  character**. So `^.*A{k}Z` has `b = k + 3` and loads up to `k = 1,021`;
+  `^.*A{k}Z$` has `b = k + 4`, since `$` counts; `^.*(){k}!` has
+  `b = k + 3` and `^.*(A){k}Z` has `b = 2k + 3`; and `.*` before a class of
+  `k` members has `b = k + 3`, since the class counts its members. At 1,024
+  the slowest accepted shape costs about 4 µs per token character on CPython
+  3.14, and `^.*(?:M1|…|M100)` with about a hundred eight-character
+  alternatives still fits. The limits are deliberately tight; raising one is
+  additive (no accepted pattern becomes refused) and needs a worst-case
+  argument. The fixed adversarial lists in `tests/test_rule_pattern.py` pin
+  them: the shapes refused at compile, among them `^(A|AA)+$`, `^(A+)+B`,
+  `^\w*\w*Z` and the smallest of each worked shape over the bound, and the
+  worst accepted shapes, among them the largest of each worked shape that
+  loads, which the test times on failing tokens of 4,000 and 16,000
+  characters.
+- **Exact literal forms.** A pattern that equals the literal form of some token
+  is accepted whatever its length, and the step bound does not apply to it: it
+  has no quantifier and no alternation, so it cannot backtrack, and a match
+  costs at most the shorter of the pattern and the token. Whether a pattern is
+  one is decided exactly: strip the anchors, undo the escaping, escape again
+  and compare. The literal form of the empty token is refused, as it matches
+  the empty string. So a key mined from any token can be written to the rules
+  file and loaded back unchanged. Should a later Python escape differently, an
+  old literal form is simply checked as a hand-written pattern.
+- **Refusal.** A refused pattern raises one error, `<rule id>: <reason>`. It
+  never holds the pattern, which may hold a private name (0004 §4,
+  *Privacy*), or a memo, and chains no other error. The rules file's parser
+  adds the file and line.
 
 **Split templates.** A rule may target a split specification for fixed-ratio
 cases:
@@ -3473,9 +3588,14 @@ chose, so it changes when an earlier lot does.
 | Header: securities stay out of scope | In scope in phases (§18, ADR-0006). Bills play no part in them. |
 | §4: Autobook reads bills from paperless over its REST API, with a token from the Secret Service | Unchanged. Autobook keeps its read client; bill candidates handed over by the driver were considered and rejected (*Alternatives considered*, #103). |
 
-**0004 still applies, with one change:** its exclusion of schedulable
-recurring debits from mining (§2, *Never mined*) is removed. They are mined
-like any other group and mostly become creditor-ID rules.
+**0004 still applies, with two changes:**
+
+1. Its exclusion of schedulable recurring debits from mining (§2, *Never
+   mined*) is removed. They are mined like any other group and mostly become
+   creditor-ID rules.
+2. Its anchored pattern `^TOKEN\b` (§2, and *Risks*) is replaced by the
+   anchored form defined in §6.1, the literal form `^TOKEN(?!\w)`: `\b` never
+   matches at the end of a token that ends in a non-word character.
 
 ## Alternatives considered
 
