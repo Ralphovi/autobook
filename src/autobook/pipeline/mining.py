@@ -18,8 +18,9 @@ Two tiers are mined, with no model:
 * **tier 4, merchant pattern** — rows with no creditor ID, per ``(source_account,
   sign)``. A token is a *seed* when the kNN query for it passes both gates, the rows whose
   token is exactly it all name one destination, and that destination is the query's
-  candidate. The seed proposes the anchored pattern ``^TOKEN(?!\\w)``, and the rows whose
-  token matches it are the group. The kNN gates the cluster here; it does not classify.
+  candidate. The seed proposes its literal form ``^TOKEN(?!\\w)``, compiled by
+  :mod:`autobook.pipeline.rule_pattern` like any rule's pattern, and the rows whose token
+  matches it are the group. The kNN gates the cluster here; it does not classify.
   Other merchants' rows take part in the query and its gates, but cannot veto a seed.
 
 A group is a candidate when it has at least :data:`MIN_ROWS` rows, at least
@@ -61,6 +62,13 @@ from typing import Final, Literal
 from autobook.contracts import CoaContract, CorpusContract, Sign
 from autobook.pipeline.classifier import HALF_LIFE_DAYS, IndexRow, KnnIndex, index_rows
 from autobook.pipeline.normaliser import Normaliser
+from autobook.pipeline.rule_pattern import (
+    RulePattern,
+    compile_flags,
+    compile_pattern,
+    is_flag_word,
+    literal_pattern,
+)
 
 __all__ = [
     "CREDITOR_ID_REFUSALS",
@@ -220,18 +228,6 @@ def mining_rows(corpus: CorpusContract, normaliser: Normaliser) -> tuple[MiningR
 
 # --- what is never mined --------------------------------------------------------------
 
-_FLAG: Final = re.compile(r"[A-Z0-9]+")
-
-
-def _anchored(text: str) -> str:
-    """``text`` as a pattern anchored at the token's start and at a word's end.
-
-    ``(?!\\w)`` and not ``\\b``: a token that ends in a non-word character
-    (``MUSTER GMBH.``, ``SHOP*``) is matched too, and ``ZETA`` still does not match
-    ``ZETAX``.
-    """
-    return "^" + re.escape(text) + r"(?!\w)"
-
 
 class Exclusions:
     """The ``coa`` and the caller's settings that say which rows are never mined.
@@ -240,7 +236,8 @@ class Exclusions:
     one of them is a transfer, which the structural checks own. ``clearing_accounts`` are
     account paths; each must be an account the ``coa`` holds under the ``assets`` root.
     ``ambiguity_flags`` are non-empty upper-case words (``[A-Z0-9]+``); a normalised token
-    *carries* a flag when it matches ``^FLAG(?!\\w)``, the anchoring of a tier-4 pattern.
+    *carries* a flag when it matches ``^FLAG(?!\\w)``, the flag's literal form
+    (:func:`autobook.pipeline.rule_pattern.compile_flags`).
     Anything else raises :class:`MiningError` located at ``clearing_accounts[<i>]`` or
     ``ambiguity_flags[<i>]``, so a typo fails loudly and does not quietly switch the
     abstention rule off (proposal 0005 section 18.1).
@@ -260,11 +257,10 @@ class Exclusions:
                 raise MiningError(f"clearing_accounts[{i}]: not an account of the coa's assets")
         self._clearing = frozenset(clearing_accounts)
         for i, flag in enumerate(ambiguity_flags):
-            if type(flag) is not str or _FLAG.fullmatch(flag) is None:
+            if not is_flag_word(flag):
                 raise MiningError(f"ambiguity_flags[{i}]: expected an upper-case word")
         self._flags = tuple(sorted(set(ambiguity_flags)))
-        words = "|".join(re.escape(word) for word in self._flags)
-        self._flagged = re.compile("^(?:" + words + r")(?!\w)") if words else None
+        self._flagged = compile_flags(self._flags)
         for i, account in enumerate(imported_accounts):
             if type(account) is not tuple or not all(type(part) is str for part in account):
                 raise MiningError(f"imported_accounts[{i}]: expected an account path")
@@ -279,7 +275,7 @@ class Exclusions:
         return self._flags
 
     def carries_flag(self, token: str) -> bool:
-        return self._flagged is not None and self._flagged.match(token) is not None
+        return self._flagged.matches(token)
 
     def is_transfer(self, destination: _Account) -> bool:
         """Whether ``destination`` is an imported account."""
@@ -364,16 +360,14 @@ class RuleSet:
         self.candidates: Final = tuple(candidates)
         self.exclusions: Final = exclusions
         self._by_creditor: Final[dict[tuple[_Account, Sign, str], int]] = {}
-        self._by_pattern: Final[
-            dict[tuple[_Account, Sign], list[tuple[re.Pattern[str], int]]]
-        ] = {}
+        self._by_pattern: Final[dict[tuple[_Account, Sign], list[tuple[RulePattern, int]]]] = {}
         for position, candidate in enumerate(self.candidates):
             if candidate.tier == 1:
                 key = (candidate.source_account, candidate.sign, candidate.key)
                 self._by_creditor[key] = position
             else:
                 group = (candidate.source_account, candidate.sign)
-                pattern = re.compile(candidate.key)
+                pattern = compile_pattern(f"candidates[{position}].key", candidate.key)
                 self._by_pattern.setdefault(group, []).append((pattern, position))
 
 
@@ -404,7 +398,7 @@ def apply_candidates(rules: RuleSet, row: MiningRow) -> Decision | None:
     matches = [
         position
         for pattern, position in rules._by_pattern.get((index.source_account, index.sign), ())
-        if pattern.match(index.token) is not None
+        if pattern.matches(index.token)
     ]
     if not matches:
         return None
@@ -461,12 +455,12 @@ def _tier1(eligible: Sequence[MiningRow], cutoff: datetime.date) -> list[Candida
 
 
 def _matching(
-    pattern: re.Pattern[str],
+    pattern: RulePattern,
     prefix: str,
     names: Sequence[str],
     by_token: dict[str, list[IndexRow]],
 ) -> list[IndexRow]:
-    """The rows whose token matches ``pattern``, an anchored ``prefix``.
+    """The rows whose token matches ``pattern``, the literal form of ``prefix``.
 
     Every such token starts with ``prefix``, so only the run of sorted ``names`` that
     does is tried.
@@ -476,7 +470,7 @@ def _matching(
         name = names[position]
         if not name.startswith(prefix):
             break
-        if pattern.match(name) is not None:
+        if pattern.matches(name):
             rows.extend(by_token[name])
     return rows
 
@@ -509,8 +503,8 @@ def _tier4(
             own = {row.destination_account for row in by_token[token]}
             if len(own) != 1:
                 continue
-            key = _anchored(token)
-            pattern = re.compile(key)
+            key = literal_pattern(token)
+            pattern = compile_pattern("mined key", key)
             group = _matching(pattern, token, names, by_token)
             if len(group) < MIN_ROWS:
                 continue  # `_verdict` would refuse it; spares the query
