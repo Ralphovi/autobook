@@ -20,12 +20,15 @@ expected to keep changing.
 | 2. Proposals | [`proposals/`](proposals/README.md) | The change process | `draft/` → `accepted/`; accepted records are immutable |
 | 3. Architecture overview | [`architecture/`](architecture/README.md) | Descriptive, living | Edited continuously; always describes the current system |
 
-Autobook has **no specification yet**. The class exists (ADR-0004) for formats
-that must outlive the software that wrote them. Under proposal 0005 Autobook
-writes entries into a plain-text ledger that the user, Beancount and Fava also
-read, and its own undo depends on their exact form. That format gets the first
-specification when the ledger writer is built. The staging table stays internal
-and disposable. A shareable rule-pack format would be the second candidate.
+Specifications are listed in the [specs index](specs/README.md). The first one
+is the [review-file specification](specs/review-file/v1.md), still a draft: the
+contract between what writes the review file and what reads it back. The class
+(ADR-0004) is also for formats that must outlive the software that wrote them.
+Under proposal 0005 Autobook writes entries into a plain-text ledger that the
+user, Beancount and Fava also read, and its own undo depends on their exact
+form. That format is specified when the ledger writer is built. The staging
+table stays internal and disposable. A shareable rule-pack format would be a
+later candidate.
 
 ### 1. Decision records (`adr/`)
 
