@@ -29,6 +29,7 @@ IMPLEMENTED = {
     "autobook.pipeline.normaliser",
     "autobook.pipeline.paperless",
     "autobook.pipeline.rule_pattern",
+    "autobook.pipeline.rules",
     "autobook.pipeline.statement_source",
     "autobook.pipeline.trial",
     "autobook.staging",

@@ -375,9 +375,22 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   review), then memo-pattern rules, then **kNN** (k-nearest-neighbours) over the user's
   own booking history, then an optional **LLM** (large language model) for the tail,
   whose answer must be one account from the live chart of accounts, open on the line's
-  date, allowing its currency, and not under the Equity root. Only the kNN tier is built
-  (`pipeline/classifier`, `KnnIndex`); `classify`, the rules and the LLM tail are
-  designed only, and rule packs are designed only.
+  date, allowing its currency, and not under the Equity root. Built: the kNN tier
+  (`pipeline/classifier`, `KnnIndex`), and the rules file with the rule engine
+  (`pipeline/rules`: creditor-ID, memo-pattern and trade rules, the ambiguity flag, and
+  the order above with a kNN result). Nothing calls the engine from a command yet.
+  Document-keyed rules, the LLM tail and rule packs are designed only.
+  - The rules file is TOML in `$XDG_CONFIG_HOME`. It is refused before it is parsed
+    unless it is a regular file of the user with no group or other permission, checked
+    and read through one descriptor. Any fault refuses the whole file, and no error
+    quotes a pattern, a creditor ID or the file's text.
+  - What counterparty text reaches the engine is the normalised token, matched only by
+    patterns in the checked rule-pattern language, and the creditor ID, read by the same
+    trust rule as the miner's (above). The engine only proposes: it queues a row whose
+    rules disagree, whose split does not sum exactly in integer cents, or whose
+    destination is the source account, is not open, does not allow the currency or is a
+    clearing account reached without a trade rule. It never allows a flagged token to be
+    pre-marked except by a creditor-ID rule, and it queues a flagged trade line.
   - The kNN tier has two abstention gates: the nearest neighbour's distance must be at
     most `max_distance`, and the recency-weighted vote's margin at least `min_margin`.
     It proposes one account only when both pass; otherwise it abstains and names the

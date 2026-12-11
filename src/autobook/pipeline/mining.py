@@ -84,8 +84,10 @@ __all__ = [
     "apply_candidates",
     "creditor_id_refusal",
     "default_cutoff",
+    "is_creditor_id",
     "mine",
     "mining_rows",
+    "read_creditor_id",
 ]
 
 # Proposal 0004 section 2: at least this many rows, and this share of the recency-weighted
@@ -188,6 +190,21 @@ def _read_creditor_id(raw_memo: str) -> tuple[str | None, CreditorIdRefusal | No
     return value, None
 
 
+def read_creditor_id(raw_memo: str) -> str | None:
+    """The creditor ID the memo is trusted to carry, else ``None``.
+
+    The one extractor, for mining and for the rule engine: exactly one ``CRED+`` tag
+    before the purpose text, its value in the creditor-identifier shape.
+    :func:`creditor_id_refusal` says why a memo with a ``CRED+`` tag has none.
+    """
+    return _read_creditor_id(raw_memo)[0]
+
+
+def is_creditor_id(value: str) -> bool:
+    """Whether ``value`` has the creditor-identifier shape :func:`read_creditor_id` yields."""
+    return _CREDITOR_ID.fullmatch(value) is not None
+
+
 def creditor_id_refusal(raw_memo: str) -> CreditorIdRefusal | None:
     """Why a memo that has a ``CRED+`` tag yields no creditor ID, else ``None``.
 
@@ -221,7 +238,7 @@ def mining_rows(corpus: CorpusContract, normaliser: Normaliser) -> tuple[MiningR
     """
     rows = index_rows(corpus, normaliser)
     return tuple(
-        MiningRow(row, _read_creditor_id(source.raw_memo)[0])
+        MiningRow(row, read_creditor_id(source.raw_memo))
         for source, row in zip(corpus.rows, rows, strict=True)
     )
 

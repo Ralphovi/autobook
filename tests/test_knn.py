@@ -639,7 +639,6 @@ def test_the_result_holds_one_account_path_and_no_split_type_exists() -> None:
         "KnnError",
         "KnnIndex",
         "KnnResult",
-        "classify",
         "index_rows",
     }
 
@@ -649,6 +648,6 @@ def test_the_result_holds_one_account_path_and_no_split_type_exists() -> None:
     assert all(isinstance(part, str) for part in result.account)
 
 
-def test_the_cascade_entry_point_is_still_the_stub() -> None:
-    with pytest.raises(NotImplementedError):
-        classifier.classify()
+def test_the_cascade_is_not_in_the_knn_module() -> None:
+    # The stub is gone: the cascade, splits included, is `autobook.pipeline.rules`.
+    assert not hasattr(classifier, "classify")
