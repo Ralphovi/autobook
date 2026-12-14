@@ -19,16 +19,16 @@ tags:
 All under `src/autobook/`, one module per building block. Each stub module sets
 `__all__` to the one name of its entry point; a block that has been built
 (`normaliser`, `classifier`, `trial`, `contracts`, `paperless`, `bill_matcher`,
-`statement_source`, `admission`, `review_file`, `staging`, `config`)
-exports its real API instead.
+`statement_source`, `admission`, `review_file`, `review_parser`, `decide`, `staging`,
+`config`) exports its real API instead.
 
 | Path | Block |
 |------|-------|
 | `contracts.py` | The versioned contracts (section 5.1). Standard library only. |
-| `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose` and `review-file` need it (*Staging store*, below). |
+| `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose`, `review-file` and `decide` need it (*Staging store*, below). |
 | `config.py` | The configuration file (proposal 0005 §4.5): `[ledger]` and `[[sources]]`, read with `tomllib`. Standard library only. |
-| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose` and `review-file` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
-| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
+| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose`, `review-file`, `decide` and `trial backtest` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
+| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file` with its parser `review_parser` and `decide`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
 | `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. |
 
 Of the modules under `book/`, `reader` and `identity` are built; `applier`,
@@ -1251,7 +1251,7 @@ Nothing else reaches the ledger.
 
 The file is parsed back **by ID, never by position**, strictly: an unknown ID,
 an unknown status character, an account that is not open in the ledger or an
-amount or currency that differs from staging aborts the whole parse with a line number. A split row's posting lines, the source posting first, carry the row's ID and a posting number; destination accounts may be changed and are checked against the live chart of accounts, amounts may not
+amount or currency that differs from staging aborts the whole parse with a line number. A split row's posting lines, the source posting first, carry the row's ID and a posting number; destination accounts may be changed and are checked against the live chart of accounts, the amounts of a split a rule proposed may not: a split with other amounts or parts is one the user writes
 (exit code 5) and applies nothing. A row with a weak bill match carries a hint
 line, nothing more. What was proposed and what was saved are both recorded per
 row; corrections are recorded as `corrected` corpus rows. `autobook decide`
@@ -1330,10 +1330,103 @@ fixes is fixed here:
   included), format character (the bidi controls), surrogate and line or paragraph
   separator is shown as U+FFFD, and so is white space in a column before the description.
   Text stays on its line and can forge no other; a parser takes structure from the columns
-  before the description only.
+  before the description only. A description that would make its line longer than half
+  the parser's line limit is cut short with `…` (#194, *Framing and encoding*, below).
 - **`reviews.gate_results`** is keyed by proposal ID, one list per listed row with one
   object per FX leg the file shows: `{"account": […], "currency": "…", "result": "…"}`;
   `[]` where none is shown. `reviews.baselines` is the specification's (R3).
+
+**As built (#194).** `autobook decide --from FILE [--check] [--config PATH]` loads the main
+ledger as `propose` does, for its chart of accounts, reads the file, and records its
+decisions to staging in one `BEGIN IMMEDIATE` transaction begun before the first staging
+read. It writes no ledger. `--check` does everything but the write. It exits 0 when the
+decisions are recorded; 3 for a file with no header, with a header that names no recorded
+review, or with a row that is not in that review or was proposed again since; 5 for a file
+that does not parse or a decision R4 refuses, with the line number (the row ID where the
+refusal is of a row the file does not list); 2 for a configuration, ledger, store or
+read error. Every refusal records nothing, and no message quotes the file. The framing and
+the header are checked before staging is opened, and `decide` opens the store as it is:
+it creates none and upgrades no version 1 store, which holds no review (exit 3). So a
+refusal and `--check` leave the store byte-identical.
+
+- `pipeline/review_parser.py` is the parser: a pure function from the file's bytes and the
+  typed facts of staging, the review record and the chart of accounts to one decision for
+  each listed row, or the first error. It reads every row kind of proposal 0005 section 12
+  and the specification: split posting lines, candidate lines and `m`, trade lines,
+  `unverified` rows and `u`.
+- `pipeline/decide.py` applies the specification's decide table (R4, with `s`, `x`, `a`
+  and `?` on `unverified` rows) and writes `status`, `approved_account`,
+  `approved_splits`, `human_correction`, `revision`, `matched_entry`, `match_source` and,
+  for a rebind, `applied_entry`. A row the file omits, or no longer marks, is withdrawn
+  only where it is `approved`.
+- An account column left as `review-file` wrote it is the staged account, never the shown
+  text read back, which escaping may have changed. `a` with the row's account typed over
+  is a create to the typed account, never a confirm of the match the review proposed
+  (the specification, C129), and that account must be open on the row's date and allow
+  its currency (L1).
+- A **split the user writes** (proposal 0005 section 12) is `(split)` in a row's account
+  column with posting lines that are not a proposed split's as staged: the `.0` source
+  posting exactly as staged, then two parts or more numbered without gaps, each a
+  non-zero amount in whole cents in the row's currency, to an account of the chart that
+  is neither the source account nor under Equity, summing to exactly minus the source
+  posting in integer cents. Only a row offered `full` or `no_chosen_match` that is no
+  trade line may have one, and never with a match. `a` records its parts in
+  `approved_splits`.
+- A create marked `a` whose source account the ledger has since closed, or whose `open`
+  no longer names the row's currency, is queued, not approved: the file cannot change the
+  source account, so it refuses nothing.
+- A `match` that re-asserts the match the review held (`held_match` `chosen` or
+  `rebound`: the pre-marked `m`, or a held match) is refused (exit 5) unless the row is
+  still `approved` and holds that match (G2): an older review never overrides a later
+  decision that kept the row's revision.
+- `human_correction` is NULL where the saved destination is the proposed one, else
+  `{"proposed": …, "saved": …}`, each an account's path components, a split's posting
+  list, or `null`. A rebind adds `matched_entry`, `match_source` and `applied_entry`, the
+  match it replaced.
+- `proposals.proposed_splits` and `approved_splits` hold the destination postings of a
+  split, `[{"account": […], "amount_cents": 1250}, …]`, with the ledger's sign, in the
+  row's currency. `review-file` shows a split stored in this form. Nothing writes
+  `proposed_splits` yet.
+- `decide.corrected_rows` gives the `approved` and `applied` rows whose saved destination
+  is not the proposed one as kNN index rows with provenance `corrected`. A split has no
+  one destination and gives none. Nothing feeds an index with them yet.
+
+**Framing and encoding**, which neither proposal 0005 nor the specification fixes: the file
+is UTF-8 without a byte order mark; every line ends with LF, the last one included (CRLF is
+refused); it holds at most 4 MiB, and a line at most 8192 bytes (`review_file.MAX_FILE_BYTES`
+and `MAX_LINE_BYTES`, which the parser reads). `review-file` writes no file over them: it
+cuts a description short with `…` where the line would be longer than 4096 bytes, half the
+limit, which leaves the user room to type over an account, and it refuses (exit 2, nothing
+recorded) a review whose file would still be over either limit; no control or format
+character (NUL, tab, CR and the bidi controls included), surrogate or line or paragraph
+separator stands anywhere in it, in the description and comments too, as the renderer
+writes none. Line 1 is the header. Columns are separated by one or more spaces. A line
+starting with `#` and a blank line are skipped. A posting number is 0 or up to four digits
+without a leading zero. Accounts, IDs, dates and amounts are compared byte for byte, as
+`review-file` writes them: nothing is normalised, so a homoglyph is another account.
+
+**What `decide` does not do yet.**
+
+- It refuses (exit 5) a file with a candidate line, so no `m` or `u`: no review written
+  from staging shows one before correlation is built, and the approved candidate set (R3)
+  and the judgement (R5) that `reviews.baselines` would hold are not written.
+  `decide.record` takes typed decisions and records a match or a rebind.
+- No version gate (#46): `version_tuple` is NULL and nothing is compared.
+- The checks that need the ledger's entries are not made: no claim is found orphaned, a
+  match's entry is not looked up (G2 checks the claims in staging only), and rejecting an
+  `unverified` row takes no other row with it (G1). The rejection of an S2 trade group's
+  unresolved rows together (proposal 0005 section 10.3) is the extension the S2 step must
+  add.
+- R3's *A destination typed over* applies where the review record holds `shown` for the
+  row. A review written from staging ran no search, so `a` on an account typed over there
+  is recorded as usual; proposal 0005 section 10.3 has `apply`, not built yet, search the
+  destination again.
+- A split the user writes leaves `disposition` and `method` as `propose` wrote them;
+  `create_split` and `user_split` (proposal 0005 section 12) need a staging migration,
+  since `method` allows neither.
+- The refusal while a batch journal exists (exit 4) comes with the journal (#38), and the
+  privacy check of the file handed back (proposal 0005 section 12) is not built: the file
+  is read plainly.
 
 ### Trial tooling (scenario 1)
 
@@ -1640,7 +1733,8 @@ staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the
 `name`, `raw_memo`, `status = pending`, `proposal_id` = `AB-` and a ULID made from the
 standard library, `revision` 0 and `ts`; no disposition yet) and `correction_holds` (its
 `hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
-same row). `review-file` writes one `reviews` row per run (*Review file*, above).
+same row). `review-file` writes one `reviews` row per run, and `decide` writes the decision
+columns of the listed `proposals` (*Review file*, above).
 `clearing_accounts`, `transfers_pending`, `operations` and `preimages` are created empty and
 nothing writes them yet, and no assertion is recorded.
 
@@ -1666,7 +1760,7 @@ or others can reach, or whose schema version is unknown, is refused (exit 2). Th
 PostgreSQL URI below is not built yet.
 
 **One transaction per call (D4).** The writer lock, the journal and the pre-image checks are
-#38's. Until then a `propose` or `review-file` call holds SQLite's `BEGIN IMMEDIATE` from before its first
+#38's. Until then a `propose`, `review-file` or `decide` call holds SQLite's `BEGIN IMMEDIATE` from before its first
 staging read to one commit at the end, so a call that fails anywhere (a seam in staging that
 raises after the first file was written, a ledger that does not load) leaves every table as it
 was, and a second run waits, then is refused, instead of interleaving.
@@ -1831,7 +1925,7 @@ editor or another program (proposal 0005 §4.2).
 | `autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -] [--json] FILE…` | Attach a producer string to the named `FILE`; original checksums are read from standard input, never from the arguments, which other users can see (proposal 0005 §4.2). Admit the statements, dedup, correlate, classify, dispose, run the batch gate, stage | read |
 | `autobook pending` | Count and list pending proposals; exit 1 when there are none | none |
 | `autobook review-file` | Write the review file of the pending queue to standard output and record the review in staging | none: reads staging only (*Review file*, *No account list read*) |
-| `autobook decide --from FILE` | Parse a saved review file and record its decisions to staging; `--check` parses only | read (account list) |
+| `autobook decide --from FILE [--check] [--config PATH]` | Parse a saved review file and record its decisions to staging; `--check` validates and records nothing | read (account list) |
 | `autobook apply --from FILE` | `decide`, then book the approved rows: write, read back, assert | **write** |
 | `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` — except a batch holding an S1 trade create, whose confirmation `--yes` cannot bypass (proposal 0005 §18.1): non-interactively it refuses without writing | **write** |
 | `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |

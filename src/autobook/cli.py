@@ -4,10 +4,12 @@ Built so far: ``autobook export``, which prints the reader's ``coa`` and
 ``corpus`` contracts and is read-only, ``autobook propose``, which admits OFX
 statements into the staging store (:mod:`autobook.pipeline.admission`), ``autobook
 review-file``, which writes the review file of the pending queue and records the review
-in staging (:mod:`autobook.pipeline.review_file`), and ``autobook trial backtest``, the
-rolling-origin backtest of an exported corpus (:mod:`autobook.pipeline.trial`), which
-reads two contract files and writes one report file. ``export`` and ``propose`` reach the
-ledger only through :mod:`autobook.book.reader` and :mod:`autobook.contracts`;
+in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which parses a
+saved review file and records its decisions to staging (:mod:`autobook.pipeline.decide`),
+and ``autobook trial backtest``, the rolling-origin backtest of an exported corpus
+(:mod:`autobook.pipeline.trial`), which reads two contract files and writes one report
+file. ``export``, ``propose`` and ``decide`` reach the ledger only through
+:mod:`autobook.book.reader` and :mod:`autobook.contracts`, and only read it;
 ``review-file`` and ``trial`` open no ledger.
 
 Standard output carries what was asked for, ``export``'s contracts, ``propose``'s report
@@ -45,7 +47,7 @@ from autobook.contracts import (
     coa_to_json,
     corpus_to_json,
 )
-from autobook.pipeline import admission, review_file
+from autobook.pipeline import admission, decide, review_file, review_parser
 
 __all__ = ["main"]
 
@@ -58,9 +60,14 @@ _EXIT_NOTHING: Final = 1
 # code 4. The numbering of section 4.3 is fixed now that ``propose`` returns 7.
 _EXIT_USAGE: Final = 2
 
-# "The batch gate or the version gate refused" (section 4.3). Built of the two so far:
-# the refusal of a changed periodless setting (section 9.3), which records nothing.
+# "The batch gate or the version gate refused" (section 4.3). Built so far: the refusal
+# of a changed periodless setting (section 9.3), and `decide`'s of a review file that is
+# not of a current review (section 10.3). Both record nothing.
 _EXIT_GATE: Final = 3
+
+# "The review file did not parse" (section 4.3): the line number and the reason are on
+# standard error, and nothing of the file is recorded.
+_EXIT_REVIEW_FILE: Final = 5
 
 # "A statement was rejected at admission" (section 4.3): the reason is reported per
 # file, and the other files of the call proceed.
@@ -145,6 +152,26 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
     commands.add_parser(
         "review-file",
         help="write the review file of the pending rows; writes staging, never the ledger",
+    )
+    decide_command = commands.add_parser(
+        "decide",
+        help="record a saved review file's decisions; writes staging, never the ledger",
+    )
+    decide_command.add_argument(
+        "--from",
+        dest="review_file",
+        required=True,
+        type=Path,
+        metavar="FILE",
+        help="the saved review file",
+    )
+    decide_command.add_argument(
+        "--check", action="store_true", help="parse and validate only; record nothing"
+    )
+    decide_command.add_argument(
+        "--config",
+        type=Path,
+        help="the configuration file (default: $XDG_CONFIG_HOME/autobook)",
     )
     trial_command = commands.add_parser(
         "trial", help="trial tooling over an exported corpus; writes only its report file"
@@ -400,10 +427,11 @@ def _review_file() -> int:
             return _fail("the staging store failed; nothing was recorded")
         except (TypeError, ValueError) as exc:
             # The exception's words may quote the row, so they are not passed on; the
-            # renderer's refusal of a staged row names its proposal ID only.
-            if not isinstance(exc, review_file.UnshowableRowError):
-                exc = review_file.UnshowableRowError(None)
-            return _fail(str(exc))
+            # renderer's refusal of a staged row names its proposal ID only, and that of a
+            # file too large to read back names no row.
+            shown = (review_file.UnshowableRowError, review_file.ReviewTooLargeError)
+            refusal = exc if isinstance(exc, shown) else review_file.UnshowableRowError(None)
+            return _fail(str(refusal))
         finally:
             store.close()
         if text is None:
@@ -411,6 +439,65 @@ def _review_file() -> int:
             return _EXIT_NOTHING
         # The review is committed. One whose file cannot be written is never used.
         return _write(text, stdout)
+
+
+# --- decide ---------------------------------------------------------------------------
+
+
+def _decide(args: argparse.Namespace) -> int:  # noqa: PLR0911 - one per refusal
+    try:
+        config = configuration.load(args.config)
+    except configuration.ConfigError as exc:
+        return _fail(str(exc))
+    # Loading runs the ledger's plugins; `decide` writes nothing to standard output.
+    with _stdout_kept():
+        try:
+            coa, _ = _read_ledger(config.main, [source.account for source in config.sources])
+        except _Refused as exc:
+            return _fail(str(exc))
+        try:
+            # A plain read, no longer than the parser needs to refuse the file.
+            with open(args.review_file, "rb") as handed_back:
+                data = handed_back.read(review_parser.MAX_FILE_BYTES + 1)
+        except OSError as exc:
+            return _fail(f"cannot read the review file: {exc.strerror or 'an I/O error'}")
+        try:
+            notices = _decided(data, coa, check=args.check)
+        except review_parser.StaleReviewError as exc:
+            return _fail(str(exc), _EXIT_GATE)
+        except review_parser.ReviewFileError as exc:
+            return _fail(str(exc), _EXIT_REVIEW_FILE)
+        except staging.StoreError as exc:
+            return _fail(str(exc))
+        except sqlite3.Error:
+            return _fail("the staging store failed; nothing was recorded")
+        except (TypeError, ValueError, KeyError):
+            # The exception's words may quote a row, so they are not passed on.
+            return _fail(
+                "staging holds a row or a review that cannot be read; nothing was recorded"
+            )
+    for notice in notices:
+        _say(f"note: {notice}\n", sys.stderr)
+    return 0
+
+
+def _decided(data: bytes, coa: CoaContract, *, check: bool) -> list[str]:
+    """Record the decisions of the saved file ``data``; what to tell the user."""
+    # The file's framing and header first, so that staging is not even opened for a file
+    # refused on them.
+    review_parser.read_review_id(data)
+    # Staging as it is, never created or upgraded: a refusal and `--check` leave it
+    # byte-identical. A store with no review (none, empty, or version 1) has none to name.
+    store = staging.open_current()
+    if store is None:
+        raise review_parser.StaleReviewError("the header names no recorded review", 1)
+    try:
+        # `propose`'s stopgap until the writer lock of #38: BEGIN IMMEDIATE before the
+        # first staging read, one commit at the end.
+        with store.transaction():
+            return decide.decide(store, data, coa, check=check)
+    finally:
+        store.close()
 
 
 # --- shared ---------------------------------------------------------------------------
@@ -652,11 +739,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     0 on success, 1 when ``review-file`` finds no pending row, 2 on a usage,
     configuration, staging or ledger-load failure (for ``trial backtest``, a refusal,
     with no report written), 3 when ``propose`` is refused for a
-    changed periodless setting, 7 when it rejected a statement, 130 when interrupted
-    (Ctrl-C, :func:`_interrupted`).
-    Arguments argparse refuses raise ``SystemExit(2)``. For ``export``, ``propose`` and
-    ``review-file``, descriptor 1 is left pointing at standard error, or at os.devnull if
-    that is closed (:func:`_stdout_kept`); ``trial`` writes no standard output.
+    changed periodless setting or ``decide`` for a review file that is not of a current
+    review, 5 when ``decide`` cannot parse the review file, 7 when ``propose`` rejected a
+    statement, 130 when interrupted (Ctrl-C, :func:`_interrupted`).
+    Arguments argparse refuses raise ``SystemExit(2)``. For ``export``, ``propose``,
+    ``review-file`` and ``decide``, descriptor 1 is left pointing at standard error, or at
+    os.devnull if that is closed (:func:`_stdout_kept`); ``trial`` writes no standard
+    output.
     """
     try:
         # The trial tooling loads numpy and scikit-learn. With standard error closed
@@ -669,6 +758,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _propose(args)
         if args.command == "review-file":
             return _review_file()
+        if args.command == "decide":
+            return _decide(args)
         if args.command == "trial":
             from autobook.pipeline import trial  # noqa: PLC0415 - see above
 
