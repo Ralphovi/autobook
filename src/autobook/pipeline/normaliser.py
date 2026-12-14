@@ -14,7 +14,7 @@ or the interpreter's Unicode database. That string, never ``NORMALISER_VERSION``
 alone, is what gets recorded, so no vector, backtest or proposal can mix two
 normalisations.
 
-Pipeline module: must never import `gnucash`.
+Pipeline module: must never import `beancount`.
 """
 
 from __future__ import annotations

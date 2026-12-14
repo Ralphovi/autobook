@@ -72,7 +72,7 @@ COA_VERSION: Final = 2
 Sign = Literal["out", "in"]
 _SIGNS: Final[tuple[str, ...]] = ("out", "in")
 
-# The corpus comes from the book, so every row is observed; "corrected" rows are
+# The corpus comes from the ledger, so every row is observed; "corrected" rows are
 # added by the pipeline from staging and never travel over this contract.
 _PROVENANCE: Final = "observed"
 
@@ -104,7 +104,7 @@ class ContractError(ValueError):
 
 @dataclass(frozen=True)
 class CorpusRow:
-    """One two-split transaction exported from the book."""
+    """One two-posting transaction exported from the ledger."""
 
     raw_memo: str
     amount_cents: int

@@ -11,11 +11,11 @@ paperless-ngx when configured to, and, optionally, sends data to a model
 backend. The threat model is therefore unusual for a small tool, and two classes
 matter more than the usual web-application concerns:
 
-**Integrity of the book.** The worst outcome is not a crash — it is a silently
+**Integrity of the ledger.** The worst outcome is not a crash — it is a silently
 wrong ledger. Anything that could cause Autobook to write a booking the user did
-not approve, to write under a live GnuCash session, to corrupt a book, to double-
-book a transfer, to set a reconciled flag, or to create accounts, is a security
-issue here even though no attacker is involved. Approval is the saved review
+not approve, to overwrite an edit to the ledger, to corrupt it, to double-book
+a transfer, to change an entry Autobook did not create, or to create accounts, is
+a security issue here even though no attacker is involved. Approval is the saved review
 file: a booking the user did not mark `a` there, or one that differs from the
 account, amount or date shown there, is a booking the user did not approve. The hard rules in
 [AGENTS.md](AGENTS.md) exist to make this class structurally difficult; a way
@@ -75,16 +75,16 @@ reasonable time to remediate before public disclosure.
 
 ## Scope
 
-**In scope:** the pipeline and the book process (exporter and applier), the
+**In scope:** the pipeline and the ledger package (reader and writer), the
 redaction boundary, credential handling, rule-pack loading and validation, the
-review-file parser, the launcher wrapper, the paperless-ngx client, statement
-admission (checksum verification, temporary files), bill matching, and stamping
-documents in paperless.
+review-file parser, the paperless-ngx client, statement admission (checksum
+verification, temporary files), bill matching, and stamping documents in
+paperless.
 
-**Out of scope:** vulnerabilities in GnuCash itself (report those to the
-[GnuCash project](https://bugs.gnucash.org/)), in ofxstatement or its plugins, in
-paperless-ngx itself, or in a model backend you have configured. We are glad to
-help route a report to the right place.
+**Out of scope:** vulnerabilities in Beancount or Fava (report those to their
+projects), in ofxstatement or its plugins, in paperless-ngx itself, or in a model
+backend you have configured. We are glad to help route a report to the right
+place.
 
 Until there is a release, behavioural changes are expected and are not in
 themselves security issues.

@@ -9,8 +9,8 @@ name: ci
 # reports on PRs that miss the filter, which would leave those PRs wedged
 # "pending" forever.
 #
-# Book-process and paperless tests run in the separate `testenv` workflow, inside
-# the Docker test environment (testenv/), against synthetic books and documents.
+# Paperless tests run in the separate `testenv` workflow, inside
+# the Docker test environment (testenv/), against synthetic documents.
 
 on:
   push:

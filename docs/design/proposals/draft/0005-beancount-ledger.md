@@ -28,8 +28,8 @@ tags:
 >
 > **Three decisions shape it:**
 >
-> 1. Autobook books into a **Beancount v3** plain-text ledger. The existing
->    GnuCash book is converted once and retired.
+> 1. Autobook books into the user's existing **Beancount v3** plain-text
+>    ledger. Nothing is converted into it (§14).
 > 2. Autobook is **not the pipeline driver**. It is handed OFX statements and
 >    books them into the right accounts. Fetching and converting statements is
 >    done by a separate project.
@@ -49,7 +49,7 @@ tags:
 > which ends the permanent exclusion this proposal used to carry over from
 > 0001.
 >
-> Accepted when milestones B0 and B1 (§16) have reported.
+> Accepted when milestones B0 and 2 (§16) have reported.
 
 ## In plain language
 
@@ -1079,8 +1079,8 @@ A token-Bayes classifier over the same corpus runs in the backtest as a
 negative control. If kNN does not clearly beat it on the lines the rules leave
 over, that is a result.
 
-**Cold start.** History comes from the ledger. For the author it comes from the
-converted GnuCash book (§14). A new ledger starts with rules and packs only.
+**Cold start.** History comes from the ledger (§14). A new ledger starts with
+rules and packs only.
 
 #### 6.3 LLM (the tail, optional)
 
@@ -3121,65 +3121,29 @@ not legal advice.
   `CONTRIBUTING.md` and the DCO's inbound licence changed in the pull request
   that accepted it. The licence is therefore no part of milestone B0.
 
-### 14. Converting the GnuCash book
+### 14. The existing ledger
 
-A one-off, attended conversion; afterwards the GnuCash book is a read-only
-archive. It is a tool beside Autobook and the only remaining code that imports
-`gnucash`.
+Autobook starts from a Beancount ledger the user already keeps without it.
+Nothing is converted, imported or rewritten. `autobook init` creates the owned
+file and the user adds its `include` line (§10.1). The entries already there
+carry no `autobook-id`; Autobook matches them by content (§8.2) and never
+changes them.
 
-**Two halves.** A full export through `python3-gnucash` in a read-only session
-writes JSON; a writer with no GnuCash dependency turns that JSON into ledger
-files. The export is wider than anything Autobook itself needs: all splits
-with value and amount as exact rationals, commodities, the price database,
-lots, transaction notes and document links, reconcile state, `online_id`, and
-a count of scheduled transactions.
+What the ledger gives, and what it has to hold:
 
-**Decisions, recorded in a file the user reviews.** The converter asks; it
-does not guess.
-
-| Decision | Options |
-|---|---|
-| Root names | Keep the book's own through the `name_*` options, or rename to Beancount's English defaults. |
-| Account names | Beancount allows letters (umlauts included), digits and dashes, and each component must start with a capital or a digit. Spaces and punctuation must go. The converter proposes a rename table; it must be one-to-one. |
-| Top-level accounts outside the five roots | Opening-balance and Imbalance accounts sit at the top level in GnuCash and must move under a root. |
-| Transactions on the Imbalance account | Carry them to an explicit account, resolve them in GnuCash first, or hand them to Autobook as pending lines (see *Open questions*). |
-| Securities | Every security commodity carries its ISIN as `isin:` metadata or, where it has none (privately issued shares), `security: TRUE`; S1's trade screen (§18.1) relies on either; S2 identifies it by the ISIN or by a declared `ofx-secid:` (§18), so a security without an ISIN carries one of those for S2. Hold at cost with lots, which needs a booking method and gain postings GnuCash never recorded; or hold without cost and convert at each transaction's total price, which reproduces GnuCash's values exactly where the loaded weight equals the total (§18: a total price that does not divide exactly loads slightly off without an error); a transaction where it does not is listed in the decision file and needs another representation, or the conversion fails. S2 (§18.2) reduces lots that exist in the ledger, so an account whose units S2 is to book must be held at cost, with each commodity identified by `isin:` or `ofx-secid:` metadata. |
-| Splits with a value but a zero amount | GnuCash allows a split worth an amount in the transaction currency with zero units of the account's own commodity. Beancount cannot express it; each pattern needs a target. |
-| Reconcile state, `online_id`, memo | Drop, or keep as posting metadata. `online_id` should be kept: it is the bank's ID for lines already booked, and dedup can use it. |
-| Placeholder and unused accounts | Open them, or leave them out. Open dates come from first use. |
-
-**Verification** is mechanical, and a difference rejects the conversion:
-
-- **every transaction is compared by GUID.** Each exported transaction is
-  found in the ledger by its GUID exactly once, and no converted transaction
-  lacks one. Its date, description (as narration) and retained metadata must
-  match, and its postings must match one to one: account (through the rename
-  table), exact value and exact amount, and retained posting metadata. Postings
-  are paired by split GUID, kept as posting metadata, not by position or value,
-  so two equal-valued postings swapped between accounts are caught. Aggregate
-  checks alone are not enough: a converter defect that changes a date or a
-  narration, or swaps equal postings, keeps every count and total. Any
-  difference the decision file causes (a renamed account, a dropped field, a
-  re-homed Imbalance posting) is listed per GUID in the decision file; an
-  unlisted difference rejects the conversion;
-- transaction and posting counts match, per year;
-- every account's balance per commodity matches exactly at each year end and
-  at the conversion date; these are written into the new ledger as `balance`
-  directives dated the **following day**, because Beancount checks a
-  `balance` directive at the start of its date, before that day's postings;
-- `bean-check` reports no error;
-- the rename table is one-to-one and every exception is listed;
-- each converted transaction carries its GnuCash GUID as metadata, and each
-  posting its split GUID.
-
-For scale, the author's book: about 1,400 transactions, nearly all from one
-year; about 160 accounts, a third needing a rename, with no collisions under
-the obvious rule. Roughly seven in eight transactions are plain two-posting,
-single-currency and convert mechanically. The rest are securities and
-Imbalance rows, where the decisions above apply.
-
-Existing converters read SQLite books through piecash and do not handle lots.
-They are a reference for the writer half, not a replacement.
+- **History.** Rule mining, kNN and the backtest learn from its entries through
+  the `corpus` contract (§4.4). The narration is read as the raw memo, so an
+  entry whose narration is not the bank's text teaches little about the lines
+  to come.
+- **Accounts.** Every account the configuration names, and every account a row
+  is booked to, is opened by the user (§1).
+- **Balances.** An account's first statement is admitted only if its derived
+  opening balance agrees with the ledger's (§5, *Opening against the ledger*).
+  Lines the ledger already books are matched, not created again (§11.3).
+- **Securities.** Every security commodity is declared with `isin:` or
+  `ofx-secid:` metadata or, where it has neither, `security: TRUE`; S1's trade
+  screen relies on this (§18.1). An account whose units S2 is to book is held
+  at cost, each commodity identified by `isin:` or `ofx-secid:` (§18.2).
 
 ### 15. Model backend, privacy and sharing
 
@@ -3224,8 +3188,7 @@ survives, because issues refer to them.
 | Order | # | Milestone | Proves |
 |---|---|---|---|
 | 1 | **B0** | Spikes, recorded as tests (the licence was changed beforehand, §13): a reader that emits `coa` and `corpus` from a synthetic ledger; content-hash stability; the root-name options check; what Fava and common editors do when the owned file is replaced under them; cost and price postings (exact weights, stable hashes, lots named through the ledger's booking, §18.4). | The facts the write path rests on. |
-| 2 | **B1** | Conversion (§14). Human-run, attended. | The converted ledger equals the book. **Decision point: this proposal is accepted or reworked.** |
-| 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest. No writes, no LLM. The corpus contract is unchanged, so this can run on a corpus from the GnuCash export and need not wait for B1. | **The premise**: mined rules decide the head at measured precision, and history is dense and consistent enough for kNN to abstain reliably on the rest. **Decision point.** |
+| 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest. No writes, no LLM. The corpus is exported from the existing ledger (§14). Rules and kNN are reported in proposal 0004, *R1 result*. | **The premise**: mined rules decide the head at measured precision, and history is dense and consistent enough for kNN to abstain reliably on the rest. **Decision point.** |
 | 4 | D0 + D2 | The paperless spikes of proposal 0002's D0 that concern bills, then the linkage backtest. | Whether linked bills resolve a meaningful share of the residual. **Decision point for 0002.** |
 | 5 | 3 | OFX input, admission, staging, dedup. | Statements become staged lines with stable keys; a bad statement is rejected whole. |
 | 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine, candidate file for mined rules. S1 waits for step 4 (order 7), whose `match_existing` search and claims it needs. | **The loop closes**: statements in, proposals shown, decisions recorded. Nothing is written yet, so shadow mode is the default state. |
@@ -3243,6 +3206,9 @@ without the correlation pass double-books every transfer. S2 and FX come after
 the writer for the same kind of reason: both widen what it writes, and the
 widening is checked against a writer that is already proven.
 
+Order 2 was B1, the conversion of a GnuCash book, which is dropped (§14). The
+other numbers stay, because issues and other documents cite them.
+
 Dropped from the earlier order: step 0's GnuCash spikes, D0's spikes on
 statement files and on setting a document link, step 1 (Scheduled
 Transactions), D1 (statements from paperless — the driver's now), and the
@@ -3250,8 +3216,7 @@ windows of step 9.
 
 **Tests.** Everything runs in `nox -s gate` against synthetic ledgers in
 temporary directories, on every supported Python version. The Docker test
-environment keeps paperless; its GnuCash image stays only for the conversion's
-export half and is removed with it. A real ledger, or a copy of one, is opened
+environment is for paperless alone. A real ledger, or a copy of one, is opened
 only by a human, attended. Test fixtures never contain a real transaction.
 
 ### 17. Rules for anyone writing code
@@ -3983,9 +3948,9 @@ chose, so it changes when an earlier lot does.
 
 | Option | Why not |
 |---|---|
-| **Stay on GnuCash** | Most of that design's hard rules guard the engine, not the bookkeeping. The classification design does not depend on it. |
+| **Stay on GnuCash** | The author's ledger is already a Beancount one. Most of that design's hard rules guard the engine, not the bookkeeping, and the classification design does not depend on it. |
 | **Support both ledgers** | Doubles the write path, the part where a mistake is silent, for a tool with one maintainer. The contracts keep it possible. |
-| **Start the ledger from opening balances, no conversion** | Loses the booking history that rule mining and kNN learn from. |
+| **Convert the GnuCash book into a new ledger** | A Beancount ledger with the booking history already exists. A conversion would add a tool, and a verification of it, for nothing Autobook needs. |
 | **Autobook as the driver** | Ties Autobook to how one person gets statements, and would put GPLv3 ofxstatement in one process with GPLv2-only Beancount. |
 | **Keep GPL-3.0-or-later with a separate GPL-2.0-only reader program** | Keeps the licence and costs a second package released in step with Autobook, a subprocess on every read, and no direct use of Beancount's loader or content hash. |
 | **Keep GPL-3.0-or-later, using only `bean-check` and `bean-query`** | Everything Autobook reads would come through beanquery's text output. |
@@ -4005,15 +3970,10 @@ chose, so it changes when an earlier lot does.
 
 1. **B0.** A reader emits `coa` and `corpus` for a synthetic ledger, with
    `beancount` imported only inside the ledger package. The spikes are tests.
-2. **B1.** On the author's book, the verification in §14 reports no
-   difference, and every exception is in the decision file. By test, on a
-   synthetic export: a changed date, a changed narration, and two
-   equal-valued postings swapped between accounts each reject the conversion
-   although every count and total still matches.
-3. **Step 2.** The backtest reports per method and per band, on the novel
+2. **Step 2.** The backtest reports per method and per band, on the novel
    stratum, with token-Bayes as the control (the premise test, and proposal
    0004's R1).
-4. **Step 3, admission** — by test: each rejection reason in §5 rejects the
+3. **Step 3, admission** — by test: each rejection reason in §5 rejects the
    whole statement and stages nothing; an admitted file handed over again
    changes nothing; a file rejected for an unconfigured account is admitted
    after the configuration is fixed; a second conversion of an admitted
@@ -4027,7 +3987,7 @@ chose, so it changes when an earlier lot does.
    another user, a `0600` file carrying a named-user POSIX ACL entry (even
    one the mask disables), and a symbolic link to a `0600` file, and accept
    a `0600` regular file owned by the user without an ACL.
-5. **Step 5, the writer** — by test, on synthetic ledgers:
+4. **Step 5, the writer** — by test, on synthetic ledgers:
    - a batch with one row that fails the reload leaves every ledger file
      byte-identical, and keeps the rejected batch only as a recorded
      pre-image;
@@ -4111,7 +4071,7 @@ chose, so it changes when an earlier lot does.
      the batch back;
    - a mismatch in the root-name options refuses the run;
    - a proposal ID missing from the ledger is reported and not re-created.
-6. **S1** — by test, on synthetic statements and ledgers: a purchase line on a
+5. **S1** — by test, on synthetic statements and ledgers: a purchase line on a
    settlement statement is proposed to the clearing account by its trade rule
    and booked as a two-posting entry; another account typed over the clearing
    account aborts the parse; the clearing account saved on a line no trade
@@ -4138,7 +4098,7 @@ chose, so it changes when an earlier lot does.
    out of the metrics and is proposed again with a new revision when FX
    lands; an investment statement handed over before S2 is rejected whole,
    stages nothing, and is admitted when handed over again after S2 lands. S2 and FX bring their own criteria in their proposals.
-7. **Reversal.** Any batch is reversed by `autobook undo`.
+6. **Reversal.** Any batch is reversed by `autobook undo`.
 
 ## Risks
 
@@ -4176,10 +4136,6 @@ What misreports silently if this is subtly wrong:
   checked against the ledger as first statements are (§11.1).
 - **Tolerance.** If the exact-sum check were skipped on some path, Beancount
   would accept a half-cent error.
-- **Conversion decisions.** A wrong choice for securities or zero-amount
-  splits produces a ledger that balances and is wrong. The comparison is exact
-  for units; it does not prove a gain went to the right account. Those rows
-  are listed for review, not sampled.
 - **A coincidental match.** Any line, an FX leg included, can match an
   unrelated hand-written entry of the same amount and currency in the
   window; the matched row is shown in the review file with the entry it
@@ -4209,19 +4165,18 @@ What misreports silently if this is subtly wrong:
   first released one.
 - **Code.** The implemented modules — normaliser, kNN, backtest, `corpus`
   parsing — have no GnuCash dependency and stay. The `coa` contract and its
-  tests, the synthetic-book builder under `tests/book/`, and the stubs under
-  `autobook.book` change. The linter's ban on `gnucash` gains `ofxstatement`
-  and a rule confining `beancount` to the ledger package.
-- **Rules and the index.** Account names in rules follow the conversion's
-  rename table. The kNN index is rebuilt on every run in any case.
+  tests and the stubs under `autobook.book` change. The linter bans `gnucash`
+  and `ofxstatement`, and a test confines `beancount` to the ledger package.
+- **Rules and the index.** Rules name accounts of the existing ledger. The kNN
+  index is rebuilt on every run.
 - **Documents.** Proposals 0001–0003 are drafts, so none is frozen; proposal
   0004 is accepted. ADR-0002 is accepted and is superseded by ADR-0005.
   ADR-0006 ends the permanent exclusion of securities and foreign-currency
   postings that 0001 recorded. ADR-0001 and ADR-0003 mention GnuCash in
-  examples only. `AGENTS.md`, the README and the architecture chapters already
-  describe this design.
-- **The interim tool** (`autobook-2025`) books into the GnuCash book. It
-  finishes, or stops, before the export that B1 converts.
+  examples only. `AGENTS.md`, the README, the architecture chapters and the
+  threat model already describe this design.
+- **The interim tool** (`autobook-2025`) books into the GnuCash book, which is
+  no input to this design.
 
 ## Open questions
 
@@ -4270,12 +4225,6 @@ What misreports silently if this is subtly wrong:
   - A fraction of a second is part of a cutoff's time: `DTSTART`, `DTEND`
     or `DTASOF` at `000000.001` (or `235959.5`) is an intraday cutoff and
     rejects the statement (§4.6 rule 9); a fraction of zeros only is none.
-- **Rows on the Imbalance account at conversion.** They are bank lines that
-  were imported and never classified. Carried over as transactions, Autobook
-  can never fix them, since it does not change existing entries. The
-  alternative is for the converter to leave them out of the ledger and hand
-  them to staging as pending lines, to be booked through the review file. That
-  needs its own check that the balances still agree afterwards.
 - **`balance` directives from statements.** A statement's closing balance is
   the bank's figure. Writing it as a `balance` directive once every line is
   applied would make the check permanent, and would put a standing error into
@@ -4307,7 +4256,6 @@ What misreports silently if this is subtly wrong:
   them specially is deferred until someone uses one with Autobook.
 - **Synthetic corpus rows.** Deferred, as before: they would make a novel
   merchant look familiar and invalidate the backtest.
-- **Where the conversion tool lives** after B1.
 - **More than one machine.** A PostgreSQL staging store shared by several
   hosts would need a writer lock and a batch journal every client sees (for
   example an advisory lock and a journal table in the database, with the

@@ -135,8 +135,7 @@ goal is made measurable in section 10 and traced to a strategy in section 4.
 ## 1.4 Stakeholders and target users
 
 - **Primary:** an individual or household already keeping a Beancount ledger,
-  with booked history in it. The author is the first such user, and arrives
-  with history from a GnuCash book that is converted once and then retired
+  with booked history in it. The author is the first such user
   (proposal 0005 §14).
 - **Secondary:** Beancount users in other locales who contribute normalisation
   profiles and rule packs (pattern → category data, never transactions).

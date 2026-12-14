@@ -56,13 +56,12 @@ sequence. It was accepted when R1 had reported: the result and the decision are
 its *R1 result* section (#181).
 
 Proposal 0005 is a new whole-system design and is self-contained. Autobook is
-handed OFX statements and books them into a Beancount v3 plain-text ledger; the
-GnuCash book is converted once and retired; an outside driver fetches and
-converts statements. It replaces 0001 and 0003, which stay in `draft/` untouched
+handed OFX statements and books them into the user's existing Beancount v3
+plain-text ledger; an outside driver fetches and converts statements. It replaces 0001 and 0003, which stay in `draft/` untouched
 and are withdrawn when 0005 is accepted. 0002 and 0004 still apply, read against
 0005, with the changes its *Relation to the other proposals* section lists. It
-is accepted when its milestones B0 (the relicensing ADR and the spikes) and B1
-(the conversion, verified against the book) have reported. The architecture
+is accepted when its milestones B0 (the relicensing ADR and the spikes) and 2
+(the backtest on the existing ledger) have reported. The architecture
 chapters and `AGENTS.md` already describe this design.
 
 The proposals describe *what* each build step contains. The order in which the

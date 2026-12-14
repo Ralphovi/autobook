@@ -1,9 +1,8 @@
 name: testenv
 
-# Book-process tests (GnuCash 5.14 bindings, XML and PostgreSQL books) and
-# live-paperless tests (paperless-ngx 3.3.0), in the throwaway Docker test
-# environment — the same stack `nox -s applier` / `nox -s live` and the PDCA driver
-# use. Synthetic data only; the stack's network has no outbound access.
+# Live-paperless tests (paperless-ngx 3.3.0), in the throwaway Docker test environment —
+# the same stack `nox -s live` and the PDCA driver use. Synthetic data only; the stack's
+# network has no outbound access.
 
 on:
   push:
@@ -29,7 +28,7 @@ jobs:
       - name: Start and seed the test environment
         run: testenv/run up
 
-      - name: Book-process and paperless tests
+      - name: Paperless tests
         run: testenv/run test
 
       - name: Service logs on failure

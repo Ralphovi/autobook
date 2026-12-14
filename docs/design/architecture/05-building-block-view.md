@@ -29,12 +29,11 @@ exports its real API instead.
 | `config.py` | The configuration file (proposal 0005 §4.5): `[ledger]` and `[[sources]]`, read with `tomllib`. Standard library only. |
 | `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose` and `review-file` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
 | `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
-| `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. The directory name is historical: it dates from the earlier design, which booked into a GnuCash book. |
+| `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. |
 
-The modules under `book/` are still the stubs of that earlier design today
-(`session`, `exporter`, `applier`, `readback`, `assertions`, `undo`). They are
-replaced by the components of section 5.3 when the ledger package is built
-(proposal 0005, *Backward compatibility*).
+Of the modules under `book/`, `reader` and `identity` are built; `applier`,
+`readback`, `assertions` and `undo` are stubs. They are replaced by the
+components of section 5.3 when the writer is built.
 
 There is no launcher script: sequencing a run is the driver's job, and the
 driver is a separate project (section 5.4). The `autobook` command (section 5.5)
@@ -78,9 +77,7 @@ bindings could not be installed into a virtual environment. Beancount is an
 ordinary dependency with wheels, so the ledger package is tested like the rest:
 in `nox -s gate`, against synthetic ledgers in temporary directories, on every
 supported Python version, with no Docker image. The Docker test environment
-keeps paperless. Its GnuCash image, with the `nox -s applier` session and the
-pytest `applier` marker, stays only for the export half of the one-off
-conversion from GnuCash and is removed with it (proposal 0005 §16, *Tests*).
+is for paperless alone (proposal 0005 §16, *Tests*).
 
 ### The JSON contracts
 
@@ -1342,9 +1339,7 @@ fixes is fixed here:
 
 Never writes to a ledger; it reads one only through the reader's contracts
 (`autobook export`). The linkage backtest also reads paperless, through the read-only
-client, and changes nothing there. Until the conversion from GnuCash is done, the backtest
-can run on a `corpus` document from the GnuCash export, because the `corpus`
-contract is unchanged (proposal 0005 §16).
+client, and changes nothing there.
 Contains the **backtest**, which is **rolling-origin**: for each calendar month m
 after the first, the index holds the rows dated before the first day of m and the
 test set is month m. Nothing dated in m or later enters m's index or token-Bayes

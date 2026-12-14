@@ -46,7 +46,7 @@ never 1.0. A group whose rows all lie on or after the cutoff yields no candidate
 Candidates and mining rows hold tokens, creditor IDs and accounts, which are personal data
 (ch.8 section 8.5): those fields stay out of ``repr`` and out of every message.
 
-Pipeline module: must never import `gnucash` or `beancount`.
+Pipeline module: must never import `beancount`.
 """
 
 from __future__ import annotations

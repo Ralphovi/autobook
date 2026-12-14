@@ -68,10 +68,6 @@ What is **not** part of an Autobook installation:
   driver's work. Autobook never imports or runs ofxstatement; the driver may
   have it installed on the same machine, in its own environment.
 - **The driver** itself. It is a separate project in its own repository.
-- **GnuCash or its Python bindings.** The only code that still imports
-  `gnucash` is the one-off conversion tool that turns an existing GnuCash book
-  into a ledger (§14). It is run once, attended, on a machine that has
-  `python3-gnucash`, and is not needed afterwards.
 
 ## 7.3 Optional neighbours
 
@@ -97,10 +93,7 @@ What is **not** part of an Autobook installation:
 
 The author's setup, which the first milestones are validated against:
 
-- A Beancount ledger on Linux, converted once from the author's GnuCash book
-  (milestone B1, §14); the GnuCash book is a read-only archive afterwards.
-  Until B1 has reported, history for the read-only milestones may come from a
-  corpus export of that book: the `corpus` contract is the same.
+- An existing Beancount ledger on Linux, with its booked history (§14).
 - Autobook and the driver on the desktop that holds the ledger files; staging
   in the default SQLite file.
 - paperless-ngx on a homelab host, holding both bills (arriving by mail
@@ -115,9 +108,8 @@ The author's setup, which the first milestones are validated against:
 Testing never rests on the reference deployment (section 13). Everything runs
 in `nox -s gate` against synthetic ledgers in temporary directories, on every
 supported Python version. The Docker test environment (`testenv/`) keeps
-paperless-ngx for the bill tests. Its GnuCash image is needed only for the
-export half of the one-off conversion and is removed with it. A real ledger, or
-a copy of one, is opened only by a human, attended.
+paperless-ngx for the bill tests. A real ledger, or a copy of one, is opened
+only by a human, attended.
 
 ## 7.5 Platforms
 

@@ -12,11 +12,9 @@ there because the failure it prevents is invisible.
 
 **The design is [proposal 0005](docs/design/proposals/draft/0005-beancount-ledger.md):**
 Autobook is handed OFX statements and books them into a Beancount v3 plain-text
-ledger. It replaces the earlier GnuCash design. The proposal is a draft, and
-parts of the tree still date from the GnuCash design: the stubs under
-`src/autobook/book/`, the tests under `tests/book/`, the test environment's
-`book` image, the `applier` nox session, and the linter's ban on `gnucash`. Do
-not extend those. New ledger code follows the rules below.
+ledger. It replaces the earlier GnuCash design. The proposal is a draft, and the
+writer is not built yet: its modules under `src/autobook/book/` are stubs.
+New ledger code follows the rules below.
 
 ## Worktree discipline
 
@@ -62,16 +60,11 @@ not extend those. New ledger code follows the rules below.
   environment** (`testenv/`, Docker): paperless-ngx 3.3.0 on an internal
   network with no outbound access. They are not part of `gate`; CI runs them in
   the `testenv` workflow.
-- **GnuCash-era tests (`nox -s applier`)** run in the same environment, against
-  its GnuCash 5.14 image. They remain only for the one-off conversion of a
-  GnuCash book (proposal 0005 §14) and are removed with it. Nothing new belongs
-  there except the conversion's export half.
 - **Unattended runs only touch synthetic ledgers (MUST).** CI and the PDCA
-  driver run ledger, conversion and paperless tests only against ledgers and
-  books the tests build and the documents `testenv/seed/` creates. A real
-  ledger or a real GnuCash book, or a copy of one, is opened only by a human,
-  attended — and never mounted into the test environment. A test fixture never
-  contains a real transaction.
+  driver run ledger and paperless tests only against ledgers the tests build and
+  the documents `testenv/seed/` creates. A real ledger, or a copy of one, is
+  opened only by a human, attended — and never mounted into the test
+  environment. A test fixture never contains a real transaction.
 
 If a tool the gate needs is not installed, the session warns and skips. Never
 report a skipped step as having run.
@@ -86,7 +79,7 @@ a plan or brief that adds one says how it reaches each (#53).
 |---|---|---|
 | `nox -s gate` (CI job `gate`) | lint, types, the pipeline and ledger tests | `pip install -e .` in nox's venv |
 | CI `test-matrix` (Python 3.11–3.14) | the pipeline and ledger tests | `pip install -e .` in nox's venv, per interpreter |
-| the test environment (`testenv/`, CI workflow `testenv`) | paperless and GnuCash-era tests | the `book` image's venv, built from the tree's `pyproject.toml` (`testenv/book/Dockerfile`) |
+| the test environment (`testenv/`, CI workflow `testenv`) | paperless tests | the `book` image's venv, built from the tree's `pyproject.toml` (`testenv/book/Dockerfile`) |
 | the PDCA instance (Ralphovi/autobook-pdca) | the bundle's tests, on the host | the instance `.venv`, synced from the worktree's `pyproject.toml` before each check |
 
 pytest imports **every** test module before it filters by marker. So a test module that
@@ -96,8 +89,7 @@ never the `dev` extra: test modules must not import a dev-only tool. The one for
 is a module that starts with `pytest.importorskip(...)` for a test-only tool the nox test
 sessions install (`TEST_DEPS` in `noxfile.py`); it is skipped, with the reason shown,
 wherever the tool is missing. Fava is the only such tool (`tests/ledger/test_fava.py`). `beancount` is an
-ordinary dependency and reaches all four. `python3-gnucash` is a system package, is needed
-only by the conversion's export half, and stays out of `pyproject.toml`.
+ordinary dependency and reaches all four.
 
 ## The ledger-package boundary is load-bearing
 
@@ -118,8 +110,7 @@ rule about writing in one place.
 - **Nothing imports `ofxstatement`.** Autobook is handed OFX files; it does not
   run the converter. This is also a licence rule (see *Dependencies and
   licence*).
-- **Nothing imports `gnucash`**, except the export half of the one-off
-  conversion tool.
+- **Nothing imports `gnucash`.**
 - **Nothing outside the ledger package parses ledger text.** Assertions,
   idempotency checks and balance checks go through the reader.
 - The contracts (`corpus`, `coa`, `existing`, `apply-in`, `apply-out`) are typed
@@ -736,7 +727,7 @@ When a defect class recurs, it graduates to a gate and drops out of review scope
   twice); a matched entry identified by file
   and line.
 - *Boundary*: `beancount` imported outside the ledger package; `ofxstatement`
-  or `gnucash` imported anywhere but the conversion's export half; ledger text
+  or `gnucash` imported anywhere; ledger text
   parsed outside the ledger package; Autobook starting an editor, the
   converter or any other program (the one `secret-tool lookup` that reads its
   own credential excepted, *The ledger-package boundary*).

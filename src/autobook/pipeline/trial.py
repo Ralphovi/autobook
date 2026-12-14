@@ -41,7 +41,7 @@ window days, the currency code, lag days and months only.
 ``run_trial`` is still the stub for the rest of the trial tooling (rule builder,
 assistant detector, pack validator).
 
-Pipeline module: must never import `gnucash`.
+Pipeline module: must never import `beancount`.
 """
 
 from __future__ import annotations

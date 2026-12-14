@@ -58,7 +58,7 @@ A reason is fixed text, but for the two version numbers of the memo-format reaso
 which are digits of the producer strings. It never holds a memo, a name, an account or
 institution ID, an amount or a path, so it can be recorded and shown as it is.
 
-Pipeline module: must never import `beancount` or `gnucash`; the ledger reaches it as
+Pipeline module: must never import `beancount`; the ledger reaches it as
 the ``coa`` contract.
 """
 

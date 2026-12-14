@@ -25,7 +25,7 @@ A pattern may hold a private name and a token is a memo with its noise removed (
 section 8.5), so neither is in an error message or in the ``repr`` of anything returned
 here.
 
-Pipeline module: must never import `gnucash` or `beancount`.
+Pipeline module: must never import `beancount`.
 """
 
 from __future__ import annotations
