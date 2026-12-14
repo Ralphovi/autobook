@@ -701,10 +701,9 @@ reason recorded and no line staged, if:
     a gap is declared, are settled for v1 (milestone 3a, D3 of #160): the
     ledger seeds nothing at admission, a first statement records
     `not_possible`/`no_predecessor`, and no gap can be declared, *Open
-    questions*. The ledger checks the first statement instead when it is to
-    complete: step 7 (§10.3) compares the ledger's balance on its closing
-    date with the bank's, and the statement completes only if they agree
-    (§11.3);
+    questions*. The **ledger** checks an account's first statement instead,
+    at admission (*Opening against the ledger*, below), and step 7 (§10.3)
+    checks it again before it completes (§11.3);
   - **Recording the check.** Every admitted statement records how its
     balance check ended, in `statements` (§11); a rejected statement
     records none. `passed` names the **anchor**: the admitted statement
@@ -828,6 +827,26 @@ bank-supplied is not found by its bank ID, so it needs such a carrier
 too. Investment records are
 compared across every overlapping statement of the account, whatever their
 cash currency, on every booking fact (§18.2).
+
+**Opening against the ledger.** An account without a bookmark (§11.3) has
+no admitted statement to chain from, so its first statement is checked
+against the ledger, which leads. The statement's **derived opening
+balance** — its closing balance minus its lines in the balance currency —
+must equal the ledger's balance in the account and currency at the end of
+the day before `coverage_start`, or the statement is rejected whole
+("opening balance does not match the ledger"), with both amounts and the
+difference in its reason and nothing staged; it is checked again when handed
+over again, once the user has corrected the ledger. One adjustment is made,
+for an entry the user dated before the period that the bank booked inside
+it: a line of the statement whose only `match_existing` candidate (§8.2) is
+dated before `coverage_start` has that candidate's amount taken out of the
+ledger's balance for the comparison. A line with several such candidates
+adjusts nothing. A first statement without a closing balance cannot be
+checked so; the check runs, with the same rule over both statements' lines,
+when an admitted statement's closing balance first chains back over it, and
+that statement is rejected if it fails. This supersedes D3 of #160's "the
+ledger seeds nothing" for the comparison: the ledger is not an anchor of the
+chain, but a statement that disagrees with it is never admitted.
 
 **Cash-statement corrections are rejected.** A bank, card or settlement
 statement holding a line the OFX marks as correcting or reversing another
@@ -2057,16 +2076,6 @@ check, changes nothing, staging included.
      it, or it is an error in the ledger that the user corrects. Where the
      ledger's balance differs from the expected balance by more than the
      unevidenced postings explain, the assertion fails as before.
-     **A first statement's opening.** Where the account has no bookmark
-     (§11.3), the ledger's balance before the statement's `coverage_start`
-     comes from entries Autobook has never checked. If the ledger's balance
-     at the end of the day before `coverage_start`, less the unevidenced
-     postings, differs from the statement's derived opening balance
-     (closing balance minus its lines) by exactly the remaining difference,
-     the batch did not cause it: the assertion is **deferred**
-     (`opening_differs`) and the difference reported, so the user corrects
-     the ledger's starting point. With a bookmark this cannot arise, since the
-     bookmark check (§11.3) already compares the ledger at its date.
      A closing balance is cumulative, so "the lines" are **every staged line
      of that source account** up to the closing date, from every open
      statement and none before the bookmark, earlier or later (a later one may cover days up to a closing
@@ -2091,9 +2100,7 @@ check, changes nothing, staging included.
      posting's own line is still unapplied), `settlement_evidence` (a line
      without a candidate faces settlement evidence, §18.1),
      `counterpart_span` (a counterpart posting's span is not covered),
-     `unevidenced` (an unevidenced posting exists),
-     `opening_differs` (a first statement's opening differs from the
-     ledger). The
+     `unevidenced` (an unevidenced posting exists). The
      other conditions may hold as well; the record names the first, and
      the assertion runs once none does. The coverage report shows holds in
      force from `correction_holds`, not from this record, which changes
@@ -2831,11 +2838,13 @@ statement line.
   from `bank_balance` over its lines after the bookmark. Its end-of-day
   balances on or before the bookmark are compared with the ledger as for a
   statement before the bookmark.
-- **The first statement of an account** — no bookmark yet — is admitted as §5
-  describes for a source without a predecessor. Its days are checked against
-  the ledger as it stands when it completes: step 7 compares the ledger's
-  balance on its closing date, including every entry the user wrote before
-  Autobook, with the bank's. This is how **catching up** works. When the user
+- **The first statement of an account** — no bookmark yet — is admitted only
+  if its opening balance agrees with the ledger's balance the day before it
+  starts (§5, *Opening against the ledger*): a disagreement rejects it, with
+  the difference, before any line is staged. Its days are then checked
+  against the ledger as it stands when it completes: step 7 compares the
+  ledger's balance on its closing date, including every entry the user
+  wrote before Autobook, with the bank's. This is how **catching up** works. When the user
   hands over older statements for a period the ledger already holds, oldest
   first, each line matches the existing entry or is proposed as new, and the
   account's bookmark advances one completed statement at a time.
@@ -3935,6 +3944,10 @@ chose, so it changes when an earlier lot does.
      the statement does not complete until it is applied again;
    - an edit that makes two lines resolve to one entry leaves the closing
      balance unasserted, and the statement open;
+   - an account's first statement whose derived opening balance differs from
+     the ledger's balance the day before it starts is rejected with the
+     difference and stages nothing; one entry dated before the period whose
+     line is inside it, as that line's only candidate, is allowed for;
    - two invented entries in a statement account that cancel each other keep
      the statement open and are each reported as unevidenced, though the
      balance agrees;

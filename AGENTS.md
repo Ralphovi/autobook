@@ -329,7 +329,10 @@ one does not produce an error — it produces a wrong ledger.
   the account is reconciled, with the bank's and the ledger's balance then.
   It stands in for the removed statements in admission and step 7. A
   statement wholly before it is reported as already reconciled and stages
-  nothing; one that straddles it stages only its lines after it. **An entry
+  nothing; one that straddles it stages only its lines after it. An
+  account's **first** statement is rejected at admission if its opening
+  balance (closing balance minus its lines) disagrees with the ledger's
+  balance the day before it starts. **An entry
   dated on or before an account's bookmark is never a new match candidate**
   there. Every run compares the ledger's balance on the bookmark's date with
   the recorded one and reports a change, never repairs it. The ledger's
