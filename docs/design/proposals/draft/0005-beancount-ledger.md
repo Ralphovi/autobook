@@ -63,7 +63,15 @@ Your ledger is a Beancount file: plain text. Autobook adds its transactions to
 one file of its own that your ledger includes. It checks the result by loading
 the ledger again. If anything is wrong, it puts the file back as it was. You
 can see every booking Autobook made in your editor or in Fava, and undo a
-whole batch with one command.
+whole batch with one command while its statement is still open.
+
+Your ledger is the record; Autobook's own store only holds the statements it
+is still working on. A statement is finished when every line of it is in the
+ledger and the ledger's balance agrees with the bank's. Autobook then forgets
+the statement and notes one thing per account: "reconciled through this
+date". Nothing before that date is matched again. Every booking in a bank or
+card account must be backed by a line on a statement; cash accounts are the
+exception, since the money you spend from them never appears on one.
 
 A broker's statements work the same way. The cash side of a trade is booked
 like any other line, into a clearing account; later, the broker's investment
@@ -144,7 +152,9 @@ transactions that are booked from another statement (§18.2).
 
 **Unknowable splits** are a data limitation, not a scope choice: splitting a
 supermarket charge needs receipt lines the statement lacks. Determinable
-splits are in scope through rule templates (§6.1).
+splits are in scope through rule templates (§6.1), and splits whose parts the
+user knows — a loan instalment's interest and principal — through the review
+file, where the user types the parts (§12, *A split the user writes*).
 
 ### 2. Principles
 
@@ -239,7 +249,7 @@ starts an editor or another program.
 | `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` — except a batch holding an S1 trade create, whose confirmation `--yes` cannot bypass (§18.1): non-interactively it refuses without writing | **write** |
 | `autobook resolve BATCH --keep-current` | Clear an interrupted batch's journal while keeping the user's version of the owned file; check each row against the ledger as it stands (§10.4); `--dry-run` lists only | writes staging and the journal directory, never the ledger |
 | `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |
-| `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed, and the **coverage** of every source account (below). | read |
+| `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed, the **coverage** of every source account (below), every account's **bookmark** and the ledger's (§11.3) with the account holding it back, a reconciled period that changed, and every open statement that cannot complete, with its reason. | read |
 | `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |
 | `autobook trial backtest …` | Rolling-origin backtest (§9.1) | read |
 | `autobook trial mine` | Mine rule candidates from history (proposal 0004) | read |
@@ -293,7 +303,7 @@ Account paths are lists of components.
 | `existing` | Autobook IDs found in the ledger, with file and line and the entry as loaded. Match candidates in a date window for every searched account (a source account and, for a transfer, each destination leg), each with its **claim key** (§8.2: the entry's `autobook-id` if it has one, else its content hash), its content hash and its review fingerprint (§18.1, what approvals bind to), **claim-blind**: the pipeline applies claims for ordinary matching, and the trade screens of §18.1 see claimed entries too. For every source account **and every searched destination leg into one of the user's accounts** (an unimported one included), also the raw material of §7's **amount-independent transfer screen** in each line's window: every movement **in each searched account's own sign and currency** (the row's net movement in that account: a credit in the destination of a debit line) at any amount, in an entry carrying an `autobook-id`, as a **list of occurrences** (each
 with its `autobook-id`, review fingerprint and the ID's ledger-wide count,
 so a copied entry is never collapsed into one) — raw and claim-blind; the reader does not decide an entry's origin: the pipeline joins the IDs to staging (which source line's row created it) and applies the account-and-currency claims, "not yet matched there", before it captures the review baseline and when it rebuilds it, so the review shows and binds the same set apply checks. For every settlement account, also its **settlement-window evidence**: every entry in the window that moves the settlement account — trade evidence or ordinary — at any amount, claim-blind, independent of the exact-match filter (§18.1's settlement screen). The root-name options. Every loaded file with its SHA-256. The load's errors. Per candidate, its date, payee, narration and postings (account, units, cost, price), its net movement per account and currency (what the trade predicate of §18.1 compares) and a reader-computed **trade-evidence** flag, exactly as §18.1 defines it ("What other lines may not take"), evaluated on typed inputs the pipeline passes in (the clearing accounts recorded for each source, active and retired, and the known currencies), never by reading staging itself, so the pipeline needs no commodity directives. |
-| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a match how it was decided and its canonical identity; for a trade create its expected clearing account; and **every check input** apply, read-back and recovery need, so the writer never reads staging: the approval baselines the review showed (§18.1, an empty set distinct from none), the per-leg FX gate results and the gate's inputs (§7), the clearing-account registry (§7), the claims and claim fingerprints the screens rely on (§8.2), the holds in force (§5, §8.2) and the closing-balance inputs of step 7 (§10.3). All of them are journaled. The field-by-field list is fixed by the `apply-in` specification before the writer is built (§16). From S2 and FX also units, commodity with its original typed identifier, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results, for each closing balance step 7 reached, keyed by its statement's checksum (which `apply-in` passes with every closing balance), `asserted`, `failed` or `deferred` with its reason (§10.3 step 7). |
+| `apply-in` / `apply-out` | In: per row the proposal ID, disposition, accounts or split specification, amount in cents, currency, date, narration, optional document URL, optional match hash; for a match how it was decided and its canonical identity; for a trade create its expected clearing account; and **every check input** apply, read-back and recovery need, so the writer never reads staging: the approval baselines the review showed (§18.1, an empty set distinct from none), the per-leg FX gate results and the gate's inputs (§7), the clearing-account registry (§7), the claims and claim fingerprints the screens rely on (§8.2), the holds in force (§5, §8.2) and the closing-balance inputs of step 7 (§10.3), with each account's bookmark (§11.3). All of them are journaled. The field-by-field list is fixed by the `apply-in` specification before the writer is built (§16). From S2 and FX also units, commodity with its original typed identifier, cost or price, and the lots reduced (§18). Out: per row `{proposal_id, entry, status}`; per batch the assertion results, for each closing balance step 7 reached, keyed by its statement's checksum (which `apply-in` passes with every closing balance), `asserted`, `failed` or `deferred` with its reason (§10.3 step 7); every statement the batch completed, and each account's new bookmark (§11.2, §11.3). |
 | `positions` (S2; specified by its proposal, §18.2) | Per investment account and commodity: the units held on a date, the lots with their cost and date, the account's booking method, and the ISIN and any declared `ofx-secid:` of every declared commodity. |
 
 #### 4.5 Configuration
@@ -316,7 +326,9 @@ whether the bank prints no statement period (a **periodless** source,
 broker, the clearing account, and from S2 the investment account, the gains
 account and where fees go; from FX, the account pairs that may transfer
 between currencies (§18); and `known_currencies`, the commodities the user
-declares to be currencies beyond the statement currencies (§18.1).
+declares to be currencies beyond the statement currencies (§18.1); and
+`cash_accounts`, the ledger accounts that have no statements (§11.2), which
+Autobook never matches, reconciles or bookmarks.
 Autobook cannot learn any of these from the file. Credentials are never in the
 configuration; they go in the Secret Service.
 
@@ -413,8 +425,13 @@ breaking it is rejected at admission (§5).
    the line), so every current source is configured with synthesised IDs
    (§4.5) and goes through the count-aware overlap rule.
 9. **Dates.** `DTPOSTED` and `DTUSER` are dates; a time or time zone, where
-   present, is ignored. The line's date is `DTPOSTED` (the booking date)
-   everywhere Autobook uses one; `DTUSER` is not read. Against a closing cutoff only the line's date
+   present, is ignored. The line's date is `DTPOSTED` (the **booking
+   date**) everywhere Autobook uses one: a created entry is dated by it, and
+   the bank's balances count by it. Where the bank states a **value date**
+   (Valuta), the converter writes it as `DTUSER`; Autobook stages it
+   (`value_date`, §11) and writes it on the created entry (§10.2), and uses
+   it for nothing else — not for matching, overlap, coverage or a balance.
+   A line without `DTUSER` has no value date. Against a closing cutoff only the line's date
    counts: a line dated after the cutoff's date is rejected (§5).
    ofxstatement writes a date as that day at
    `000000`, so the profile reads `000000` in any field as a date without
@@ -430,6 +447,18 @@ breaking it is rejected at admission (§5).
    *Open questions*.
 
 ### 5. Statement input and admission
+
+**What admission compares against.** Staging keeps only open statements
+(§11). Wherever this section speaks of an **admitted statement** of a source,
+it means an open one or the account's **bookmark** (§11.3), which counts as an
+admitted statement that covers and carries every day up to its date in its
+currency and states that day's end-of-day closing balance, with no lines.
+Before any check below, a statement of an account with a bookmark is placed
+against it: one that covers no day after the bookmark is **already
+reconciled** — reported, its end-of-day balances compared with the ledger, and
+nothing staged — and one that straddles it is judged on its days after the
+bookmark only (§11.3). Its lines dated on or before the bookmark are neither
+staged nor compared, so the overlap and dedup rules below see none of them.
 
 A statement is **admitted whole or not at all**. It is rejected, with the
 reason recorded and no line staged, if:
@@ -672,8 +701,11 @@ reason recorded and no line staged, if:
     recorded as not possible rather than failed. Whether the ledger's
     balance on the start date may seed a source's first statement, and how
     a gap is declared, are settled for v1 (milestone 3a, D3 of #160): the
-    ledger seeds nothing, a first statement records `not_possible`/
-    `no_predecessor`, and no gap can be declared, *Open questions*;
+    ledger seeds nothing at admission, a first statement records
+    `not_possible`/`no_predecessor`, and no gap can be declared, *Open
+    questions*. The **ledger** checks an account's first statement instead,
+    at admission (*Opening against the ledger*, below), and step 7 (§10.3)
+    checks it again before it completes (§11.3);
   - **Recording the check.** Every admitted statement records how its
     balance check ended, in `statements` (§11); a rejected statement
     records none. `passed` names the **anchor**: the admitted statement
@@ -748,7 +780,8 @@ one is admitted first, and the later one is then rejected (with a hold
 where the rules above raise one), as if they had been handed over in two
 calls.
 Every decision is recorded in `statements` with the file's checksum. Handing
-over a file that was already **admitted** changes nothing. A file that was
+over a file that was already **admitted** and is still open changes nothing;
+one whose days the bookmark has passed is already reconciled (above). A file that was
 **rejected** is checked again from the start, so a statement rejected for a
 reason outside the file (an account ID missing from the configuration, an
 account not yet opened in the ledger) is admitted once that is fixed.
@@ -796,6 +829,26 @@ bank-supplied is not found by its bank ID, so it needs such a carrier
 too. Investment records are
 compared across every overlapping statement of the account, whatever their
 cash currency, on every booking fact (§18.2).
+
+**Opening against the ledger.** An account without a bookmark (§11.3) has
+no admitted statement to chain from, so its first statement is checked
+against the ledger, which leads. The statement's **derived opening
+balance** — its closing balance minus its lines in the balance currency —
+must equal the ledger's balance in the account and currency at the end of
+the day before `coverage_start`, or the statement is rejected whole
+("opening balance does not match the ledger"), with both amounts and the
+difference in its reason and nothing staged; it is checked again when handed
+over again, once the user has corrected the ledger. One adjustment is made,
+for an entry the user dated before the period that the bank booked inside
+it: a line of the statement whose only `match_existing` candidate (§8.2) is
+dated before `coverage_start` has that candidate's amount taken out of the
+ledger's balance for the comparison. A line with several such candidates
+adjusts nothing. A first statement without a closing balance cannot be
+checked so; the check runs, with the same rule over both statements' lines,
+when an admitted statement's closing balance first chains back over it, and
+that statement is rejected if it fails. This supersedes D3 of #160's "the
+ledger seeds nothing" for the comparison: the ledger is not an anchor of the
+chain, but a statement that disagrees with it is never admitted.
 
 **Cash-statement corrections are rejected.** A bank, card or settlement
 statement holding a line the OFX marks as correcting or reversing another
@@ -994,7 +1047,9 @@ splits = [
 Amounts are **integer cents**; a float or a string is refused when the file is
 loaded. A computed split must sum exactly to the line's amount; a mismatch
 fails the row. **Splits are rules-tier only**: kNN and the LLM return a single
-account.
+account. A split the user types in the review file (§12) is a decision, not a
+proposal, and is no exception: no model proposes it, and it never enters the
+corpus.
 
 #### 6.2 kNN
 
@@ -1003,7 +1058,11 @@ no network, no model download.
 
 - **Corpus:** the `corpus` contract — two-posting transactions with one
   posting in a source account. Every row is `observed` (from the ledger) or
-  `corrected` (from review decisions); synthetic rows cannot enter.
+  `corrected` (from review decisions of rows still in staging, §11);
+  synthetic rows cannot enter. Once a statement completes, its booked
+  entries are ordinary `observed` rows: the ledger leads, so an account the
+  user corrected in the ledger is what the index learns. Shadow mode's
+  precision survives completion as aggregate counts (`measurements`, §11).
 - **Representation:** character n-gram TF-IDF (`char_wb`, 3–5) over the
   normalised memo. Bank memos are merchant tokens with noise, truncation and
   German compounds; character n-grams absorb that.
@@ -1350,19 +1409,27 @@ not open. A queued row saved unchanged therefore never blocks the rest of the
 file.
 
 A payment whose parts change every period — a loan instalment's interest and
-principal — cannot be split from the statement line. It is queued. If the user
-writes that entry by hand, the line resolves as `match_existing`.
+principal — cannot be split from the statement line. It is queued, and the
+user writes the parts in the review file (§12, *A split the user writes*).
+Where an earlier line of the same source account was booked as such a split,
+the row is offered with that split's accounts and amounts as a starting point
+(`method = previous_split`), always `?`, never pre-marked; the user corrects
+the amounts and saves. A user who books the entry by hand instead is matched
+as `match_existing`.
 
 #### 8.2 `match_existing`
 
-The statement line is already in the ledger: the user wrote it by hand, or it
-is the second side of a transfer.
+The statement line is already in the ledger: the user wrote it by hand —
+before Autobook, when it catches up with older statements (§11.3), or because
+Autobook did not book the line — or it is the second side of a transfer.
 
 - **Search** the line's **source** account for an entry whose **net movement
   in that account and currency** equals the line's amount — the sum of all
   its postings there, so an entry with −100 and +20 in the account (net −80)
-  does not match a −100 line — within ±5 days, that is not already claimed
-  for that source account. Whether
+  does not match a −100 line — within ±5 days of the line's booking date,
+  dated after the source account's **bookmark** in that currency (§11.3),
+  that is not already claimed for that source account. An entry on or before
+  the bookmark is evidenced already and is never a new candidate. Whether
   the user has asserted a balance since is not a filter.
 - **Unambiguous** → nothing is created. Staging records the candidate in
   `matched_entry`; `applied_entry` is set only once the batch has been
@@ -1417,77 +1484,67 @@ B. That entry is claimed for A and not for B, so the second side's search in B
 finds it, matches it once, and claims it for B. An `autobook-id` alone does
 not make an entry unavailable.
 
-If the user later edits a matched hand-written entry, its hash changes and the
-staged row no longer finds its entry. The claim is **not** dropped: it becomes
-an *orphaned claim*. Autobook cannot tell which entry the edited one is, so
-while an orphaned claim exists, **matching is paused for that whole source
-account**: every line that would go through `match_existing` there is queued
-with the reason "a matched entry changed". `autobook status`
-lists orphaned claims. Otherwise the edited entry would be a later line's only
-candidate and two payments would become one entry.
+**Claims live as long as the statement.** Claims are staging rows, so they
+exist only while the claiming line's statement is open. When it completes
+(§11.2) its rows go, and so do their claims: an entry they claimed is then
+dated on or before the account's bookmark, and is no new candidate there
+(above). An entry Autobook created in account A with a posting in account B
+stays a candidate in B until a line of B matches it, whatever has become of
+A's statement.
 
-**Rebinding an orphaned row.** The orphaned row returns to the review file as
-`?`, with its account shown as `(orphaned match)`. Under it, one line per
-entry that passes the row's match predicate (source account, amount,
-currency, date window, not claimed for that account by another row); each line
-shows the entry's date, amount, other account and narration, and its ID is the
-row's ID, `.m` and the first 12 hex digits of the entry's content hash
+**A matched entry that changes.** If the user edits a matched entry, its
+content hash changes and the row's `matched_entry` no longer resolves.
+Autobook cannot tell which entry the edited one is, and it does not try:
+
+- A row not yet `applied` is not booked. Apply (§10.3 step 3) drops it from the
+  batch and returns it to `pending` with a new revision, and the next
+  `propose` searches for its line again. The edited entry, if it still passes
+  the predicate, is shown as an ordinary candidate for the user to approve.
+- A row already `applied`, in a statement still open, returns to `pending`
+  the same way: `applied_entry` is cleared, its claim with it, and the next
+  `propose` searches again. `autobook status` lists it ("a matched entry
+  changed").
+- If an edit makes two lines resolve to one entry, or leaves a line with no
+  entry, the ledger is short one movement that the bank shows. Step 7 (§10.3)
+  then cannot assert the statement's closing balance, and the statement
+  cannot complete until the user corrects the ledger (§11.2). A statement
+  never completes over a doubled or a missing booking.
+- Once the statement has completed, an edit in its days is the user's: the
+  bookmark check (§11.3) reports that the reconciled period changed, and
+  nothing else follows.
+
+**Choosing between candidates.** Where the user, not the search, picks the
+entry, the row is shown with one line per entry that passes the row's match
+predicate (source account, amount, currency, date window, after the bookmark,
+not claimed for that account by another row). Each line shows the entry's
+date, amount, other account and narration, and its ID is the row's ID, `.m`
+and the first 12 hex digits of the entry's content hash
 (`9de441.m3fa9c2e1b7d0`), so it is parsed by ID, never by position:
 
 ```
-9de441          ?   2026-07-16   -18,50 EUR   (orphaned match)       PAYPAL .VENDORX
+9de441          ?   2026-07-16   -18,50 EUR   (choose a match)       PAYPAL .VENDORX
 9de441.m3fa9c2e1b7d0  -   2026-07-16   -18,50 EUR   Ausgaben:Freizeit   PayPal Vendor X
 ```
 
-The user resolves the orphan in one of two ways; nothing else is accepted for
-an orphaned row, and the strict parser aborts on anything else (exit 5):
-
-- **`m` on exactly one candidate line** rebinds the row. `decide`, under the
-  writer lock, runs the predicate again on the loaded ledger: the chosen entry
-  must still pass it, and its hash prefix must name exactly one candidate.
-  Otherwise the parse aborts (exit 5) and nothing is recorded. On success
-  `matched_entry` becomes that entry's canonical identity, the same as for an
-  ordinary match: its `autobook-id` if it has one, otherwise its content hash.
-  The hash prefix only selects the line; storing the hash for an entry
-  Autobook created would escape the claim and dependent-undo checks, which
-  know that entry by its proposal ID. The old value is kept in
-  `human_correction`, `match_source` becomes `rebound`, `applied_entry` is
-  cleared in the same transaction, and the row is `approved`; `applied_entry`
-  is set again only after the read-back, so step 2 never drops the row on the
-  strength of the old entry. The candidate line stays in the review file
-  regenerated from it. An `m` under a row that is not orphaned aborts the parse
-  — except under a row the trade screens of §18.1 queued, or a row §7 offers
-  a candidate as its match because the candidate moves more than one
-  currency or the FX-leg gate holds the row back, or a line of a
-  multi-currency source account (§7) (or whose match the
-  user chose there earlier: the same choice seen again is a no-op or that
-  row's approval, as for a rebind below; a different one on an applied row
-  needs `autobook undo`), where the user's choice of a candidate is that
-  row's match decision. Each of these — an orphan rebind, a trade-screen
-  choice (§18.1), a §7 FX confirmation and the match of a line of a
-  multi-currency source account (§7) — is a **chosen match**: its
-  recorded identity must resolve to exactly one entry that passes the match
-  predicate, is unclaimed by another row and still has the review
-  fingerprint the review showed, at `decide`, at apply, in the read-back,
-  in recovery and in `autobook resolve`; other candidates may remain. And
-  under a row already rebound (`match_source = rebound`) where the
-  marked candidate's hash prefix is the recorded entry: that is the same
-  rebind seen again. If the row is not yet applied (`apply --from` on the file
-  `decide` already recorded), it counts as that row's approval; if it is
-  already applied (a retry after a run whose success the driver did not
-  see), it is a no-op and the rest of the file is processed.
-  A different candidate under a rebound row aborts the parse.
-- **`x` on the row** releases the claim and rejects the row: the line is not
-  booked by Autobook, and the user books it by hand if it is real.
-
-Leaving the row at `?` keeps the orphan, and matching in that account stays
-paused. An edit that changed the entry's amount, currency or date beyond the
-window leaves no candidate, so only `x` remains; Autobook never rebinds to an
-entry that its own search would not match. For a rebound row, apply (§10.3
-step 3) and the read-back require the recorded entry to pass the predicate and
-be unclaimed by another row, rather than to be the only candidate, because
-the user chose between candidates. Matching in the account resumes once no
-orphaned claim is left in it.
+This applies to a row the trade screens of §18.1 queued, to a row §7 offers
+a candidate as its match because the candidate moves more than one currency
+or the FX-leg gate holds the row back, and to a line of a multi-currency
+source account (§7). `m` on exactly one candidate line is that row's match
+decision, a **chosen match** (`match_source = chosen`). `decide`, under the
+writer lock, runs the predicate again on the loaded ledger: the chosen entry
+must still pass it, and its hash prefix must name exactly one candidate;
+otherwise the parse aborts (exit 5) and nothing is recorded. On success
+`matched_entry` becomes that entry's canonical identity, as for an ordinary
+match: its `autobook-id` if it has one, otherwise its content hash. The hash
+prefix only selects the line. A chosen match's recorded identity must resolve
+to exactly one entry that passes the match predicate, is unclaimed by another
+row and still has the review fingerprint the review showed, at `decide`, at
+apply, in the read-back, in recovery and in `autobook resolve`; other
+candidates may remain. The same choice seen again is a no-op on an applied
+row, or that row's approval on one not yet applied; a different one on an
+applied row needs `autobook undo`. An `m` on a candidate line of any other
+row aborts the parse (exit 5). `x` on the row rejects it: Autobook does not
+book the line, and the user books it by hand (§11.2).
 
 ### 9. Trial and production
 
@@ -1575,6 +1632,12 @@ never edits any other file.
   `price`, `commodity`, `plugin` or `include`. Accounts encode how someone
   thinks about their money and may map to tax categories. Balance assertions
   are the user's independent check on everything Autobook does.
+- One more exception, the **bookmark** (§11.3): when a statement completes,
+  Autobook appends one `custom "autobook-reconciled"` directive per account and
+  currency it reconciled. A `custom` directive is Beancount's place for a
+  tool's own records: it moves no balance and asserts nothing, so it is not a
+  `balance` assertion in disguise. Autobook writes no other `custom`
+  directive.
 - One exception, required by Beancount: an included file does not inherit the
   main file's `name_assets` … `name_expenses` options (verified: the parser
   rejects renamed roots in an include that does not repeat them). `autobook
@@ -1589,9 +1652,19 @@ never edits any other file.
 ```beancount
 2026-07-14 * "REWE SAGT DANKE"
   autobook-id: "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKD"
+  autobook-value-date: 2026-07-12
   Aktiva:Bank:Girokonto   -42.90 EUR
   Ausgaben:Lebensmittel    42.90 EUR
 ```
+
+- The entry's date is the line's **booking date**, so the ledger's balances
+  agree with the bank's day by day. Where the line has a **value date**
+  (§4.6 rule 9), it is written as `autobook-value-date`, a Beancount date;
+  without one the key is absent. Both dates are the bank's. An entry the
+  user wrote keeps whatever date they gave it; where that date and the bank's
+  booking date fall on either side of a statement's closing date, step 7
+  counts the posting as in transit (§10.3), and it never blocks a match
+  within the window (§8.2).
 
 - The flag is `*`: the row was approved in the saved review file.
 - **The proposal ID** is `AB-` and a ULID, generated once per staged line and
@@ -1656,24 +1729,20 @@ trade group, §18.2, it rejects the group's unresolved rows together, never
 one alone; the rows become `rejected`, their claims released, the entries
 left as the user's), recorded before batch
 selection and never part of the write batch (after an `a` or `m` the row
-stays `unverified` until `resolve` passes) — plus orphaned rows
-rebound in it with `m` and every other **chosen match** (§8.2) marked `m` in
-it — a trade-screen choice (§18.1) or a §7 FX confirmation, whatever the
-candidate's currencies: an `m` on a candidate is that row's approval
-of the match, so `apply --from FILE` validates a rebind from the same file. A row that an
+stays `unverified` until `resolve` passes) — plus every **chosen match**
+(§8.2) marked `m` in it — a trade-screen choice (§18.1), a §7 FX
+confirmation or the match of a line of a multi-currency source account,
+whatever the candidate's currencies: an `m` on a candidate is that row's
+approval of the match, so `apply --from FILE` validates a choice from the
+same file. A row that an
 earlier `decide` left `approved` but that this file omits or no longer marks
 `a` is not booked, and returns to `pending` — the same for a match an
 earlier `decide` recorded from an `m` that this file no longer carries: the
 recorded match is cleared and the row is decided by this file alone. This
 implicit withdrawal applies only to provisional approvals (`approved`
 rows); an `unverified` row omitted from the file keeps its match, its
-claim and its state until `resolve` validates or rejects it. For an
-orphaned row the earlier `m` had rebound, clearing restores the orphaned
-claim (the old `matched_entry` from `human_correction`), so matching in the
-account stays paused until a rebind passes apply or the row is rejected.
-A rebind that `decide` recorded is provisional: the account stays paused for
-every other row, between commands too, until `apply` validates it; a stored approval is never a
-substitute for the file being applied. It holds the lock until staging is
+claim and its state until `resolve` validates or rejects it. A stored
+approval is never a substitute for the file being applied. It holds the lock until staging is
 updated after step 7 or 8. A run that cannot take the lock, or refuses in recovery or the pre-image
 check, changes nothing, staging included.
 `decide` takes the same lock, and refuses while a batch journal exists
@@ -1707,12 +1776,14 @@ check, changes nothing, staging included.
    matched rows that already have an `applied_entry` still present. A matched
    row approved for the first time has only a `matched_entry`, and goes on.
    **A row staging already records as `applied` whose entry is missing from
-   the ledger** (the user deleted it) is excluded and reported, never booked
-   again: its staged status is read before the file's decisions are
-   recorded, and a saved review file does not turn it back into a create.
-   The one exception is a **matched** row rebound with `m` in this file
-   (§8.2): its old entry is missing because the user edited it, and the
-   rebind names the new one, so it goes on to step 3 and is validated there.
+   the ledger** (the user deleted or edited it, in a statement still open)
+   is excluded and reported, never booked again from this file: its staged
+   status is read before the file's decisions are recorded, and a saved
+   review file does not turn it back into a create. It returns to `pending`
+   with a new revision and the next `propose` searches for its line again
+   (§8.2, *A matched entry that changes*); the user sees it in the next
+   review, and the statement cannot complete meanwhile (§11.2). Rows of a
+   completed statement are no longer in staging; the ledger leads for them.
 3. **Check each row.** For every row: its source not held, and for a
    created row no posting of it, on any leg, in the account of a held
    source (a
@@ -1740,8 +1811,7 @@ check, changes nothing, staging included.
    alike. This is a condition on accepting a match, **not** part of the
    candidate predicate: entries sharing an identity stay candidates, so
    they still queue a create as duplicate evidence and can never let it
-   through; the account must have no orphaned
-   claim. For a **chosen match** (§8.2), the recorded entry must
+   through. For a **chosen match** (§8.2), the recorded entry must
    pass the match predicate and be unclaimed by another row; it need not be
    the only candidate. **Every created row**
    is searched again in its source account, against the ledger as loaded in
@@ -2003,9 +2073,27 @@ check, changes nothing, staging included.
      or before the closing date, it would have matched; if it exists but is
      still unapplied, the candidate rule above defers. Both arrival orders of
      the two statements give the same result.
+     **Unevidenced postings.** Every posting in a statement account is
+     evidenced by a line (§11.2), but the user may have written one whose
+     line has not arrived: a card payment entered on its value date that
+     the bank books in the next statement, or an entry from before Autobook
+     whose statement is still to be handed over. A posting in this account
+     in `balance_currency`, dated after the account's bookmark and on or
+     before the closing date, that no staged line of this account accounts
+     for — created by none, matched by none, and not a counterpart posting
+     Autobook created from another statement account's line — is
+     **unevidenced**. An entry whose postings in the account net to zero is
+     unevidenced too, since no line can account for it. While any
+     unevidenced posting exists, the assertion is **deferred** and each
+     posting is reported, **whether or not the balance agrees**: the balance
+     is a sum, and two invented entries that cancel leave it unchanged. It is
+     never satisfied while one exists. Either its line arrives and matches
+     it, or it is an error in the ledger that the user corrects. Where the
+     ledger's balance differs from the expected balance by more than the
+     unevidenced postings explain, the assertion fails as before.
      A closing balance is cumulative, so "the lines" are **every staged line
-     of that source account** up to the closing date, from every admitted
-     statement, earlier or later (a later one may cover days up to a closing
+     of that source account** up to the closing date, from every open
+     statement and none before the bookmark, earlier or later (a later one may cover days up to a closing
      date past this statement's period end): a January line still pending is in
      February's closing balance but not in the ledger. They are read from
      `statement_lines` and **deduplicated on `(source_account, line_key)`**
@@ -2026,14 +2114,24 @@ check, changes nothing, staging included.
      a candidate, a copy of an entry included, also where a counterpart
      posting's own line is still unapplied), `settlement_evidence` (a line
      without a candidate faces settlement evidence, §18.1),
-     `counterpart_span` (a counterpart posting's span is not covered). The
+     `counterpart_span` (a counterpart posting's span is not covered),
+     `unevidenced` (an unevidenced posting exists). The
      other conditions may hold as well; the record names the first, and
      the assertion runs once none does. The coverage report shows holds in
      force from `correction_holds`, not from this record, which changes
      only when a batch passes the statement.
      Staging records them per statement (`assertion`,
      `assertion_reason`, `assertion_batch`, §11) in the same transaction
-     that marks the rows applied, in apply and in recovery alike; a batch
+     that marks the rows applied, in apply and in recovery alike. A
+     statement whose closing balance is `asserted` and every line of which
+     is applied **completes** in that same transaction — but only if every
+     earlier open statement of the account and currency has every line
+     applied too, and those complete with it, since the asserted balance is
+     cumulative and covers their days: the bookmark directive is written and
+     their rows are removed (§11.2, §11.3), recording the in-transit
+     postings — those dated on or before the closing date that lines dated
+     after it matched. `apply-out` reports every completed statement and the
+     account's new bookmark; a batch
      rolled back or refused records nothing, and a statement no batch
      passed keeps its last record. A `failed` result is therefore never
      staged; it is reported with the rolled-back batch.
@@ -2265,10 +2363,12 @@ A row is therefore never `applied` without having passed the read-back and the
 assertions, also after a crash.
 
 Because the ID is in the ledger, an entry the user later corrected is still
-recognisably Autobook's. `autobook status` lists Autobook entries that differ
-from what staging recorded, and proposal IDs that staging holds as applied but
-the ledger no longer contains. Both are reports, never writes: a missing entry
-is not silently created again.
+recognisably Autobook's. For open statements, `autobook status` lists
+Autobook entries that differ from what staging recorded, and proposal IDs
+that staging holds as applied but the ledger no longer contains; for
+completed ones, staging holds nothing to compare, and the bookmark check
+(§11.3) reports any change in the reconciled period. All are reports, never
+writes: a missing entry is not silently created again.
 
 #### 10.5 Undo
 
@@ -2286,10 +2386,15 @@ and revision, live and in recovery), and
 each row's `revision` is incremented in the same transaction (also when
 recovery completes an undo), so the saved review file the batch was applied
 from no longer passes the review check and cannot book the rows again. A
-matched row also releases its claim: its `matched_entry` moves to
-`released_entry`, kept for the audit, and is cleared, so the row is searched
-again on the next `propose` and no longer blocks undo of the batch that
-created the entry.
+matched row also releases its claim: its `matched_entry` is cleared, so the
+row is searched again on the next `propose` and no longer blocks undo of the
+batch that created the entry.
+
+**Only open statements can be undone.** Undo works from staging, and a
+completed statement's rows are gone (§11.2): undo refuses (exit 4) a batch
+any of whose rows is no longer staged, and names the statements that
+completed. Once a statement is reconciled, the user corrects the ledger by
+hand; the bookmark check reports the change (§11.3).
 
 **Undo has its own read-back.** The journal records the operation (`apply` or
 `undo`), and for an undo the entries it removes. After the exchange, and in
@@ -2427,6 +2532,28 @@ rename.
 
 ### 11. Staging
 
+**The ledger leads; staging is working state.** The ledger is the record of
+what happened to the user's money. Staging holds only what is still being
+worked on: statements that are **open**, their lines and proposals, the
+decisions made on them, and the bookkeeping of writes in flight. When a
+statement **completes** (§11.2), Autobook writes the account's **bookmark** into the
+ledger (§11.3) and removes the statement's rows from staging. No log of them
+is kept. Anything Autobook needs to know about a completed statement it reads
+from the ledger, the bookmark included.
+
+Two kinds of state outlast a statement in staging, and nothing else does:
+
+- the **source holds** (`correction_holds`) and the **clearing-account
+  registry** (`clearing_accounts`), which describe sources, not statements;
+- **aggregate measurements** (`measurements`): counts per method and version
+  that shadow mode and the thresholds need (§9). They carry no line, amount,
+  memo or account name.
+
+The batch journal and kept pre-images (§10.4) are files, and live until
+their own rules clear them.
+
+#### 11.1 The store
+
 SQLite under `$XDG_DATA_HOME` by default; a PostgreSQL URI as an option. The
 writer lock and the batch journal live in a local directory **keyed by the
 staging store's identity**, not by the configuration: a UUID that `init`
@@ -2449,8 +2576,32 @@ checks it against the store it opened and refuses (exit 2) a mismatch, so a
 second configuration that points another store at the same owned file cannot
 take a different lock on it.
 
+**Losing the store.** The ledger leads and holds the bookmarks, so a lost store
+loses only work in progress, the source holds and the measurements, never a
+booking or a bookmark. `autobook init --rebuild` creates a new store for the
+same owned file:
+
+- it refuses while a batch journal of the old store exists, until `apply`,
+  `undo` or `resolve` has recovered it from the journal alone (the journal
+  holds every check input, §10.4); a batch that passes stays in the ledger,
+  one that fails is restored;
+- it records every `.autobook-preimage-*` file beside the owned file as a kept
+  pre-image, so `status` keeps watching them;
+- it rewrites the owned file's `; autobook-store:` header line, the only
+  change it makes to the ledger;
+- it reports that source holds cannot be restored. A hold is a precaution the
+  checks also cover: a bank correction the ledger does not reflect leaves the
+  next statement's closing balance unasserted, so the statement cannot
+  complete.
+
+Statements that were open are handed over again. Their lines find the entries
+Autobook already created as their matches, so nothing is booked twice; the
+bookmarks are read from the ledger as before. Shadow mode measures again from
+the start. Backing up the store is the owner's choice and is not needed for
+the ledger to stay correct.
+
 ```
-statements(
+statements(                                    -- open statements, and rejected files (below)
   checksum,                                    -- PK; of the OFX file
   source_account, producer,                    -- producer string from the driver, or NULL
   original_checksum,                           -- of the original statement, from the driver, or NULL
@@ -2462,12 +2613,13 @@ statements(
   period_start, period_end,                    -- DTSTART, DTEND as dates
   periodless,                                  -- whether the source was periodless when it was
                                                -- admitted (§4.5, §5; the version gate, §9.3)
-  coverage_start,                              -- the first day it covers: period_start (also for a
-                                               -- periodless source's first statement), or for a
-                                               -- later periodless one the day after its
-                                               -- predecessor's closing date (§5)
+  coverage_start,                              -- the first day it covers: period_start, or the
+                                               -- day after the bookmark where the statement
+                                               -- straddles it (§11.3), or for a later periodless
+                                               -- one the day after its predecessor's closing date (§5)
   opening_balance, closing_balance,            -- integer cents; the opening is derived by
-                                               -- chaining (§5), NULL without a predecessor;
+                                               -- chaining (§5): from the previous open statement
+                                               -- or the bookmark, NULL without either;
                                                -- the closing NULL if the file states none
   balance_currency,                            -- the stated balances' currency
   closing_balance_date,                        -- the closing balance's as-of date (OFX
@@ -2477,30 +2629,37 @@ statements(
   statement_currency,                          -- the statement's declared currency (CURDEF),
                                                -- kept also for a statement with no lines or
                                                -- balances; the FX-leg gate reads it (§7)
-  status, reason, admitted_ts,                 -- admitted|rejected
+  status, reason, admitted_ts,                 -- admitted|completing|rejected; an admitted statement
+                                               -- is open until it completes; completing while its
+                                               -- bookmark is written; then removed (§11.2)
   balance_check,                               -- admitted only: passed | not_possible (§5,
                                                -- *Recording the check*); updated by every recheck
   balance_check_reason,                        -- not_possible: no_closing_balance |
                                                -- undated_balance | no_predecessor | uncovered_day
-  balance_anchor,                              -- passed: the checksum of the statement whose
-                                               -- closing balance was the opening; else NULL
-  assertion,                                   -- the last committed apply or recovery that passed
+  balance_anchor,                              -- passed: the checksum of the open statement whose
+                                               -- closing balance was the opening, or 'bookmark';
+                                               -- else NULL
+  assertion,                                   -- the last committed apply or recovery that reached
                                                -- this statement's closing balance (§10.3 step 7):
-                                               -- asserted | deferred; NULL until then
+                                               -- deferred, with its reason; asserted is never
+                                               -- stored, since the statement then completes
   assertion_reason,                            -- deferred: the first reason in step 7's order
                                                -- (§10.3 step 7, *Recording the assertion*)
   assertion_batch                              -- the batch that recorded the assertion
 )
 
-proposals(
+proposals(                                     -- lines of open statements only
   source_account, line_key,                    -- PK; bank ID, or (checksum, ordinal)
   statement_checksum,
   proposal_id,                                 -- AB- + ULID
-  post_date, amount, currency,                 -- amount in integer cents
+  post_date,                                   -- the booking date (DTPOSTED): the entry's date
+  value_date,                                  -- the value date (§4.6 rule 9), or NULL
+  amount, currency,                            -- amount in integer cents
   name, raw_memo, normalised_memo,             -- name: the OFX NAME, kept for the overlap
                                                -- tuple (§5)
   disposition, queue_reason,
-  proposed_account, confidence, method,        -- rule | knn | llm
+  proposed_account, confidence, method,        -- rule | knn | llm | previous_split (an offer,
+                                               -- §12) | user_split (typed in the review file)
   approved_account,                            -- create only: the destination as saved by `decide`
                                                -- (possibly edited); what apply books and recovery re-checks
   proposed_splits,                             -- every proposed posting, account and cents, for a split and for
@@ -2510,10 +2669,9 @@ proposals(
   rule_id,
   matched_entry,                               -- match_existing: the candidate found at proposal, its
                                                -- autobook-id if it has one, else its content hash
-  match_source,                                -- search | rebound (orphan rebind, §8.2) | chosen (a
-                                               -- trade-screen choice, §18.1: withdrawing it restores no orphan)
+  match_source,                                -- search | chosen (a trade-screen choice, §18.1,
+                                               -- a §7 FX confirmation or a multi-currency match)
   revision,                                    -- incremented on every re-proposal of the row
-  released_entry,                              -- the matched_entry an undo released; audit only, claims nothing
   status,                                      -- pending|approved|skipped|rejected|applied|unverified
                                                -- unverified: its entry is present but failed `resolve`
                                                -- skipped: `s` in the review file; releases the
@@ -2521,7 +2679,7 @@ proposals(
   applied_entry,                               -- set only after read-back and assertions pass:
                                                -- created: the row's proposal ID; matched: = matched_entry
   applied_hash,                                -- the entry's review fingerprint as validated; later checks
-                                               -- tell an unchanged S1 entry from an edited one (§18.1)
+                                               -- tell an unchanged entry from an edited one (§8.2, §18.1)
   batch, human_correction,
   classifier_version, normaliser_version, ts
 )
@@ -2544,6 +2702,11 @@ clearing_accounts(
   source_account, currency, state              -- its settlement source and currency (both fixed); active | retired
 )
 
+measurements(                                  -- aggregate only; outlast statements (§9)
+  method, band, version_tuple,                 -- PK
+  proposed, approved_unchanged, corrected      -- counts
+)
+
 transfers_pending(
   counterpart_account, amount, currency,
   window_start, window_end,
@@ -2551,7 +2714,7 @@ transfers_pending(
 )
 
 statement_lines(
-  statement_checksum, ordinal,                 -- PK; every line of every admitted statement
+  statement_checksum, ordinal,                 -- PK; every line of every open statement
   source_account, line_key,                    -- the proposal it is, also when an earlier
                                                -- statement staged it (overlap)
   name, raw_memo                               -- what this statement says where it differs from
@@ -2588,10 +2751,187 @@ preimages(
 )
 ```
 
-Proposal 0002 adds the document columns. Staging is the seam between
-classification and writing, the audit trail, the source of `corrected` corpus
-rows, and the list undo works from. It is the only component with a view
-across accounts, which is why correlation lives there.
+Proposal 0002 adds the document columns, on `proposals`; a document link of a
+completed statement survives only as the `autobook-doc` metadata on the entry
+Autobook created. Staging is the seam between classification and writing, and
+the only component with a view across accounts while statements are open,
+which is why correlation lives there. It is not the audit trail: the ledger
+is, together with the user's own version control of it.
+
+**Rejected files.** A rejected statement's row is kept so that the driver and
+`autobook status` can report it and so that §5's original-checksum guard and
+holds can name it. It is removed when the account's bookmark passes the last
+day it covers, or when the same checksum is admitted. Rejection is never
+remembered as a reason to skip a file: a rejected file is checked again from
+the start whenever it is handed over (§5).
+
+#### 11.2 A statement's life cycle
+
+A statement account is one whose bookings are evidenced by bank statements: a
+bank account, a card, a settlement account. **Every posting in a statement
+account is evidenced by a line of a bank statement.** The user may write an
+entry into a statement account by hand, but it is a booking the bank will
+show: it waits for the line that evidences it, and until it has one the
+account cannot be reconciled past it (step 7's `unevidenced` deferral,
+§10.3). **Cash accounts** (configured as such, §4.5) have no statements.
+Money reaches them from a bank line — a cash withdrawal, booked from the bank
+side as a transfer — and leaves them through entries the user writes. Autobook
+never matches, reconciles or bookmarks a cash account; it only books into one
+as the other side of a statement line.
+
+A statement is:
+
+1. **admitted** (§5) and **open**: its lines are staged, proposed, reviewed
+   and booked or matched across as many runs as it takes;
+2. **completed** when, after a committed apply or recovery,
+   - every line of it is **accounted for**: `applied`, created or matched.
+     Any other line keeps the statement open — queued, `skipped`, `rejected`
+     and `out_of_scope` alike — because the bank shows a movement the ledger
+     does not yet account for. Where Autobook does not book a line (the user
+     rejected it, or it is out of scope, an FX leg say), the user books it by
+     hand, and every later `propose` searches again for such a line's
+     `match_existing` candidate (§8.2) and, on finding exactly one, proposes
+     the match as a new revision of the row; and
+   - every posting in the account and currency dated after the bookmark and
+     on or before its closing date is **evidenced** (step 7, §10.3): its entry
+     was created or matched by a line of this account, or it is a counterpart
+     posting that Autobook created from another statement account's line. The
+     balance alone is never enough: two invented entries that cancel leave it
+     unchanged, and each is reported as unevidenced; and
+   - its closing balance is **asserted** by step 7 (§10.3), not deferred.
+     A statement without a closing balance, or whose closing balance cannot be
+     asserted on its own, completes together with the next open statement of
+     the account whose closing balance is asserted over its days: that balance
+     is cumulative, so it confirms where the earlier statement ended;
+3. **bookmarked and removed**: Autobook appends the bookmark directive
+   (§11.3) to the owned file, through the same journal, compare, exchange and
+   read-back as a batch (§10.3, §10.4); once the read-back finds it, the
+   statement's row, its `statement_lines`, and every proposal of the account
+   and currency dated on or before the new bookmark are deleted in one
+   staging transaction. Until then the statement is recorded as
+   `completing`, and every later run that takes the writer lock finishes the
+   step first. The directive carries the completing statement's checksum, so
+   a run that finds it already in the ledger (a crash after the exchange)
+   only removes the rows; it never writes a second one. A line that a later open statement shares with
+   it (overlap, §5) is dated on or before the bookmark and goes with it; the
+   later statement now straddles the bookmark (§11.3).
+
+Statements of one account complete **in date order**: a statement completes
+only once every earlier one has, since the bookmark it would set is only
+meaningful if every day before it is reconciled. Later statements may be
+admitted, reviewed and booked while an earlier one is open.
+
+A statement that cannot complete is reported by `autobook status` with the
+reason step 7 recorded, and the driver notifies. It does not stop other
+accounts, and it does not stop later statements of the same account from
+being booked; it stops the account's bookmark, and with it the ledger's.
+
+#### 11.3 Bookmarks
+
+**An account's bookmark** says: this statement account, in this currency, is
+reconciled with the bank through the end of `through_date`. The ledger's
+balance on that day, less the in-transit postings recorded with it, equals the
+bank's, and every posting in the account up to that day is evidenced by a
+statement line.
+
+**It is in the ledger.** Autobook appends it to the owned file when a
+statement completes (§11.2), one directive per account and currency:
+
+```beancount
+2026-03-31 custom "autobook-reconciled" Aktiva:Bank:Girokonto 1234.56 EUR
+  autobook-ledger-balance: 1284.56 EUR
+  autobook-in-transit: "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKD"
+  autobook-statement: "<sha256 of the completing OFX file>"
+```
+
+The date is `through_date`; the values are the account and the bank's
+end-of-day balance (`bank_balance`); `autobook-ledger-balance` is the ledger's
+balance then (`ledger_balance`), which differs from the bank's by the
+in-transit postings; `autobook-in-transit` lists their canonical identities
+(§8.2), separated by spaces, and is absent when there are none. Amounts are
+printed with exactly two decimals from integer cents.
+
+- **The newest valid directive is the bookmark.** The reader collects every
+  `autobook-reconciled` directive, in any ledger file, and for each account
+  and currency takes the one with the latest date. Beancount checks nothing
+  about the account in a `custom` directive — not that it exists, is open or
+  allows the currency (verified in B0, `tests/ledger/test_custom_bookmark.py`)
+  — so the reader validates each one: the account is a configured statement
+  account open on that date whose `open` allows the currency, both amounts
+  are whole cents in that currency, and the metadata is present and well
+  formed. An invalid directive, or two different ones for the same account,
+  currency and latest date, is reported by `status` and **does not count**;
+  the account falls back to its previous valid bookmark, which only means
+  more is checked, never less.
+- **The user may edit or delete it**: it is the user's ledger. A deleted one
+  moves the bookmark back to the previous directive; one moved forward by hand
+  is believed, and the check below reports a balance that disagrees. Undo
+  never removes one.
+
+- **It stands in for the removed statements.** Wherever §5 and §10.3 step 7
+  look for admitted statements, the bookmark counts as one that **covers and
+  carries** every day up to `through_date` in its currency and states the
+  end-of-day closing balance `bank_balance` on that day, with no lines. So it
+  anchors the balance check of the next statement (*chaining*, §5), closes
+  every gap before it, and needs no lines to be compared, since none of its
+  days is staged any more.
+- **Nothing on or before it is matched again.** An entry dated on or before
+  an account's bookmark is never a new `match_existing` candidate in that
+  account (§8.2): every posting there is already evidenced. A claim a line of
+  a still-open statement made before the bookmark moved (an in-transit
+  posting, recorded in `autobook-in-transit`) stands until that line's
+  statement completes. A counterpart posting recorded there that no line of
+  this account has matched yet stays a candidate for this account's lines
+  after the bookmark until one does; `autobook status` reports one still
+  unmatched once the match window after its date has passed.
+- **A statement before the bookmark** — one that covers no day after it — is
+  not admitted again. It is reported as **already reconciled** and nothing of
+  it is staged. Where it states an end-of-day closing balance, Autobook
+  compares it with the ledger's balance on that date and reports a
+  difference; this is a report, not a hold, since the ledger leads.
+- **A statement that straddles the bookmark** is admitted with
+  `coverage_start` the day after `through_date`. Its lines dated on or before
+  the bookmark are not staged and not compared line by line; they are
+  accounted for by the bookmark's balance, and the balance check (§5) chains
+  from `bank_balance` over its lines after the bookmark. Its end-of-day
+  balances on or before the bookmark are compared with the ledger as for a
+  statement before the bookmark.
+- **The first statement of an account** — no bookmark yet — is admitted only
+  if its opening balance agrees with the ledger's balance the day before it
+  starts (§5, *Opening against the ledger*): a disagreement rejects it, with
+  the difference, before any line is staged. Its days are then checked
+  against the ledger as it stands when it completes: step 7 compares the
+  ledger's balance on its closing date, including every entry the user
+  wrote before Autobook, with the bank's. This is how **catching up** works. When the user
+  hands over older statements for a period the ledger already holds, oldest
+  first, each line matches the existing entry or is proposed as new, and the
+  account's bookmark advances one completed statement at a time.
+- **It is checked on every run.** Each `propose`, `apply` and `status`
+  compares the ledger's balance in the account and currency at the end of
+  `through_date` with the directive's `autobook-ledger-balance`. A difference means an entry in the
+  reconciled period was changed, removed or added. It is reported ("the
+  period reconciled through 31 March has changed by 12.00 EUR"), never
+  repaired, and does not block writing: the ledger leads, and the user may
+  have meant it.
+
+**The ledger's bookmark** is the earliest bookmark of all statement accounts
+that count towards it. Up to it, everything that went through a bank, card or
+settlement account is booked and agrees with the bank. It does not say that
+cash expenses, or entries the user writes outside statement accounts, are
+complete; `autobook status` says so beside it.
+
+- **Cash accounts** do not count: they have no bookmark.
+- **An account closed in the ledger** (a `close` directive) whose bookmark has
+  reached its close date stops counting.
+- **An open account without new statements** keeps counting, and holds the
+  ledger's bookmark back; `autobook status` names it.
+- **An account without a bookmark** yet counts as reconciled through nothing:
+  the ledger's bookmark does not exist until every counting account has one.
+
+**Expense, income and other accounts** have no statements and no bookmark.
+Every posting Autobook books to them has its other side in a statement
+account, so they are complete — for bank, card and settlement bookings — up to
+the ledger's bookmark.
 
 ### 12. Review file
 
@@ -2617,20 +2957,60 @@ saved in `approved_splits`, which apply books and recovery re-checks, while
 `proposed_splits` stays as the audit of what was proposed. So what is shown is what is
 booked. A destination posting's **account** may be changed by typing over it; the
 source posting's account comes from the configuration and may not. No
-posting's **amount** may be changed — the amounts come from the rule, and a split with other
-amounts is rejected (`x`) and written by hand. The strict parser compares every
-posting line's ID, amount and currency with staging on every split, and, on a
+posting's **amount** may be changed on a split a rule proposed; a split with
+other amounts is written by the user instead (below). The strict parser
+compares every posting line's ID, amount and currency with staging on every
+rule split, and, on a
 row marked `a`, checks each account against the live chart of accounts: open
 on the row's date, currency allowed. A split left at `?`, `s` or `x` whose
 destination was closed since does not block the file.
 A posting line with no parent row, or a parent row missing a posting, aborts
 the parse.
 
+**A split the user writes.** On a row that is not a match, a trade line or an
+FX-gated row, the user may book the line as a split by writing its posting
+lines under it, or by changing the destination amounts of a split shown with
+`(split)`, a `previous_split` offer included:
+
+```
+d81a07    a   2026-07-30  -1000,00 EUR   (split)                    DARLEHEN 4711
+d81a07.0  >                 -1000,00 EUR   Aktiva:Bank:Girokonto
+d81a07.1  >                   212,40 EUR   Ausgaben:Zinsen
+d81a07.2  >                   787,60 EUR   Passiva:Darlehen:Haus
+```
+
+- **The source posting is the bank's.** `.0` must be present and equal staging
+  exactly: account, amount, currency. Date, amount and currency of the row
+  stay as staged. Any difference aborts the parse (exit 5).
+- **The parts sum exactly.** At least two destination postings, numbered
+  `.1` upwards without gaps; each a non-zero whole number of cents with two
+  decimals, in the row's currency; their sum is exactly minus the source
+  posting, computed by Autobook in integer cents, never left to Beancount's
+  tolerance. Otherwise the parse aborts with the line number (exit 5) and
+  nothing from the file is recorded.
+- **The accounts are checked** as for any created row: open on the row's
+  date, currency allowed, none the source account, none under the Equity
+  root, all in the live chart of accounts.
+- `decide` stores the postings in `approved_splits`, the disposition becomes
+  `create_split` and `method` records `user_split`; apply books exactly those
+  postings, and recovery re-checks them. The row's review revision binds
+  them like any approval.
+- **No model learns from it.** The corpus stays two-posting only (§6.2), so
+  a user's split trains nothing; the amounts are the user's, typically from
+  the lender's schedule. Autobook never computes interest from a rate (§18).
+
+**The previous split as a starting point.** For a queued line whose source
+account and narration (as Autobook would write it) equal those of the most
+recent entry Autobook created with three or more postings and an `autobook-id`,
+the reader offers that entry's destination accounts and amounts unchanged —
+never scaled or recomputed — with this line's own source posting. The row is `?`; if the user saves it unchanged and the parts do not
+sum to this line's amount, the parse aborts as above, so a stale offer is
+never booked. The entry is read from the ledger, which leads: a statement
+completed long ago still supplies it.
 Status: `a` accept, `?` needs a decision, `s` skip, `x` reject (recorded as a
-negative example), and `m` on a candidate line under an orphaned row, which
-rebinds it (§8.2), or under a row the trade screens queued, a §7 FX
-confirmation or any line of a multi-currency source account (§7), which
-matches it
+negative example), and `m` on a candidate line under a row the trade
+screens queued, a §7 FX confirmation or any line of a multi-currency source
+account (§7), which matches it
 (§18.1; the review-file specification fixes the details); a row takes one
 decision. Change an account by typing over it — except a recognised trade
 line's clearing destination, which an edit aborts the parse for (§18.1). Rows that passed the
@@ -2655,8 +3035,6 @@ gates are pre-marked `a`; everything else is `?`.
   a split's destination posting, equal to the row's source account. A
   classifier (a rule, kNN or the LLM) that proposes the source account as the
   destination has its row queued, never pre-marked.
-- **An orphaned match** is resolved here, by `m` on one candidate line or `x`
-  on the row (§8.2).
 - The difference between what was proposed and what was saved is the training
   signal; both are recorded per row.
 
@@ -2923,11 +3301,11 @@ full. The classification, privacy and review-file rules there are unchanged.
 - **`match_existing` searches the source account** and never guesses between
   candidates. The search is run at proposal, again at apply and again in the
   read-back; exactly one candidate must remain each time, except for an
-  entry the user chose — a **chosen match** as §8.2 defines it (an orphan
-  rebind, a trade-screen choice, a §7 FX confirmation) — which must meet the
-  chosen-match conditions there. An orphaned claim
-  pauses matching for its whole source account until the user rebinds the row
-  to an entry the predicate still matches, or rejects it. Claims are per source account (per account and currency on a multi-currency source, §7, §8.2), so the second side of a transfer
+  entry the user chose — a **chosen match** as §8.2 defines it (a
+  trade-screen choice, a §7 FX confirmation, the match of a line of a
+  multi-currency source) — which must meet the chosen-match conditions
+  there. An entry dated on or before the account's bookmark is never a new
+  candidate (§11.3). Claims are per source account (per account and currency on a multi-currency source, §7, §8.2), so the second side of a transfer
   can match the entry the first side created.
 - **One Autobook writer at a time.** `propose`, `apply`, `undo` and `decide` hold the writer lock
   from before they parse the review file or read the ledger until staging is
@@ -2941,6 +3319,14 @@ full. The classification, privacy and review-file rules there are unchanged.
 - **Idempotency on re-run.** Created rows are found by ID before each batch.
   A proposal ID that staging holds as applied and the ledger lacks is
   reported, never re-created silently.
+- **The ledger leads.** Staging holds only open statements; a completed
+  statement's bookmark is written to the ledger as a `custom
+  "autobook-reconciled"` directive and read back, then its rows are removed,
+  and nothing reads them afterwards. The bookmark is read from the ledger and
+  validated by Autobook, since Beancount checks nothing in a `custom`
+  directive. A statement completes only when every
+  line is applied and its closing balance is asserted. An entry on or before
+  an account's bookmark is never a new match candidate.
 - **Undo is narrow.** It removes an entry only if its ID belongs to a created
   row of that batch and the entry is in the owned file; both are asserted.
 - **A created row never posts back to its source account.** Its destination,
@@ -3163,10 +3549,7 @@ to the review-file specification (below).
   entry shown instead of being created twice; and queued instead when the clearing account does not allow
   the line's currency; a match the user chooses stays possible, and a row
   reopened by an undo whose clearing account has been retired since is
-  queued for fresh approval, never pre-marked, §7) — unless matching is paused in the settlement account for
-  an orphaned claim (§8.2), which takes precedence over both automatic
-  branches: every trade line there is queued, and the orphaned row itself is
-  only rebound or rejected.
+  queued for fresh approval, never pre-marked, §7).
 - **What queues it.** Any other situation with candidates: a candidate
   without a clearing movement, a second candidate (claimed or not); and a
   conflict (above), with or without candidates. Such a row is never pre-marked and never booked automatically.
@@ -3256,17 +3639,15 @@ to the review-file specification (below).
   (also a trade written without a clearing posting), create it over the
   candidates shown (to the clearing account for a trade line, to its own
   destination otherwise), skip or reject it. A match the user **chose** is
-  recorded as `match_source = chosen` and validated like a rebind (§8.2),
-  without a rebind's orphan restore on withdrawal, at apply, in the read-back and in
-  recovery: the chosen entry must pass the ordinary predicate, be unclaimed
+  recorded as `match_source = chosen` and validated as §8.2 says, at apply,
+  in the read-back and in recovery: the chosen entry must pass the ordinary predicate, be unclaimed
   by another row, still have the review fingerprint the review showed, and be the
   only entry with that identity (an identical second entry makes the choice
-  ambiguous and queues the row). An orphan rebind (§8.2) of a trade-screen row is held to
-  the same: the candidate's review fingerprint as shown must still match
-  when `decide` records it and at apply, in the read-back and in recovery;
-  the hash prefix only selects the line. `decide` runs the same check under the writer
+  ambiguous and queues the row). The candidate's review fingerprint as shown
+  must still match when `decide` records it; the hash prefix only selects
+  the line. `decide` runs the same check under the writer
   lock before it records the choice, so a candidate edited since the review
-  aborts the parse instead of leaving an orphaned claim; and it checks the
+  aborts the parse; and it checks the
   file's choices **together**, with every release and replacement they
   make, before recording any of them: two `m` on one entry in one account
   and currency abort the parse. Uniqueness among
@@ -3352,11 +3733,8 @@ to the review-file specification (below).
   user added after the batch (`autobook resolve` checks the ledger as it
   stands).
 - **One decision per row.** A row takes one decision; an applied row's decision changes only
-  through `autobook undo` (except §8.2's orphan repair); and while matching
-  is paused in a source account for an orphaned claim (§8.2), no other row
-  of that account can be matched there, nor created over shown candidates:
-  a row that would match is queued, whatever its saved decision, until the
-  orphan is rebound or rejected. A destination the user typed over
+  through `autobook undo`, or when its matched entry changes (§8.2). A
+  destination the user typed over
   that changes the row's candidates queues it, and the next review is
   proposed with that destination and its candidates (§7, "a user's edit
   survives"); the approval is not carried forward.
@@ -3663,11 +4041,45 @@ chose, so it changes when an earlier lot does.
      run restores the previous content and marks nothing applied;
    - a matched entry moved outside the date window between proposal and apply:
      the row is queued, not marked applied;
-   - a matched hand-written entry is edited: every later line that would
-     match in that account is queued until the orphan is resolved;
-   - an orphaned row rebound with `m` to a candidate is matched to that entry
-     and matching in the account resumes; `m` on an entry that no longer
-     passes the predicate aborts the parse and records nothing;
+   - a matched hand-written entry is edited while its statement is open: the
+     row returns to `pending` with a new revision and is searched again, and
+     the statement does not complete until it is applied again;
+   - an edit that makes two lines resolve to one entry leaves the closing
+     balance unasserted, and the statement open;
+   - an account's first statement whose derived opening balance differs from
+     the ledger's balance the day before it starts is rejected with the
+     difference and stages nothing; one entry dated before the period whose
+     line is inside it, as that line's only candidate, is allowed for;
+   - a split the user writes in the review file is booked exactly, and a
+     changed `.0`, a part of zero, a part in another currency, a part in the
+     source account or parts that miss the line's amount by one cent abort
+     the parse and record nothing;
+   - a `previous_split` offer is never pre-marked, and saved unchanged with
+     parts that do not sum to the new amount aborts the parse;
+   - two invented entries in a statement account that cancel each other keep
+     the statement open and are each reported as unevidenced, though the
+     balance agrees;
+   - a statement completes only when every line is applied, every posting in
+     its period is evidenced and its closing balance is asserted, and then its rows leave staging and the bookmark
+     moves in the same transaction; a statement without a closing balance
+     completes with the next one whose balance is asserted;
+   - a statement wholly before the bookmark is reported as already
+     reconciled and stages nothing; one that straddles it stages only its
+     lines after the bookmark, and its balance check chains from the
+     bookmark;
+   - an entry dated on or before the bookmark is never a new candidate;
+   - an edit in a reconciled period is reported by `status` as a changed
+     bookmark, and blocks nothing;
+   - a completed statement's bookmark is appended as one `custom
+     "autobook-reconciled"` directive and read back before its rows leave
+     staging; a crash after the exchange writes no second directive; an
+     invalid or conflicting directive does not count and is reported; a
+     deleted one moves the bookmark back;
+   - `init --rebuild` refuses while a journal exists, re-registers kept
+     pre-images, and the bookmarks survive it;
+   - the ledger's bookmark is the earliest of the counting accounts'; a cash
+     account does not count, and an account closed at or before its bookmark
+     stops counting;
    - a row whose destination, or a split posting other than the source
      posting, is the source account is refused by the parser and queued at
      apply;
@@ -3752,11 +4164,16 @@ What misreports silently if this is subtly wrong:
   unsaved changes when Autobook replaces it, the editor decides what happens
   on save. One that does not warn would overwrite the batch. `status` and the
   next run report the missing IDs; nothing is re-created silently.
-- **A matched entry edited afterwards.** Its claim becomes an orphaned claim
-  (§8.2), which blocks later lines of the same amount and currency in the
-  window until the user resolves it. If that rule were skipped, two payments
-  could become one entry and the account be short by one; the closing-balance
-  check would catch it only where a balance is stated.
+- **A matched entry edited afterwards.** While its statement is open, the row
+  returns to `pending` and is searched again (§8.2); two payments resolving
+  to one entry leave the account short by one, and the statement cannot
+  complete, because completion needs the closing balance asserted — a
+  statement without one completes only with a later statement whose balance
+  covers it (§11.2). After completion, the edit is the user's, and the
+  bookmark check reports it (§11.3).
+- **A lost store.** The ledger leads, so a lost staging store loses work in
+  progress and the bookmarks, never a booking. Re-handed statements are
+  checked against the ledger as first statements are (§11.1).
 - **Tolerance.** If the exact-sum check were skipped on some path, Beancount
   would accept a half-cent error.
 - **Conversion decisions.** A wrong choice for securities or zero-amount
@@ -3875,8 +4292,10 @@ What misreports silently if this is subtly wrong:
   how a re-export of the same correction is recognised; how a target that
   arrives after its correction is handled; and how the hold is cleared.
   Until then such a source is booked by hand.
-- **Corrections made in the ledger.** Whether an Autobook entry whose account
-  the user changed counts as a `corrected` corpus row.
+- **Corrections made in the ledger.** Settled by §11: the ledger leads, so an
+  Autobook entry whose account the user changed is read as an `observed`
+  row with the user's account; `corrected` rows exist only while their
+  statement is open.
 - **Payee.** Whether the payee field carries the normalised merchant token,
   with the raw memo as narration.
 - **File layout.** One owned file, or one per year behind a glob `include`. A
