@@ -1623,6 +1623,12 @@ never edits any other file.
   `price`, `commodity`, `plugin` or `include`. Accounts encode how someone
   thinks about their money and may map to tax categories. Balance assertions
   are the user's independent check on everything Autobook does.
+- One more exception, the **bookmark** (§11.3): when a statement completes,
+  Autobook appends one `custom "autobook-reconciled"` directive per account and
+  currency it reconciled. A `custom` directive is Beancount's place for a
+  tool's own records: it moves no balance and asserts nothing, so it is not a
+  `balance` assertion in disguise. Autobook writes no other `custom`
+  directive.
 - One exception, required by Beancount: an included file does not inherit the
   main file's `name_assets` … `name_expenses` options (verified: the parser
   rejects renamed roots in an include that does not repeat them). `autobook
@@ -2112,8 +2118,8 @@ check, changes nothing, staging included.
      is applied **completes** in that same transaction — but only if every
      earlier open statement of the account and currency has every line
      applied too, and those complete with it, since the asserted balance is
-     cumulative and covers their days: their rows are removed
-     and the bookmark moves (§11.2, §11.3), recording the in-transit
+     cumulative and covers their days: the bookmark directive is written and
+     their rows are removed (§11.2, §11.3), recording the in-transit
      postings — those dated on or before the closing date that lines dated
      after it matched. `apply-out` reports every completed statement and the
      account's new bookmark; a batch
@@ -2521,15 +2527,13 @@ rename.
 what happened to the user's money. Staging holds only what is still being
 worked on: statements that are **open**, their lines and proposals, the
 decisions made on them, and the bookkeeping of writes in flight. When a
-statement **completes** (§11.2) its rows are removed from staging, in the same
-transaction that moves the account's **bookmark** (§11.3). No log of them is
-kept. Anything Autobook needs to know about a completed statement it reads
-from the ledger, or from the bookmark that the completion recorded.
+statement **completes** (§11.2), Autobook writes the account's **bookmark** into the
+ledger (§11.3) and removes the statement's rows from staging. No log of them
+is kept. Anything Autobook needs to know about a completed statement it reads
+from the ledger, the bookmark included.
 
-Three kinds of state outlast a statement, and nothing else does:
+Two kinds of state outlast a statement in staging, and nothing else does:
 
-- the **bookmarks** (`reconciliation`), one per statement account and
-  currency: how far that account has been reconciled with the bank;
 - the **source holds** (`correction_holds`) and the **clearing-account
   registry** (`clearing_accounts`), which describe sources, not statements;
 - **aggregate measurements** (`measurements`): counts per method and version
@@ -2563,13 +2567,29 @@ checks it against the store it opened and refuses (exit 2) a mismatch, so a
 second configuration that points another store at the same owned file cannot
 take a different lock on it.
 
-**Losing the store.** Because the ledger leads, a lost store loses only work in
-progress and the bookmarks. `autobook init --rebuild` creates a new store for
-the same owned file; every statement account starts without a bookmark, and
-the next statement handed over for it is checked against the ledger as a
-first statement is (§11.3). Statements that were open are handed over again.
-Entries Autobook created stay in the ledger and are found by their
-`autobook-id`.
+**Losing the store.** The ledger leads and holds the bookmarks, so a lost store
+loses only work in progress, the source holds and the measurements, never a
+booking or a bookmark. `autobook init --rebuild` creates a new store for the
+same owned file:
+
+- it refuses while a batch journal of the old store exists, until `apply`,
+  `undo` or `resolve` has recovered it from the journal alone (the journal
+  holds every check input, §10.4); a batch that passes stays in the ledger,
+  one that fails is restored;
+- it records every `.autobook-preimage-*` file beside the owned file as a kept
+  pre-image, so `status` keeps watching them;
+- it rewrites the owned file's `; autobook-store:` header line, the only
+  change it makes to the ledger;
+- it reports that source holds cannot be restored. A hold is a precaution the
+  checks also cover: a bank correction the ledger does not reflect leaves the
+  next statement's closing balance unasserted, so the statement cannot
+  complete.
+
+Statements that were open are handed over again. Their lines find the entries
+Autobook already created as their matches, so nothing is booked twice; the
+bookmarks are read from the ledger as before. Shadow mode measures again from
+the start. Backing up the store is the owner's choice and is not needed for
+the ledger to stay correct.
 
 ```
 statements(                                    -- open statements, and rejected files (below)
@@ -2600,8 +2620,9 @@ statements(                                    -- open statements, and rejected 
   statement_currency,                          -- the statement's declared currency (CURDEF),
                                                -- kept also for a statement with no lines or
                                                -- balances; the FX-leg gate reads it (§7)
-  status, reason, admitted_ts,                 -- admitted|rejected; an admitted statement is open
-                                               -- until it completes, and is then removed (§11.2)
+  status, reason, admitted_ts,                 -- admitted|completing|rejected; an admitted statement
+                                               -- is open until it completes; completing while its
+                                               -- bookmark is written; then removed (§11.2)
   balance_check,                               -- admitted only: passed | not_possible (§5,
                                                -- *Recording the check*); updated by every recheck
   balance_check_reason,                        -- not_possible: no_closing_balance |
@@ -2651,19 +2672,6 @@ proposals(                                     -- lines of open statements only
                                                -- tell an unchanged entry from an edited one (§8.2, §18.1)
   batch, human_correction,
   classifier_version, normaliser_version, ts
-)
-
-reconciliation(                                -- the bookmarks (§11.3); outlast statements
-  source_account, currency,                    -- PK; a statement account and a balance currency
-  through_date,                                -- reconciled through the end of this day
-  bank_balance,                                -- integer cents: the bank's end-of-day balance on through_date
-  ledger_balance,                              -- integer cents: the ledger's balance in the account and
-                                               -- currency at the end of through_date when it completed;
-                                               -- differs from bank_balance by the in-transit postings
-  in_transit,                                  -- the postings dated on or before through_date that lines of
-                                               -- still-open statements matched (identity and amount), or empty
-  completed_checksum,                          -- the OFX checksum of the statement that moved it; a hash only
-  ts
 )
 
 correction_holds(
@@ -2785,10 +2793,16 @@ A statement is:
      asserted on its own, completes together with the next open statement of
      the account whose closing balance is asserted over its days: that balance
      is cumulative, so it confirms where the earlier statement ended;
-3. **removed**: in the same staging transaction that records the completion,
-   the statement's row, its `statement_lines`, and every proposal of the
-   account and currency dated on or before the new bookmark are deleted, and
-   the bookmark moves (§11.3). A line that a later open statement shares with
+3. **bookmarked and removed**: Autobook appends the bookmark directive
+   (§11.3) to the owned file, through the same journal, compare, exchange and
+   read-back as a batch (§10.3, §10.4); once the read-back finds it, the
+   statement's row, its `statement_lines`, and every proposal of the account
+   and currency dated on or before the new bookmark are deleted in one
+   staging transaction. Until then the statement is recorded as
+   `completing`, and every later run that takes the writer lock finishes the
+   step first. The directive carries the completing statement's checksum, so
+   a run that finds it already in the ledger (a crash after the exchange)
+   only removes the rows; it never writes a second one. A line that a later open statement shares with
    it (overlap, §5) is dated on or before the bookmark and goes with it; the
    later statement now straddles the bookmark (§11.3).
 
@@ -2810,6 +2824,40 @@ balance on that day, less the in-transit postings recorded with it, equals the
 bank's, and every posting in the account up to that day is evidenced by a
 statement line.
 
+**It is in the ledger.** Autobook appends it to the owned file when a
+statement completes (§11.2), one directive per account and currency:
+
+```beancount
+2026-03-31 custom "autobook-reconciled" Aktiva:Bank:Girokonto 1234.56 EUR
+  autobook-ledger-balance: 1284.56 EUR
+  autobook-in-transit: "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKD"
+  autobook-statement: "<sha256 of the completing OFX file>"
+```
+
+The date is `through_date`; the values are the account and the bank's
+end-of-day balance (`bank_balance`); `autobook-ledger-balance` is the ledger's
+balance then (`ledger_balance`), which differs from the bank's by the
+in-transit postings; `autobook-in-transit` lists their canonical identities
+(§8.2), separated by spaces, and is absent when there are none. Amounts are
+printed with exactly two decimals from integer cents.
+
+- **The newest valid directive is the bookmark.** The reader collects every
+  `autobook-reconciled` directive, in any ledger file, and for each account
+  and currency takes the one with the latest date. Beancount checks nothing
+  about the account in a `custom` directive — not that it exists, is open or
+  allows the currency (verified in B0, `tests/ledger/test_custom_bookmark.py`)
+  — so the reader validates each one: the account is a configured statement
+  account open on that date whose `open` allows the currency, both amounts
+  are whole cents in that currency, and the metadata is present and well
+  formed. An invalid directive, or two different ones for the same account,
+  currency and latest date, is reported by `status` and **does not count**;
+  the account falls back to its previous valid bookmark, which only means
+  more is checked, never less.
+- **The user may edit or delete it**: it is the user's ledger. A deleted one
+  moves the bookmark back to the previous directive; one moved forward by hand
+  is believed, and the check below reports a balance that disagrees. Undo
+  never removes one.
+
 - **It stands in for the removed statements.** Wherever §5 and §10.3 step 7
   look for admitted statements, the bookmark counts as one that **covers and
   carries** every day up to `through_date` in its currency and states the
@@ -2821,8 +2869,8 @@ statement line.
   an account's bookmark is never a new `match_existing` candidate in that
   account (§8.2): every posting there is already evidenced. A claim a line of
   a still-open statement made before the bookmark moved (an in-transit
-  posting, recorded in `in_transit`) stands until that line's statement
-  completes. A counterpart posting recorded in `in_transit` that no line of
+  posting, recorded in `autobook-in-transit`) stands until that line's
+  statement completes. A counterpart posting recorded there that no line of
   this account has matched yet stays a candidate for this account's lines
   after the bookmark until one does; `autobook status` reports one still
   unmatched once the match window after its date has passed.
@@ -2850,7 +2898,7 @@ statement line.
   account's bookmark advances one completed statement at a time.
 - **It is checked on every run.** Each `propose`, `apply` and `status`
   compares the ledger's balance in the account and currency at the end of
-  `through_date` with `ledger_balance`. A difference means an entry in the
+  `through_date` with the directive's `autobook-ledger-balance`. A difference means an entry in the
   reconciled period was changed, removed or added. It is reported ("the
   period reconciled through 31 March has changed by 12.00 EUR"), never
   repaired, and does not block writing: the ledger leads, and the user may
@@ -3221,8 +3269,11 @@ full. The classification, privacy and review-file rules there are unchanged.
   A proposal ID that staging holds as applied and the ledger lacks is
   reported, never re-created silently.
 - **The ledger leads.** Staging holds only open statements; a completed
-  statement's rows are removed in the transaction that moves the bookmark,
-  and nothing reads them afterwards. A statement completes only when every
+  statement's bookmark is written to the ledger as a `custom
+  "autobook-reconciled"` directive and read back, then its rows are removed,
+  and nothing reads them afterwards. The bookmark is read from the ledger and
+  validated by Autobook, since Beancount checks nothing in a `custom`
+  directive. A statement completes only when every
   line is applied and its closing balance is asserted. An entry on or before
   an account's bookmark is never a new match candidate.
 - **Undo is narrow.** It removes an entry only if its ID belongs to a created
@@ -3962,6 +4013,13 @@ chose, so it changes when an earlier lot does.
    - an entry dated on or before the bookmark is never a new candidate;
    - an edit in a reconciled period is reported by `status` as a changed
      bookmark, and blocks nothing;
+   - a completed statement's bookmark is appended as one `custom
+     "autobook-reconciled"` directive and read back before its rows leave
+     staging; a crash after the exchange writes no second directive; an
+     invalid or conflicting directive does not count and is reported; a
+     deleted one moves the bookmark back;
+   - `init --rebuild` refuses while a journal exists, re-registers kept
+     pre-images, and the bookmarks survive it;
    - the ledger's bookmark is the earliest of the counting accounts'; a cash
      account does not count, and an account closed at or before its bookmark
      stops counting;

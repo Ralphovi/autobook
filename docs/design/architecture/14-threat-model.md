@@ -135,7 +135,11 @@ driver hands over.
   the edit is the user's, and the bookmark check only reports it.
 - **Staging is not an audit trail.** A completed statement's rows are removed;
   what happened is in the ledger and the user's version control of it. A lost
-  store loses work in progress and bookmarks, never a booking.
+  store loses work in progress, source holds and measurements, never a
+  booking or a bookmark, which are in the ledger.
+- **A bookmark the user edits is believed.** It is the user's ledger; the
+  bookmark check reports a balance that disagrees, and an invalid directive
+  does not count.
 - **A remote model backend sees allowlisted business-name tokens, account
   indices, amounts and signs.** Accepted when the user opts in; shown to the
   user exactly; avoided by the default local backend or no-AI mode.

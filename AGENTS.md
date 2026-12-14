@@ -143,7 +143,10 @@ one does not produce an error — it produces a wrong ledger.
   Never write `open`, `close`, `balance`, `pad`, `price`, `commodity`, `plugin`
   or `include`, and never edit any other file. The one exception is the owned
   file's header, where `autobook init` copies the main file's five root-name
-  options, because an included file does not inherit them.
+  options, because an included file does not inherit them; and the
+  **bookmark**: one `custom "autobook-reconciled"` directive per account and
+  currency when a statement completes (proposal 0005 §11.3). No other
+  `custom` directive.
 - **Never create accounts.** That is: never write `open` or `close`. A chart of
   accounts encodes how someone thinks about their money and may map to tax
   categories an accountant specified. An account under the wrong root does not
@@ -321,12 +324,19 @@ one does not produce an error — it produces a wrong ledger.
   balance — a statement without one completes with the next statement whose
   balance is asserted over its days — and statements of an account complete
   in date order. In the same staging transaction its rows are removed and the
-  account's **bookmark** moves; nothing reads a completed statement's rows
-  again, and no log of them is kept. Never let a statement complete with a
+  account's **bookmark** is written to the owned file and read back before
+  the rows go; nothing reads a completed statement's rows again, and no log
+  of them is kept. Never let a statement complete with a
   line queued, skipped, rejected or out of scope: the bank shows a movement
   the ledger must account for.
-- **Bookmarks.** Per statement account and currency, the date through which
-  the account is reconciled, with the bank's and the ledger's balance then.
+- **Bookmarks live in the ledger.** Per statement account and currency, a
+  `custom "autobook-reconciled"` directive: the date through which the
+  account is reconciled, the bank's balance then, and the ledger's balance
+  and in-transit postings as metadata. The newest valid one counts. Beancount
+  checks nothing about a `custom` directive's account, so the reader
+  validates every one (configured statement account, open, currency allowed,
+  whole cents, metadata well formed); an invalid or conflicting one does not
+  count and is reported. Never write a `balance` instead.
   It stands in for the removed statements in admission and step 7. A
   statement wholly before it is reported as already reconciled and stages
   nothing; one that straddles it stages only its lines after it. An

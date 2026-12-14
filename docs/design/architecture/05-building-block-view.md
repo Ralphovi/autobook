@@ -52,7 +52,7 @@ called by a program outside it.
 |-------|-------|------------------------|---------|
 | **Input** | `pipeline/statement_source`, `pipeline/admission` | No | Parse the OFX files it is handed; admit each statement whole or not at all |
 | **Pipeline** | the rest of `pipeline/` | **No — enforced by the linter** | Everything from admitted statement to approved proposal: normalise, dedup, correlate, classify, dispose, batch gate, stage, review file |
-| **Staging store** | `staging.py`; SQLite in `$XDG_DATA_HOME` (default) or a PostgreSQL URI | No | Working state for open statements (the seam between classification and writing, corrections and undo while a statement is open) and the per-account bookmarks; the ledger leads (proposal 0005 §11) |
+| **Staging store** | `staging.py`; SQLite in `$XDG_DATA_HOME` (default) or a PostgreSQL URI | No | Working state for open statements: the seam between classification and writing, corrections and undo while a statement is open. The ledger leads and holds the bookmarks (proposal 0005 §11) |
 | **Ledger package** | `book/` | Yes, and nothing else does | Every read from and write to the ledger, in two parts: the **reader** (accounts, corpus, existing entries) and the **writer** (append, read back, assert, undo) |
 | **Driver** (outside Autobook) | a separate project | — | Gets statements, converts them to OFX, decides when to run, calls Autobook's commands, opens the review file in an editor, notifies the user (section 5.4) |
 
@@ -1506,12 +1506,6 @@ correction_holds(hold_id PK, kind,       -- a source hold: cash_correction | bal
 
 clearing_accounts(account PK, source_account, currency, state)  -- every clearing account ever configured; active | retired (proposal 0005 §7)
 
-reconciliation(source_account, currency,  -- PK; the bookmark (proposal 0005 §11.3); outlasts statements
-               through_date,              -- reconciled through the end of this day
-               bank_balance, ledger_balance,  -- integer cents on through_date; they differ by in_transit
-               in_transit,                -- postings on or before through_date matched by lines of open statements
-               completed_checksum, ts)    -- the OFX checksum of the statement that moved it
-
 measurements(method, band, version_tuple,  -- PK; aggregate counts that outlast statements (proposal 0005 §9, §11)
              proposed, approved_unchanged, corrected)
 
@@ -1552,8 +1546,10 @@ assertion have passed: the row's own proposal ID for a created row, the
 postings. `batch` names the batch
 a row was applied in; it is what `autobook undo BATCH` works from, while the
 row's statement is open. When a statement **completes** (every line applied,
-its closing balance asserted), its rows are removed and the account's bookmark
-moves in one transaction; staging keeps no log of them (proposal 0005 §11.2). A row is
+every posting in its period evidenced, its closing balance asserted), the
+account's bookmark is appended to the owned file as a `custom
+"autobook-reconciled"` directive and read back, and then its rows are removed;
+staging keeps no log of them (proposal 0005 §11.2, §11.3). A row is
 `applied` only after the ledger package's read-back and every assertion have
 passed.
 
@@ -1571,8 +1567,8 @@ standard library, `revision` 0 and `ts`; no disposition yet) and `correction_hol
 same row). `clearing_accounts`, `transfers_pending`, `reviews`, `operations` and `preimages`
 are created empty and nothing writes them yet, and no assertion is recorded.
 
-*Not yet built (#214):* the ledger-leads model — `value_date`, `reconciliation`,
-`measurements`, completion and the removal of completed statements — and the
+*Not yet built (#214):* the ledger-leads model — `value_date`, `measurements`,
+completion, the bookmark directive and the removal of completed statements — and the
 dropping of `released_entry` and of `match_source = rebound`, which the built store
 still has.
 
