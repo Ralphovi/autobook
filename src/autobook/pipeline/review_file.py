@@ -26,6 +26,8 @@ from typing import Final, Literal, cast
 from autobook import staging
 
 __all__ = [
+    "MAX_FILE_BYTES",
+    "MAX_LINE_BYTES",
     "Candidate",
     "Entry",
     "FxLeg",
@@ -34,6 +36,7 @@ __all__ = [
     "Posting",
     "Review",
     "ReviewRow",
+    "ReviewTooLargeError",
     "Screen",
     "UnshowableRowError",
     "may_premark",
@@ -61,6 +64,16 @@ _UNITS: Final = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 
 # The shortest row ID shown; longer where two of a review's rows would share one.
 _ROW_ID_LENGTH: Final = 6
+
+# The limits of a saved file, which the parser (`review_parser`) refuses a file over
+# (ch.5, *Review file*). They are here so that the renderer writes no file its own parser
+# refuses: a description that would take a line over `_WRITTEN_LINE_BYTES`, half the
+# limit so that the user has room to type over an account, is cut short with
+# `_ELLIPSIS`, and a review over either limit is not written.
+MAX_FILE_BYTES: Final = 4 * 1024 * 1024
+MAX_LINE_BYTES: Final = 8192
+_WRITTEN_LINE_BYTES: Final = MAX_LINE_BYTES // 2
+_ELLIPSIS: Final = "…"
 
 # What echoed text may not carry into the file, by Unicode category: controls (LF, CR,
 # tab, NUL, NEL), format characters (the bidi controls), surrogates, and the line and
@@ -606,10 +619,27 @@ def _layout(review_id: str, lines: Sequence[str | _Line]) -> str:
             written.append(line)
             continue
         written.append(
-            f"{line.id:<{ids}}  {line.status:<2}  {line.date:<10}  {line.amount:>{amounts}}  "
-            f"{line.account:<{accounts}}  {line.text}".rstrip()
+            _fitted(
+                f"{line.id:<{ids}}  {line.status:<2}  {line.date:<10}  "
+                f"{line.amount:>{amounts}}  {line.account:<{accounts}}  ",
+                line.text,
+            )
         )
     return "".join(f"{line}\n" for line in written)
+
+
+def _fitted(columns: str, text: str) -> str:
+    """The line of ``columns`` and the description ``text``, the description cut short
+    with an ellipsis where the line would be longer than ``_WRITTEN_LINE_BYTES``. The
+    description is echoed text, which the parser never reads; ``columns`` ends with the
+    two spaces that keep the ellipsis out of the account column. Columns too long by
+    themselves are :func:`write_review_file`'s to refuse."""
+    line = f"{columns}{text}".rstrip()
+    if len(line.encode()) <= _WRITTEN_LINE_BYTES:
+        return line
+    room = max(_WRITTEN_LINE_BYTES - len(columns.encode()) - len(_ELLIPSIS.encode()), 0)
+    kept = text.encode()[:room].decode("utf-8", "ignore").rstrip()
+    return f"{columns}{kept}{_ELLIPSIS}"
 
 
 # --- the review record -------------------------------------------------------------------
@@ -682,7 +712,10 @@ def _row_ids(proposal_ids: Sequence[str]) -> dict[str, str]:
 
 def write_review_file(review_id: str, rows: Sequence[ReviewRow]) -> Review:
     """The review file of ``rows``, oldest line first, under the header of ``review_id``,
-    and the review record that goes with it."""
+    and the review record that goes with it.
+
+    :raises ReviewTooLargeError: the file would be over a limit the parser refuses.
+    """
     if not _REVIEW_ID.fullmatch(review_id):
         raise ValueError("a review ID is a bare ULID")
     ordered = sorted(rows, key=lambda row: (row.date, row.proposal_id))
@@ -708,9 +741,13 @@ def write_review_file(review_id: str, rows: Sequence[ReviewRow]) -> Review:
         # offer other than `full` and `no_chosen_match`.
         if row.candidates or row.screens or offer not in ("full", "no_chosen_match"):
             baselines[row.proposal_id] = _baseline(row, offer)
-    return Review(
-        review_id, _layout(review_id, lines), row_ids, offers, gate_results, baselines
-    )
+    text = _layout(review_id, lines)
+    encoded = text.encode()
+    if len(encoded) > MAX_FILE_BYTES or any(
+        len(line) > MAX_LINE_BYTES for line in encoded.split(b"\n")
+    ):
+        raise ReviewTooLargeError
+    return Review(review_id, text, row_ids, offers, gate_results, baselines)
 
 
 # --- the pending queue -------------------------------------------------------------------
@@ -735,9 +772,13 @@ def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
         currency=pending.currency,
         source_account=pending.source_account,
         description=pending.name,
-        # A proposed split has no stored form yet: one account would not be what is
-        # booked, so none is shown.
+        # Where a split is proposed, one account would not be what is booked, so none is
+        # shown; a stored value that is not the split form shows nothing.
         destination=None if pending.proposed_splits is not None else pending.proposed_account,
+        splits=tuple(
+            Posting(":".join(account), amount, pending.currency)
+            for account, amount in staging.load_splits(pending.proposed_splits)
+        ),
         method=method,
         rule_id=pending.rule_id,
         knn=knn,
@@ -755,6 +796,18 @@ class UnshowableRowError(ValueError):
         self.proposal_id = proposal_id if shown else None
         what = f"the staged row {proposal_id}" if shown else "a staged row"
         super().__init__(f"{what} cannot be shown; nothing was recorded")
+
+
+class ReviewTooLargeError(ValueError):
+    """The file would be over a limit the parser refuses it for: :data:`MAX_FILE_BYTES`,
+    or :data:`MAX_LINE_BYTES` for a line whose columns before the description are that
+    long. Nothing of a row is quoted."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            f"the review file would be larger than `decide` reads ({MAX_FILE_BYTES} bytes,"
+            f" {MAX_LINE_BYTES} bytes a line); nothing was recorded"
+        )
 
 
 def review_pending(store: staging.Store) -> str | None:

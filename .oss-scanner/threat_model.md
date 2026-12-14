@@ -50,15 +50,20 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   - The **staging store** (`src/autobook/staging.py`) is built in part (#160, #31):
     SQLite at schema version 2, with every table and column of proposal 0005 §11. Only
     `statements`, `statement_lines`, `proposals` and `correction_holds` are written, by
-    admission (a proposal is staged `pending`, with the line's facts and an `AB-` ULID),
-    and `reviews`, by `review-file`; the others are empty. A version 1 store is upgraded
-    in place, additively, in one transaction when it is opened. It is private (directory 0700, file 0600; a store
+    admission (a proposal is staged `pending`, with the line's facts and an `AB-` ULID);
+    `reviews`, by `review-file`; and the decision columns of `proposals` (`status`,
+    `approved_account`, `approved_splits`, `human_correction`, `revision`,
+    `matched_entry`, `match_source`, `applied_entry`), by `decide` (#194, *Review file*,
+    below); the others are empty. A version 1 store is upgraded in place, additively, in
+    one transaction when `propose` or `review-file` opens it; `decide` opens the store
+    as it is and never creates or upgrades one, so a refused file leaves it
+    byte-identical. It is private (directory 0700, file 0600; a store
     with wider permissions, another owner or an unknown schema version is refused), and
     one `propose` call is one `BEGIN IMMEDIATE` transaction, committed once or not at
-    all (*Statement admission*, below); a `review-file` call is one too. PostgreSQL, and
-    what apply, undo, the journal and `decide` do with the store (`applied`, new
-    revisions, claims, pre-images), are designed only: their columns and tables exist,
-    and nothing writes them.
+    all (*Statement admission*, below); a `review-file` or `decide` call is one too.
+    PostgreSQL, and what apply, undo and the journal do with the store (`applied`,
+    claims the loaded ledger decides, pre-images), are designed only: their columns and
+    tables exist, and nothing writes them.
   - Built under `pipeline/`: the **normaliser** (`normaliser`), and the OFX parser
     (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
     admission*, below). Nothing runs the normaliser on admitted lines yet.
@@ -400,8 +405,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   - Only `observed` and `corrected` rows enter the index, all under one normaliser
     version; any other row is an error, never a silent skip.
 - **Review file** (writing built, #32: `pipeline/review_file`, `autobook review-file`;
-  reading it back designed only; proposal 0005 §12): a plain-text file, one row per
-  proposal, parsed back by ID. Autobook writes it to standard output and records the
+  reading it back built, #194: `pipeline/review_parser`, `pipeline/decide`, `autobook
+  decide`; proposal 0005 §12): a plain-text file, one row per proposal, parsed back by
+  ID. Autobook writes it to standard output and records the
   review it names in staging; the driver keeps it, opens it in an editor and hands it back
   saved, after the editor has exited. Autobook starts no editor. Rows that passed the gates
   are pre-marked `a`, the rest `?`, and LLM rows are always `?` until shadow mode has
@@ -413,10 +419,34 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   narrations, rule IDs, gate results) is written with control, bidi, line- and
   paragraph-separator characters replaced, so a memo cannot add a line or a row; standard
   error names no memo, name, account or amount; the file carries no document content.
-  Saving the file approves every row marked `a` in it. Autobook will check the file it is
-  handed back (designed only): a regular file, owned by the user, with no group or other
-  permission or ACL, not itself a symbolic link, on a listed local file system type. Where
-  the driver keeps it is the driver's duty (chapter 14 §14.5).
+  A description that would make a line longer than half the parser's line limit is cut
+  short with an ellipsis, and `review-file` refuses (exit 2, nothing recorded) a review
+  whose file would be over the parser's limits, so it writes no file its own parser
+  refuses.
+  Saving the file approves every row marked `a` in it. `autobook decide --from FILE
+  [--check]` reads it back (built): a strict parser that is a pure function of the file's
+  bytes and typed facts (the review record, the listed rows' staging columns, the chart of
+  accounts from the loaded ledger). The file must be UTF-8 without a byte order mark, LF
+  line endings only, at most 4 MiB and 8192 bytes a line, with no control or format
+  character (NUL, tab, CR and the bidi controls included), surrogate, or line or paragraph
+  separator anywhere in it. Lines are matched to rows by ID, never by position; an
+  unknown, malformed or duplicated ID, a posting number out of range, a typed account not
+  in the chart byte for byte (no Unicode normalisation, so a homoglyph is another
+  account), a date, amount or currency that differs from staging, a split that does not
+  sum to zero, or a decision the specification's decide table refuses aborts the whole
+  file (exit 5) with a line number. A column left as written is the staged account, never
+  the shown text read back. A file with no header, a header that names no recorded review,
+  or a row not in that review or re-proposed since exits 3. The framing and header are
+  checked before staging is opened; the rest, and every decision, run in one `BEGIN
+  IMMEDIATE` transaction begun before the first staging read, so the file is recorded
+  whole or not at all, and `--check` records nothing. No message quotes the file. Not
+  built: the version gate (§9.3), the checks of claims and entries against the loaded
+  ledger, and the refusal while a batch journal exists (#38). `decide` refuses any
+  candidate line (exit 5): no review written from staging shows one before correlation.
+  Autobook will check the file it is handed back (designed only; today it is read
+  plainly): a regular file, owned by the user, with no group or other permission or ACL,
+  not itself a symbolic link, on a listed local file system type. Where the driver keeps
+  it is the driver's duty (chapter 14 §14.5).
 - **Ledger package** (`book/`; the only code that imports `beancount`): two parts.
   - The **reader** (`book/reader`, built; `autobook export` in `cli.py`, built) loads
     the ledger and never writes: it emits the chart of accounts and the corpus, and
@@ -880,7 +910,8 @@ itself (report a bug in them only if Autobook's use of it is what makes it harmf
 - **Open in chapter 14 §14.5, not decided here:** pack signing (pinning is the stopgap),
   paperless permissions (unowned documents are visible to every paperless user), how the
   owned file's path is handled when it resolves outside the directory tree the ledger
-  includes, and abuse-case tests for the review-file parser and the adapter boundary.
+  includes, and abuse-case tests for the adapter boundary. (The review-file parser's
+  abuse-case tests are built, in `tests/test_decide.py`.)
   Chapter 14 lists an owned path that is a symbolic link under the same open item, but
   proposal 0005 §10.6 already specifies it: it is refused (*What must hold*, *The owned
   path is a regular file*), so a write through one is a finding, not this gap.

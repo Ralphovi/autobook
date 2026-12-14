@@ -1,0 +1,626 @@
+"""``decide``: what a saved review file's decisions do to staging — building block of
+ch.5 section 5.2.
+
+Design: `docs/design/architecture/05-building-block-view.md` (*Review file*), proposal
+0005 sections 10.3 and 12, and the review-file specification
+(``docs/design/specs/review-file/v1.md``; R4 is its decide table).
+
+:func:`decide` reads the facts from staging, has
+:func:`~autobook.pipeline.review_parser.parse_review_file` decode the file over them and
+records every decision. The caller holds the store's one transaction from before the
+first read, so no ``propose`` can change a row between the check and the write, and any
+error leaves the store as it was. Nothing here reads or writes a ledger.
+
+:func:`record` is the second half, over typed decisions. It records what no review
+written from staging can show yet (a match, a rebind), which :func:`decide` refuses.
+
+Not built: the version gate (no ``version_tuple`` is recorded while there is none), the
+checks that need the loaded ledger's entries (whether a claim is orphaned, a matched
+entry's identity and predicate, the rows an ``unverified`` rejection takes with it), and
+R3's ``approved`` and R5's ``unrelated`` in ``reviews.baselines``.
+
+Pipeline module: must never import `gnucash`.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
+
+from autobook import staging
+from autobook.contracts import CoaContract, Sign
+from autobook.pipeline.review_parser import (
+    Account,
+    Decision,
+    ListedRow,
+    ReviewFacts,
+    ReviewFileError,
+    SplitPosting,
+    StagedRow,
+    StaleReviewError,
+    parse_review_file,
+    read_review_id,
+)
+
+if TYPE_CHECKING:
+    from autobook.pipeline.classifier import IndexRow
+    from autobook.pipeline.normaliser import Normaliser
+
+__all__ = ["corrected_rows", "decide", "load_facts", "record"]
+
+# What `human_correction` keeps of the match a rebind replaced (the spec, R4).
+_REBIND = ("matched_entry", "match_source", "applied_entry")
+
+# The outcomes after which the row holds a claim that must be its alone (the spec, G2).
+_CLAIMS = frozenset(
+    {
+        "confirm",
+        "chosen",
+        "reapprove",
+        "reapprove_match",
+        "reapprove_rebind",
+        "rebind",
+        "rebind_again",
+        "rebind_unverified",
+        "withdraw",
+        "withdraw_repair",
+    }
+)
+
+# The outcomes that record nothing, which G2 does not judge (the spec, G2).
+_RECORDS_NOTHING = frozenset({"noop", "kept_orphan"})
+
+
+def _path(account: str | None) -> Account | None:
+    return None if account is None else tuple(account.split(":"))
+
+
+def _splits(text: str | None) -> tuple[SplitPosting, ...]:
+    return tuple(SplitPosting(a, cents) for a, cents in staging.load_splits(text))
+
+
+def _staged(record: staging.ProposalRecord, clearing: set[tuple[str, str, str]]) -> StagedRow:
+    columns = record.columns
+    # What `review-file` shows as proposed: no one account where a split is stored.
+    proposed = None if record.proposed_splits is not None else record.proposed_account
+    trade = (proposed, record.source_account, record.currency) in clearing
+    return StagedRow(
+        proposal_id=record.proposal_id,
+        date=record.post_date,
+        amount=record.amount,
+        currency=record.currency,
+        source_account=tuple(record.source_account.split(":")),
+        status=columns.status,
+        revision=columns.revision,
+        destination=_path(proposed),
+        splits=_splits(record.proposed_splits),
+        clearing_destination=_path(proposed) if trade else None,
+        approved_account=_path(columns.approved_account),
+        approved_splits=_splits(columns.approved_splits),
+        matched_entry=columns.matched_entry,
+        match_source=columns.match_source,
+        applied_entry=columns.applied_entry,
+        human_correction=columns.human_correction,
+    )
+
+
+def load_facts(store: staging.Store, review_id: str, coa: CoaContract) -> ReviewFacts:
+    """What staging holds for the review ``review_id``, read in the caller's transaction.
+
+    :raises StaleReviewError: no review of that ID is recorded.
+    """
+    review = store.review(review_id)
+    if review is None:
+        raise StaleReviewError("the header names no recorded review", 1)
+    listed = {
+        proposal: ListedRow(shown["row_id"], shown["revision"], review.baselines.get(proposal))
+        for proposal, shown in review.row_revisions.items()
+    }
+    clearing = store.clearing_accounts()
+    return ReviewFacts(
+        review_id=review_id,
+        listed=listed,
+        staged={p: _staged(r, clearing) for p, r in store.proposals(listed).items()},
+        coa=coa,
+        unlisted=frozenset(store.proposal_ids() - set(listed)),
+        claims=tuple(
+            (tuple(source.split(":")), currency, entry, proposal)
+            for source, currency, entry, proposal in store.claims()
+        ),
+    )
+
+
+# --- the decide table ---------------------------------------------------------------------
+
+
+def _rebind(row: StagedRow) -> dict[str, Any]:
+    """The match a rebind replaced, where ``human_correction`` holds one."""
+    kept = {} if row.human_correction is None else json.loads(row.human_correction)
+    if "matched_entry" not in kept:
+        return {}
+    return {key: kept.get(key) for key in _REBIND}
+
+
+def _source(row: StagedRow) -> str:
+    """The spec's *Match* column."""
+    if row.matched_entry is None:
+        return "none"
+    repaired = (
+        row.match_source == "rebound"
+        and row.status == "approved"
+        and row.applied_entry is None
+        and _rebind(row).get("applied_entry") is not None
+    )
+    return "repaired" if repaired else str(row.match_source)
+
+
+def _entry(decision: Decision) -> str | None:
+    return None if decision.match is None else decision.match.identity
+
+
+def _recorded(row: StagedRow) -> object:
+    """The destination a created row holds."""
+    return (
+        row.approved_splits
+        or row.approved_account
+        or row.splits
+        or row.clearing_destination
+        or row.destination
+    )
+
+
+def _as_recorded(row: StagedRow, decision: Decision) -> bool:
+    """Whether the decision is the one an ``unverified`` or ``applied`` row holds."""
+    source = _source(row)
+    if decision.kind == "create":
+        return source == "none" and (decision.splits or decision.destination) == _recorded(row)
+    if decision.kind == "confirm" and source != "search":
+        return False
+    return _entry(decision) == row.matched_entry
+
+
+class _Table:
+    """One row's state and decoded decision, and the outcome R4 gives the pair."""
+
+    def __init__(self, row: StagedRow, decision: Decision, listed: ListedRow) -> None:
+        self.row = row
+        self.decision = decision
+        self.listed = listed
+        baseline = listed.baseline or {}
+        self.orphan_offer = baseline.get("offer") == "orphan"
+        self.orphaned_claim = baseline.get("orphaned_claim")
+        self.source = _source(row)
+
+    def refuse(self, reason: str) -> ReviewFileError:
+        return ReviewFileError(reason, self.decision.line, self.listed.row_id)
+
+    def shown_orphan(self) -> None:
+        """L3: on an applied or repaired row, only the orphan the review showed."""
+        if self.row.orphaned and self.orphaned_claim != self.row.matched_entry:
+            raise self.refuse("the review showed another orphaned match of the row")
+
+    def only_orphan_decisions(self) -> None:
+        """K1."""
+        if self.orphan_offer and self.decision.kind in ("create", "confirm", "skip"):
+            raise self.refuse("an orphaned row takes only `x` or `m`")
+
+    def outcome(self) -> str:
+        if self.row.status == "unverified":
+            return self.unverified()
+        if self.row.status == "applied":
+            return self.applied()
+        if self.source == "repaired":
+            return self.repaired()
+        return self.unapplied()
+
+    def unapplied(self) -> str:  # noqa: PLR0911, PLR0912 - one per cell of R4's table
+        """``pending``, ``approved``, ``skipped`` and ``rejected``."""
+        row, decision, kind = self.row, self.decision, self.decision.kind
+        chosen = self.source in ("chosen", "rebound")
+        if kind in ("keep", "omitted"):
+            if row.status != "approved":
+                return "noop"
+            return "kept_orphan" if row.orphaned and chosen else "withdraw"
+        if kind == "reject":
+            return "noop" if row.status == "rejected" else "reject"
+        same = row.status != "pending" and _entry(decision) == row.matched_entry
+        if row.orphaned:
+            if not self.orphan_offer:
+                raise self.refuse("the row's match was orphaned after the review was written")
+            self.only_orphan_decisions()
+            if self.source in ("search", "chosen") and not same:
+                return "rebind"
+            raise self.refuse("this candidate cannot rebind the orphaned row")
+        if self.orphan_offer:
+            self.only_orphan_decisions()
+            if self.source == "chosen":
+                return "chosen"
+            if self.source == "rebound" and same:
+                return "reapprove_rebind"
+            raise self.refuse("the orphaned match the review showed has gone")
+        if kind == "match":
+            if self.source != "rebound":
+                return "chosen"
+            if same:
+                return "reapprove_rebind"
+            raise self.refuse("a different candidate under a rebound row")
+        if self.source == "rebound" and row.status in ("pending", "approved"):
+            raise self.refuse("this would clear a rebind and restore an orphaned claim")
+        if kind == "skip":
+            return "noop" if row.status == "skipped" else "skip"
+        if decision.searches_changed:
+            return "typed_over"
+        if kind == "confirm":
+            return "confirm"
+        unshown = decision.held_source != "search" and not decision.typed_over
+        if row.status in ("pending", "approved") and self.source == "search" and unshown:
+            raise self.refuse("a create over a match the review did not show as proposed")
+        return "queued" if decision.queued else "create"
+
+    def unverified(self) -> str:
+        row, decision, kind = self.row, self.decision, self.decision.kind
+        if kind == "reject":
+            return "reject_unverified"
+        if decision.typed_over:
+            raise self.refuse("only `x` goes with an edit on an unverified row")
+        if kind in ("keep", "omitted"):
+            return "noop"
+        self.only_orphan_decisions()
+        if kind == "skip":
+            return "noop"
+        if kind == "match":
+            if self.source == "none":
+                raise self.refuse("a row is never both matched and created")
+            if row.orphaned:
+                new = _entry(decision) != row.matched_entry
+                if self.orphan_offer and self.source in ("search", "chosen") and new:
+                    return "rebind_unverified"
+                raise self.refuse("this candidate cannot rebind the orphaned row")
+        elif row.orphaned and self.source != "none":
+            raise self.refuse("the row's match was orphaned after the review was written")
+        if not _as_recorded(row, decision):
+            raise self.refuse("an unverified row is reapproved only as it stands")
+        if kind == "match":
+            return "reapprove_match"
+        return "noop" if decision.queued else "reapprove"
+
+    def applied(self) -> str:
+        kind = self.decision.kind
+        if kind in ("keep", "omitted"):
+            return "noop"
+        needs_undo = "another decision on an applied row needs `autobook undo`"
+        if self.orphan_offer:
+            self.only_orphan_decisions()
+            if kind == "match" and _entry(self.decision) == self.row.matched_entry:
+                return "noop"
+            if not self.row.orphaned:
+                raise self.refuse(needs_undo)
+            self.shown_orphan()
+            return "rebind" if kind == "match" else "reject"
+        if kind in ("create", "confirm", "match") and _as_recorded(self.row, self.decision):
+            return "noop"
+        raise self.refuse(needs_undo)
+
+    def repaired(self) -> str:
+        """An ``approved`` row whose rebind repaired an applied row and is not applied."""
+        row, decision, kind = self.row, self.decision, self.decision.kind
+        unseen = "the row's match was orphaned after the review was written"
+        if kind in ("keep", "omitted"):
+            if row.orphaned:
+                if self.orphan_offer:
+                    return "kept_orphan"
+                raise self.refuse(unseen)
+            if decision.held_source != "rebound":
+                raise self.refuse("the review did not show the repair it would withdraw")
+            return "withdraw_repair"
+        self.only_orphan_decisions()
+        if row.orphaned and not self.orphan_offer:
+            raise self.refuse(unseen)
+        if kind == "reject":
+            self.shown_orphan()
+            return "reject"
+        if kind != "match":
+            raise self.refuse("this would clear a rebind and restore an orphaned claim")
+        same = _entry(decision) == row.matched_entry
+        if row.orphaned:
+            if same:
+                raise self.refuse("this candidate cannot rebind the orphaned row")
+            self.shown_orphan()
+            return "rebind_again"
+        if same:
+            return "reapprove_rebind"
+        raise self.refuse("a different candidate under a rebound row")
+
+
+# --- what an outcome records ---------------------------------------------------------------
+
+
+def _plain(destination: Account | None, splits: Sequence[SplitPosting]) -> object:
+    """A destination as ``human_correction`` holds it."""
+    if splits:
+        return [{"account": list(p.account), "amount_cents": p.amount} for p in splits]
+    return None if destination is None else list(destination)
+
+
+def _correction(row: StagedRow, decision: Decision) -> dict[str, Any] | None:
+    """What was proposed and what was saved, None where they are the same."""
+    if not decision.typed_over:
+        return None
+    proposed = _plain(row.clearing_destination or row.destination, row.splits)
+    return {"proposed": proposed, "saved": _plain(decision.destination, decision.splits)}
+
+
+def _changes(  # noqa: PLR0912, PLR0915 - one case per outcome
+    outcome: str, row: StagedRow, decision: Decision
+) -> dict[str, Any]:
+    """The columns ``outcome`` sets, as typed values."""
+    source = _source(row)
+    kept = _rebind(row)
+    unmatched = {"matched_entry": None, "match_source": None}
+    unapproved: dict[str, Any] = {"approved_account": None, "approved_splits": ()}
+    saved = {"approved_account": decision.destination, "approved_splits": decision.splits}
+    rebound = {
+        "matched_entry": _entry(decision),
+        "match_source": "rebound",
+        "applied_entry": None,
+    }
+    replaced = {
+        "matched_entry": row.matched_entry,
+        "match_source": row.match_source,
+        "applied_entry": row.applied_entry,
+    }
+    changes: dict[str, Any]
+    match outcome:
+        case "noop" | "kept_orphan":
+            return {}
+        case "withdraw":
+            changes = {"status": "pending", **unapproved, "human_correction": None}
+            if source == "rebound":
+                if not kept.get("matched_entry"):
+                    raise ValueError("a rebound row holds no record of its former match")
+                changes["matched_entry"] = kept["matched_entry"]
+                changes["match_source"] = kept["match_source"] or "search"
+            elif source == "chosen":
+                changes.update(unmatched)
+        case "withdraw_repair":
+            changes = {"status": "applied", **unapproved, "human_correction": None, **kept}
+        case "create" | "queued":
+            changes = {
+                "status": "approved",
+                **saved,
+                "human_correction": _correction(row, decision),
+                **unmatched,
+            }
+            if outcome == "queued":
+                changes.update(status="pending", **unapproved)
+        case "typed_over":
+            changes = {
+                "status": "pending",
+                **unapproved,
+                "human_correction": _correction(row, decision),
+            }
+            if source != "search" or row.status in ("skipped", "rejected"):
+                changes.update(unmatched)
+        case "confirm" | "chosen":
+            changes = {
+                "status": "approved",
+                **unapproved,
+                "human_correction": None,
+                "matched_entry": _entry(decision),
+                "match_source": "search" if outcome == "confirm" else "chosen",
+            }
+        case "reapprove_rebind":
+            changes = {"status": "approved", **unapproved}
+        case "rebind":
+            changes = {
+                "status": "approved",
+                **unapproved,
+                **rebound,
+                "human_correction": replaced,
+            }
+        case "rebind_again":
+            changes = {"status": "approved", **unapproved, **rebound}
+        case "skip":
+            changes = {
+                "status": "skipped",
+                **unapproved,
+                "human_correction": _correction(row, decision),
+            }
+            if row.status == "approved" and source == "chosen":
+                changes.update(unmatched)
+        case "reject":
+            # A rebind the row carries stays on record beside what was saved.
+            correction = {**kept, **(_correction(row, decision) or {})}
+            changes = {
+                "status": "rejected",
+                **unapproved,
+                "human_correction": correction or None,
+            }
+        case "reject_unverified":
+            # A new revision: no saved review can turn it back into a write approval.
+            changes = {"status": "rejected", "revision": row.revision + 1, **unapproved}
+        case "reapprove":
+            changes = dict(saved) if decision.kind == "create" else {}
+        case "reapprove_match":
+            changes = {"match_source": "chosen"} if source == "search" else {}
+        case "rebind_unverified":
+            changes = {**rebound, "human_correction": replaced}
+        case _:
+            raise AssertionError(outcome)
+    return changes
+
+
+def _current(row: StagedRow, column: str) -> object:
+    if column == "human_correction":
+        return None if row.human_correction is None else json.loads(row.human_correction)
+    return getattr(row, column)
+
+
+def _stored(column: str, value: Any) -> Any:
+    """A typed value as the column holds it."""
+    if column == "approved_account":
+        return None if value is None else ":".join(value)
+    if column == "approved_splits":
+        return staging.dump_splits((p.account, p.amount) for p in value) if value else None
+    if column == "human_correction":
+        return None if value is None else json.dumps(value)
+    return value
+
+
+def _check_claims(
+    facts: ReviewFacts,
+    planned: Mapping[str, Mapping[str, Any]],
+    taking: Sequence[Decision],
+) -> None:
+    """G2, over staging: once the whole file is recorded, an entry a row takes, keeps or
+    restores is claimed by no other row of its source account and currency."""
+    claims = {
+        proposal: (source, currency, entry)
+        for source, currency, entry, proposal in facts.claims
+    }
+    for proposal, changes in planned.items():
+        row = facts.staged[proposal]
+        status = changes.get("status", row.status)
+        entry = changes.get("matched_entry", row.matched_entry)
+        claims.pop(proposal, None)
+        if entry is not None and status not in ("skipped", "rejected"):
+            claims[proposal] = (row.source_account, row.currency, entry)
+    for decision in taking:
+        claim = claims.get(decision.proposal_id)
+        if claim is not None and list(claims.values()).count(claim) > 1:
+            raise ReviewFileError(
+                "another row already claims the matched entry",
+                decision.line,
+                facts.listed[decision.proposal_id].row_id,
+            )
+
+
+def _check_reasserted(row: StagedRow, decision: Decision, listed: ListedRow) -> None:
+    """G2: a ``match`` that re-asserts the match the review held is accepted only where
+    the row is still ``approved`` and holds that match, as its ``matched_entry`` with the
+    ``match_source`` the review held. A later decision, of another file or of this review
+    saved before with another mark, is never overridden by an older review (C205 to
+    C207)."""
+    holds = (
+        row.status == "approved"
+        and row.matched_entry == _entry(decision)
+        and row.match_source == decision.held_source
+    )
+    if not holds:
+        raise ReviewFileError(
+            "the row no longer holds the match the review showed", decision.line, listed.row_id
+        )
+
+
+def _plan(
+    facts: ReviewFacts, decisions: Sequence[Decision]
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """For each row the decisions change, the columns that change, and what to tell the
+    user; raises where the decide table or a claim refuses the file."""
+    planned: dict[str, dict[str, Any]] = {}
+    taking: list[Decision] = []
+    notices: list[str] = []
+    for decision in decisions:
+        row = facts.staged[decision.proposal_id]
+        listed = facts.listed[decision.proposal_id]
+        outcome = _Table(row, decision, listed).outcome()
+        if decision.reasserts and outcome not in _RECORDS_NOTHING:
+            _check_reasserted(row, decision, listed)
+        changes = {
+            column: value
+            for column, value in _changes(outcome, row, decision).items()
+            if value != _current(row, column)
+        }
+        if changes:
+            planned[decision.proposal_id] = changes
+        # A withdrawal takes a claim only where it restores the entry a rebind replaced.
+        if outcome in _CLAIMS and (outcome != "withdraw" or changes.get("matched_entry")):
+            taking.append(decision)
+        if outcome == "kept_orphan":
+            notices.append(f"row {listed.row_id}: its orphaned match was not cleared")
+        if outcome == "queued":
+            notices.append(f"row {listed.row_id}: queued, its clearing account is not open")
+    _check_claims(facts, planned, taking)
+    return planned, notices
+
+
+def _write(store: staging.Store, planned: Mapping[str, Mapping[str, Any]]) -> None:
+    records = store.proposals(planned)
+    for proposal, changes in planned.items():
+        columns = replace(
+            records[proposal].columns,
+            **{column: _stored(column, value) for column, value in changes.items()},
+        )
+        store.decide_row(proposal, columns)
+
+
+def record(
+    store: staging.Store, facts: ReviewFacts, decisions: Sequence[Decision]
+) -> list[str]:
+    """Record the typed ``decisions`` over ``facts`` (:func:`load_facts`), all of them or,
+    where one is refused, none; what to tell the user. The caller holds the store's
+    transaction, the one the facts were read in.
+
+    :raises ReviewFileError: the decide table (R4) or a claim refuses a decision.
+    """
+    planned, notices = _plan(facts, decisions)
+    _write(store, planned)
+    return notices
+
+
+def decide(
+    store: staging.Store, data: bytes, coa: CoaContract, *, check: bool = False
+) -> list[str]:
+    """Parse the saved review file ``data`` and record its decisions; with ``check``,
+    validate them and record nothing. The caller holds the store's transaction.
+
+    :raises ReviewFileError: the file does not parse, or a decision is refused (exit 5).
+    :raises StaleReviewError: the file is not of a current review (exit 3).
+    """
+    # deferred: #46 - the version gate compares `reviews.version_tuple` here
+    facts = load_facts(store, read_review_id(data), coa)
+    decisions = parse_review_file(data, facts)
+    for decision in decisions:
+        # No review written from staging shows a candidate before correlation is built,
+        # and there is nowhere yet to keep an approved candidate set or a judgement.
+        if decision.candidate_lines or decision.match is not None or decision.unrelated:
+            raise ReviewFileError(
+                "decisions on candidate lines cannot be recorded yet",
+                decision.line,
+                facts.listed[decision.proposal_id].row_id,
+            )
+    planned, notices = _plan(facts, decisions)
+    if not check:
+        _write(store, planned)
+    return notices
+
+
+# --- what the index learns -----------------------------------------------------------------
+
+
+def corrected_rows(store: staging.Store, normaliser: Normaliser) -> list[IndexRow]:
+    """The rows the user corrected, as ``corrected`` rows of the kNN index (ch.5,
+    *Staging store*): approved or applied, with a saved destination that is not the
+    proposed one. They are never rows of the ``corpus`` contract."""
+    # numpy and scikit-learn are imported only where an index is fed.
+    from autobook.pipeline.classifier import IndexRow  # noqa: PLC0415
+
+    rows: list[IndexRow] = []
+    for memo, source, amount, destination, day in store.corrected():
+        account = tuple(source.split(":"))
+        normalised = normaliser.normalise(memo, account)
+        sign: Sign = "out" if amount < 0 else "in"
+        rows.append(
+            IndexRow(
+                token=normalised.token,
+                source_account=account,
+                sign=sign,
+                destination_account=tuple(destination.split(":")),
+                post_date=day,
+                provenance="corrected",
+                normaliser_version=normalised.version,
+            )
+        )
+    return rows

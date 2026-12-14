@@ -151,8 +151,12 @@ driver hands over.
   `PAPERLESS_AUDIT_LOG_ENABLED` (default true), which D0 confirms.
 - **[OPEN]** Paperless permissions: whether every other document has an owner,
   checked in D0.
-- **[OPEN]** Abuse-case tests for the review-file parser and the adapter boundary,
-  to be written with the components.
+- Abuse-case tests for the review-file parser: built, in `tests/test_decide.py`
+  (a file or line over the limit, malformed and duplicated IDs, posting numbers
+  out of range, accounts not in the chart, encoding tricks, a split that does not
+  sum to zero).
+- **[OPEN]** Abuse-case tests for the adapter boundary, to be written with the
+  component.
 - **[OPEN]** Path handling for the owned file. The design requires the owned
   file to be among the files the main ledger loads, and refuses the run
   otherwise (exit 4). It does not say what happens when the configured path is

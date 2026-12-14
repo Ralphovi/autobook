@@ -11,10 +11,13 @@ section 10; designed only). **Standard library only, and never `gnucash`.**
 What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
 (``~/.local/share/…`` without it), ``PRAGMA user_version = 2``, with every table and
 column of section 11. ``propose`` writes ``statements``, ``statement_lines``,
-``proposals`` and ``correction_holds``, and ``review-file`` writes ``reviews``;
+``proposals`` and ``correction_holds``, ``review-file`` writes ``reviews``, and ``decide``
+writes a proposal's decision columns (:class:`DecisionColumns`);
 ``clearing_accounts``, ``transfers_pending``, ``operations`` and ``preimages`` are created
-empty and nothing writes them yet. A version 1 store is upgraded in place when it is
-opened: columns and tables are added, and no row is dropped or changed. The directory is
+empty and nothing writes them yet. A version 1 store is upgraded in place when
+:func:`open_store` opens it: columns and tables are added, and no row is dropped or
+changed. ``decide`` opens the store with :func:`open_current`, which creates and upgrades
+nothing, since a version 1 store holds no review it could decide. The directory is
 mode 0700 and the file 0600; a store with group or other permissions, another owner, or an
 unknown schema version is refused (:class:`StoreError`). The PostgreSQL URI is not built.
 
@@ -37,21 +40,27 @@ import secrets
 import sqlite3
 import stat
 import time
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from dataclasses import astuple, dataclass
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 __all__ = [
     "SCHEMA_VERSION",
     "BalanceCheck",
+    "DecisionColumns",
     "PendingProposal",
+    "ProposalRecord",
+    "ReviewRecord",
     "StatementRow",
     "Store",
     "StoreError",
     "default_path",
+    "dump_splits",
+    "load_splits",
     "new_proposal_id",
     "new_ulid",
+    "open_current",
     "open_store",
     "pending_queue",
     "status_counts",
@@ -273,6 +282,75 @@ class PendingProposal:
     rule_id: str | None
 
 
+@dataclass(frozen=True)
+class DecisionColumns:
+    """The columns of a proposal that a decision writes (proposal 0005 sections 8.2, 10.3
+    and 11), as stored: accounts colon-form, ``approved_splits`` and ``human_correction``
+    JSON."""
+
+    status: str
+    revision: int
+    approved_account: str | None
+    approved_splits: str | None
+    human_correction: str | None
+    matched_entry: str | None
+    match_source: str | None
+    applied_entry: str | None
+
+
+@dataclass(frozen=True)
+class ProposalRecord:
+    """A proposal as `decide` reads it: the line facts, what was proposed and what has
+    been decided. No memo and no name."""
+
+    proposal_id: str
+    source_account: str
+    post_date: datetime.date
+    amount: int  # integer cents
+    currency: str
+    proposed_account: str | None
+    proposed_splits: str | None
+    columns: DecisionColumns
+
+
+@dataclass(frozen=True)
+class ReviewRecord:
+    """A row of ``reviews``: each listed proposal's row ID and revision, and the
+    baselines shown (the review-file specification, R3)."""
+
+    row_revisions: dict[str, dict[str, Any]]
+    baselines: dict[str, dict[str, Any]]
+
+
+# The statuses whose matched entry is a claim (proposal 0005 section 8.2): a skipped or
+# rejected row claims nothing.
+_CLAIMING: Final = ("pending", "approved", "unverified", "applied")
+
+
+def load_splits(text: str | None) -> tuple[tuple[tuple[str, ...], int], ...]:
+    """The postings of ``proposed_splits`` or ``approved_splits``: each destination
+    account's path and its amount in cents, with the ledger's sign. The stored form is
+    ``[{"account": [...], "amount_cents": 1250}, ...]``. Empty for NULL and for a value
+    that is not that form."""
+    try:
+        postings = [(p["account"], p["amount_cents"]) for p in json.loads(text or "[]")]
+    except (ValueError, TypeError, KeyError):
+        return ()
+    for account, amount in postings:
+        if type(account) is not list or not account or type(amount) is not int:
+            return ()
+        if not all(type(part) is str and part for part in account):
+            return ()
+    return tuple((tuple(account), amount) for account, amount in postings)
+
+
+def dump_splits(postings: Iterable[tuple[tuple[str, ...], int]]) -> str:
+    """The stored form :func:`load_splits` reads."""
+    return json.dumps(
+        [{"account": list(account), "amount_cents": amount} for account, amount in postings]
+    )
+
+
 def default_path() -> Path:
     """``$XDG_DATA_HOME/autobook/staging.sqlite3``; a relative value is invalid, ignored."""
     data = os.environ.get("XDG_DATA_HOME", "")
@@ -310,6 +388,46 @@ def open_store(path: Path | None = None) -> Store:
         connection.close()
         raise
     return Store(connection)
+
+
+def open_current(path: Path | None = None) -> Store | None:
+    """Open the store at ``path`` (the default location if None) as it is: None where
+    there is none, or it is empty or at version 1, so that it holds no review. Unlike
+    :func:`open_store` it creates, upgrades and writes nothing, so a command that refuses
+    leaves the store byte-identical.
+
+    Raises :class:`StoreError` for a store that is not private, is another user's, or
+    has an unknown schema version.
+    """
+    path = default_path() if path is None else path
+    try:
+        if not path.exists():
+            return None
+        _check_private(path.parent, "directory")
+        _check_private(path, "file")
+        # `mode=rw`: a store removed since the check is not created again.
+        uri = f"{path.absolute().as_uri()}?mode=rw"
+        connection = sqlite3.connect(uri, uri=True, timeout=_BUSY_SECONDS, isolation_level=None)
+    except OSError as exc:
+        raise StoreError(
+            f"cannot open the staging store: {exc.strerror or 'an I/O error'}"
+        ) from None
+    except sqlite3.Error:
+        raise StoreError("cannot open the staging store") from None
+    try:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        tables = connection.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
+    except sqlite3.Error:
+        connection.close()
+        raise StoreError("cannot read the staging store") from None
+    if version == SCHEMA_VERSION:
+        return Store(connection)
+    connection.close()
+    if version == 1 or (version == 0 and tables == 0):
+        return None
+    raise StoreError(
+        f"the staging store has schema version {version}; Autobook uses {SCHEMA_VERSION}"
+    )
 
 
 def _check_private(path: Path, what: str) -> None:
@@ -466,6 +584,72 @@ class Store:
         for source, periodless in rows:
             found.setdefault(source, set()).add(bool(periodless))
         return found
+
+    def review(self, review_id: str) -> ReviewRecord | None:
+        """The review a file's header names, or None."""
+        row = self._db.execute(
+            "SELECT row_revisions, baselines FROM reviews WHERE review_id = ?", (review_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return ReviewRecord(json.loads(row[0]), json.loads(row[1] or "{}"))
+
+    def proposals(self, proposal_ids: Iterable[str]) -> dict[str, ProposalRecord]:
+        """Those of ``proposal_ids`` that staging holds."""
+        found: dict[str, ProposalRecord] = {}
+        for proposal_id in proposal_ids:
+            r = self._db.execute(
+                "SELECT source_account, post_date, amount, currency, proposed_account,"
+                " proposed_splits, status, revision, approved_account, approved_splits,"
+                " human_correction, matched_entry, match_source, applied_entry"
+                " FROM proposals WHERE proposal_id = ?",
+                (proposal_id,),
+            ).fetchone()
+            if r is not None:
+                found[proposal_id] = ProposalRecord(
+                    proposal_id,
+                    r[0],
+                    datetime.date.fromisoformat(r[1]),
+                    r[2],
+                    r[3],
+                    r[4],
+                    r[5],
+                    DecisionColumns(*r[6:]),
+                )
+        return found
+
+    def proposal_ids(self) -> set[str]:
+        return {r[0] for r in self._db.execute("SELECT proposal_id FROM proposals")}
+
+    def claims(self) -> list[tuple[str, str, str, str]]:
+        """The claims in force: source account, currency, entry and proposal ID. Claims
+        are per source account and currency (proposal 0005 section 8.2)."""
+        rows = self._db.execute(
+            "SELECT source_account, currency, matched_entry, proposal_id FROM proposals"
+            " WHERE matched_entry IS NOT NULL AND status IN (?, ?, ?, ?)",
+            _CLAIMING,
+        )
+        return [(r[0], r[1], r[2], r[3]) for r in rows]
+
+    def clearing_accounts(self) -> set[tuple[str, str, str]]:
+        """Every clearing account ever configured, with its source and currency."""
+        rows = self._db.execute(
+            "SELECT account, source_account, currency FROM clearing_accounts"
+        )
+        return {(r[0], r[1], r[2]) for r in rows}
+
+    def corrected(self) -> list[tuple[str, str, int, str, datetime.date]]:
+        """The approved and applied rows whose saved destination differs from the
+        proposed one: raw memo, source account, amount in cents, saved destination and
+        date. A split has no one destination, so none is here."""
+        rows = self._db.execute(
+            "SELECT raw_memo, source_account, amount, approved_account, post_date"
+            " FROM proposals WHERE status IN ('approved', 'applied')"
+            " AND approved_account IS NOT NULL"
+            " AND (approved_account IS NOT proposed_account OR proposed_splits IS NOT NULL)"
+            " ORDER BY post_date, proposal_id"
+        )
+        return [(r[0], r[1], r[2], r[3], datetime.date.fromisoformat(r[4])) for r in rows]
 
     def _statements(self, query: str, args: tuple[object, ...]) -> list[StatementRow]:
         rows = self._db.execute(query, args)
@@ -640,6 +824,15 @@ class Store:
             "INSERT OR IGNORE INTO correction_holds (hold_id, kind, balance_checksums,"
             " ofx_identity, checksum, ts) VALUES (?, ?, ?, ?, ?, ?)",
             (hold_id, kind, joined, identity, checksum, _now()),
+        )
+
+    def decide_row(self, proposal_id: str, columns: DecisionColumns) -> None:
+        """Record a decision on a proposal; no other column is written."""
+        self._db.execute(
+            "UPDATE proposals SET status = ?, revision = ?, approved_account = ?,"
+            " approved_splits = ?, human_correction = ?, matched_entry = ?,"
+            " match_source = ?, applied_entry = ? WHERE proposal_id = ?",
+            (*astuple(columns), proposal_id),
         )
 
     def record_review(
