@@ -50,19 +50,20 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   - The **staging store** (`src/autobook/staging.py`) is built in part (#160, #31):
     SQLite at schema version 2, with every table and column of proposal 0005 §11. Only
     `statements`, `statement_lines`, `proposals` and `correction_holds` are written, by
-    admission (a proposal is staged `pending`, with the line's facts and an `AB-` ULID);
-    the others are empty. A version 1 store is upgraded in place, additively, in one
-    transaction when it is opened. It is private (directory 0700, file 0600; a store
+    admission (a proposal is staged `pending`, with the line's facts and an `AB-` ULID),
+    and `reviews`, by `review-file`; the others are empty. A version 1 store is upgraded
+    in place, additively, in one transaction when it is opened. It is private (directory 0700, file 0600; a store
     with wider permissions, another owner or an unknown schema version is refused), and
     one `propose` call is one `BEGIN IMMEDIATE` transaction, committed once or not at
-    all (*Statement admission*, below). PostgreSQL, and what apply, undo, the journal
-    and the review file do with the store (`applied`, revisions, claims, pre-images),
-    are designed only: their columns and tables exist, and nothing writes them.
+    all (*Statement admission*, below); a `review-file` call is one too. PostgreSQL, and
+    what apply, undo, the journal and `decide` do with the store (`applied`, new
+    revisions, claims, pre-images), are designed only: their columns and tables exist,
+    and nothing writes them.
   - Built under `pipeline/`: the **normaliser** (`normaliser`), and the OFX parser
     (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
     admission*, below). Nothing runs the normaliser on admitted lines yet.
-  - `correlator`, `disposition`, `batch_gate`, `review_file` and `model_adapter` under
-    `pipeline/` are stubs.
+  - `correlator`, `disposition`, `batch_gate` and `model_adapter` under `pipeline/`
+    are stubs.
 - **paperless-ngx client** (`pipeline/paperless`, built; its one caller is the linkage
   backtest, below): reads
   bill metadata, document history and a count of visible documents from the user's
@@ -398,13 +399,22 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     evidence, and a threshold outside its range is an error, not a clamp.
   - Only `observed` and `corrected` rows enter the index, all under one normaliser
     version; any other row is an error, never a silent skip.
-- **Review file** (designed only; `pipeline/review_file` is a stub; proposal 0005 §12): a
-  plain-text file, one row per proposal, parsed back by ID. Autobook writes it to
-  standard output; the driver keeps it, opens it in an editor and hands it back saved,
-  after the editor has exited. Autobook starts no editor. Rows that passed the gates are
-  pre-marked `a`, the rest `?`, and LLM rows are always `?` until shadow mode has
-  measured them. Saving the file approves every row marked `a` in it. Autobook checks the
-  file it is handed back: a regular file, owned by the user, with no group or other
+- **Review file** (writing built, #32: `pipeline/review_file`, `autobook review-file`;
+  reading it back designed only; proposal 0005 §12): a plain-text file, one row per
+  proposal, parsed back by ID. Autobook writes it to standard output and records the
+  review it names in staging; the driver keeps it, opens it in an editor and hands it back
+  saved, after the editor has exited. Autobook starts no editor. Rows that passed the gates
+  are pre-marked `a`, the rest `?`, and LLM rows are always `?` until shadow mode has
+  measured them; anything a gate did not record counts as not passed, so today, with no
+  gate result staged, every row the command writes is `?`. Nor is a row `a` whose account
+  is empty, reads as a placeholder of the account column, or would be shown other than as
+  proposed, whose currency would be shown other than as recorded, whose split comes from
+  below the rules tier, or whose match §7 offers for `m` only. Echoed text (names,
+  narrations, rule IDs, gate results) is written with control, bidi, line- and
+  paragraph-separator characters replaced, so a memo cannot add a line or a row; standard
+  error names no memo, name, account or amount; the file carries no document content.
+  Saving the file approves every row marked `a` in it. Autobook will check the file it is
+  handed back (designed only): a regular file, owned by the user, with no group or other
   permission or ACL, not itself a symbolic link, on a listed local file system type. Where
   the driver keeps it is the driver's duty (chapter 14 §14.5).
 - **Ledger package** (`book/`; the only code that imports `beancount`): two parts.

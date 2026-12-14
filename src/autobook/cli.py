@@ -2,17 +2,19 @@
 
 Built so far: ``autobook export``, which prints the reader's ``coa`` and
 ``corpus`` contracts and is read-only, ``autobook propose``, which admits OFX
-statements into the staging store (:mod:`autobook.pipeline.admission`), and
-``autobook trial backtest``, the rolling-origin backtest of an exported corpus
-(:mod:`autobook.pipeline.trial`), which reads two contract files and writes one report
-file. ``export`` and ``propose`` reach the ledger only through :mod:`autobook.book.reader`
-and :mod:`autobook.contracts`; ``trial`` opens no ledger.
+statements into the staging store (:mod:`autobook.pipeline.admission`), ``autobook
+review-file``, which writes the review file of the pending queue and records the review
+in staging (:mod:`autobook.pipeline.review_file`), and ``autobook trial backtest``, the
+rolling-origin backtest of an exported corpus (:mod:`autobook.pipeline.trial`), which
+reads two contract files and writes one report file. ``export`` and ``propose`` reach the
+ledger only through :mod:`autobook.book.reader` and :mod:`autobook.contracts`;
+``review-file`` and ``trial`` open no ledger.
 
-Standard output carries what was asked for, ``export``'s contracts or ``propose``'s
-report, or nothing: every one is built before any is written; whatever else is written
-to standard output from the load on, by the ledger's plugins as it loads or later as the
-process ends, goes to standard error (or nowhere, if standard error is closed); and a
-failure is reported there too, without a traceback.
+Standard output carries what was asked for, ``export``'s contracts, ``propose``'s report
+or the review file, or nothing: every one is built before any is written; whatever else
+is written to standard output from the load on, by the ledger's plugins as it loads or
+later as the process ends, goes to standard error (or nowhere, if standard error is
+closed); and a failure is reported there too, without a traceback.
 """
 
 from __future__ import annotations
@@ -43,9 +45,12 @@ from autobook.contracts import (
     coa_to_json,
     corpus_to_json,
 )
-from autobook.pipeline import admission
+from autobook.pipeline import admission, review_file
 
 __all__ = ["main"]
+
+# "Nothing to do" (section 4.3): `review-file` with no pending row.
+_EXIT_NOTHING: Final = 1
 
 # "Usage or configuration error" (proposal 0005 section 4.3). A ledger that does not
 # load, or that the reader refuses, exits with it too, provisionally until the writer
@@ -137,6 +142,10 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
         "--json", action="store_true", help="print one JSON document: each file's result"
     )
     propose.add_argument("files", nargs="+", metavar="FILE", help="an OFX statement")
+    commands.add_parser(
+        "review-file",
+        help="write the review file of the pending rows; writes staging, never the ledger",
+    )
     trial_command = commands.add_parser(
         "trial", help="trial tooling over an exported corpus; writes only its report file"
     )
@@ -369,6 +378,44 @@ def _admit(
     return _EXIT_REJECTED if any(o.status == "rejected" for o in outcomes) else 0
 
 
+# --- review-file ----------------------------------------------------------------------
+
+
+def _review_file() -> int:
+    try:
+        store = staging.open_store()
+    except staging.StoreError as exc:
+        return _fail(str(exc))
+    # Written as `export` writes its contracts, so a closed or redirected standard
+    # output behaves the same.
+    with _stdout_kept() as stdout:
+        try:
+            # `propose`'s stopgap until the writer lock of #38: BEGIN IMMEDIATE before
+            # the first staging read, one commit at the end.
+            with store.transaction():
+                text = review_file.review_pending(store)
+        except staging.StoreError as exc:
+            return _fail(str(exc))
+        except sqlite3.Error:
+            return _fail("the staging store failed; nothing was recorded")
+        except (TypeError, ValueError) as exc:
+            # The exception's words may quote the row, so they are not passed on; the
+            # renderer's refusal of a staged row names its proposal ID only.
+            if not isinstance(exc, review_file.UnshowableRowError):
+                exc = review_file.UnshowableRowError(None)
+            return _fail(str(exc))
+        finally:
+            store.close()
+        if text is None:
+            _say("nothing to review: no pending rows\n", sys.stderr)
+            return _EXIT_NOTHING
+        # The review is committed. One whose file cannot be written is never used.
+        return _write(text, stdout)
+
+
+# --- shared ---------------------------------------------------------------------------
+
+
 def _describe(outcome: admission.Outcome) -> dict[str, object]:
     return {
         "position": outcome.position,
@@ -488,8 +535,8 @@ def _without_frames(error: str) -> str:
 
 @contextlib.contextmanager
 def _stdout_kept() -> Iterator[BinaryIO | None]:
-    """Keep standard output for the output asked for (the contracts, or ``propose``'s
-    report); what else is written to it goes to stderr.
+    """Keep standard output for the output asked for (the contracts, ``propose``'s report
+    or the review file); what else is written to it goes to stderr.
 
     Descriptor 1 is pointed at standard error, and left there for the rest of the
     process: whatever reaches it from now on, written while the ledger loads or as
@@ -602,13 +649,14 @@ def _write_all(stream: BinaryIO, data: bytes) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line and return the exit code.
 
-    0 on success, 2 on a usage, configuration or ledger-load failure (for ``trial
-    backtest``, a refusal, with no report written), 3 when ``propose`` is refused for a
+    0 on success, 1 when ``review-file`` finds no pending row, 2 on a usage,
+    configuration, staging or ledger-load failure (for ``trial backtest``, a refusal,
+    with no report written), 3 when ``propose`` is refused for a
     changed periodless setting, 7 when it rejected a statement, 130 when interrupted
     (Ctrl-C, :func:`_interrupted`).
-    Arguments argparse refuses raise ``SystemExit(2)``. For ``export`` and ``propose``,
-    descriptor 1 is left pointing at standard error, or at os.devnull if that is closed
-    (:func:`_stdout_kept`); ``trial`` writes no standard output.
+    Arguments argparse refuses raise ``SystemExit(2)``. For ``export``, ``propose`` and
+    ``review-file``, descriptor 1 is left pointing at standard error, or at os.devnull if
+    that is closed (:func:`_stdout_kept`); ``trial`` writes no standard output.
     """
     try:
         # The trial tooling loads numpy and scikit-learn. With standard error closed
@@ -619,6 +667,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = _parser(trial_options=words[:1] == ["trial"]).parse_args(argv)
         if args.command == "propose":
             return _propose(args)
+        if args.command == "review-file":
+            return _review_file()
         if args.command == "trial":
             from autobook.pipeline import trial  # noqa: PLC0415 - see above
 
