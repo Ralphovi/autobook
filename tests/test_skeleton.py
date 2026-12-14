@@ -28,6 +28,7 @@ IMPLEMENTED = {
     "autobook.pipeline.mining",
     "autobook.pipeline.normaliser",
     "autobook.pipeline.paperless",
+    "autobook.pipeline.review_file",
     "autobook.pipeline.rule_pattern",
     "autobook.pipeline.rules",
     "autobook.pipeline.statement_source",
