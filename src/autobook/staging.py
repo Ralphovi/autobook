@@ -11,12 +11,12 @@ section 10; designed only). **Standard library only, and never `gnucash`.**
 What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
 (``~/.local/share/…`` without it), ``PRAGMA user_version = 2``, with every table and
 column of section 11. ``propose`` writes ``statements``, ``statement_lines``,
-``proposals`` and ``correction_holds``; ``clearing_accounts``, ``transfers_pending``,
-``reviews``, ``operations`` and ``preimages`` are created empty and nothing writes them
-yet. A version 1 store is upgraded in place when it is opened: columns and tables are
-added, and no row is dropped or changed. The directory is mode 0700 and the file 0600; a
-store with group or other permissions, another owner, or an unknown schema version is
-refused (:class:`StoreError`). The PostgreSQL URI is not built.
+``proposals`` and ``correction_holds``, and ``review-file`` writes ``reviews``;
+``clearing_accounts``, ``transfers_pending``, ``operations`` and ``preimages`` are created
+empty and nothing writes them yet. A version 1 store is upgraded in place when it is
+opened: columns and tables are added, and no row is dropped or changed. The directory is
+mode 0700 and the file 0600; a store with group or other permissions, another owner, or an
+unknown schema version is refused (:class:`StoreError`). The PostgreSQL URI is not built.
 
 :func:`pending_queue` and :func:`status_counts` leave out rows dispositioned
 ``out_of_scope`` (proposal 0005 section 8).
@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import json
 import os
 import secrets
 import sqlite3
@@ -49,6 +50,8 @@ __all__ = [
     "Store",
     "StoreError",
     "default_path",
+    "new_proposal_id",
+    "new_ulid",
     "open_store",
     "pending_queue",
     "status_counts",
@@ -262,6 +265,12 @@ class PendingProposal:
     raw_memo: str
     disposition: str | None  # None until the line is dispositioned
     queue_reason: str | None
+    revision: int
+    proposed_account: str | None
+    proposed_splits: str | None
+    method: str | None
+    confidence: float | None
+    rule_id: str | None
 
 
 def default_path() -> Path:
@@ -633,6 +642,28 @@ class Store:
             (hold_id, kind, joined, identity, checksum, _now()),
         )
 
+    def record_review(
+        self,
+        review_id: str,
+        row_revisions: object,
+        gate_results: object,
+        baselines: object,
+    ) -> None:
+        """Record the review a review file's header names (proposal 0005 sections 10.3
+        and 11). No version gate exists yet, so ``version_tuple`` is NULL."""
+        # deferred: #46 - once the version gate lands it must treat a NULL tuple as stale
+        self._db.execute(
+            "INSERT INTO reviews (review_id, version_tuple, row_revisions, ts,"
+            " gate_results, baselines) VALUES (?, NULL, ?, ?, ?, ?)",
+            (
+                review_id,
+                json.dumps(row_revisions),
+                _now(),
+                json.dumps(gate_results),
+                json.dumps(baselines),
+            ),
+        )
+
 
 @dataclass(frozen=True)
 class StagedLine:
@@ -667,7 +698,8 @@ def pending_queue(store: Store) -> list[PendingProposal]:
     is never in it (proposal 0005 section 8)."""
     rows = store._db.execute(
         "SELECT source_account, line_key, proposal_id, post_date, amount, currency, name,"
-        " raw_memo, disposition, queue_reason FROM proposals"
+        " raw_memo, disposition, queue_reason, revision, proposed_account,"
+        " proposed_splits, method, confidence, rule_id FROM proposals"
         # IS NOT, not !=: a row not yet dispositioned (NULL) is pending too.
         " WHERE status = 'pending' AND disposition IS NOT 'out_of_scope'"
         " ORDER BY post_date, proposal_id"
@@ -704,7 +736,12 @@ _last_ulid: tuple[int, int] = (0, 0)
 
 
 def new_proposal_id() -> str:
-    """``AB-`` and a ULID: 48 bits of milliseconds, 80 random, Crockford base 32.
+    """``AB-`` and a ULID (:func:`new_ulid`)."""
+    return f"AB-{new_ulid()}"
+
+
+def new_ulid() -> str:
+    """A ULID: 48 bits of milliseconds, 80 random, Crockford base 32.
 
     Strictly increasing within a process: in the same millisecond the random part is
     incremented, so IDs sort in the order they were made.
@@ -720,5 +757,4 @@ def new_proposal_id() -> str:
         random = secrets.randbits(_ULID_RANDOM_BITS)
     _last_ulid = (millis, random)
     value = (millis << _ULID_RANDOM_BITS) | random
-    digits = "".join(_CROCKFORD[(value >> shift) & 31] for shift in range(125, -1, -5))
-    return f"AB-{digits}"
+    return "".join(_CROCKFORD[(value >> shift) & 31] for shift in range(125, -1, -5))
