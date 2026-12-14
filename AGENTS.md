@@ -538,7 +538,8 @@ one does not produce an error — it produces a wrong ledger.
   memo pattern, kNN or the LLM; only a creditor-ID rule or a qualifying
   document-keyed rule, both above the flag, may decide it.
 - **Splits are rules-tier only.** kNN and the LLM may only ever return a *single*
-  destination account. The corpus stays two-posting-only, and a model guessing at
+  destination account. A split the user types in the review file is a
+  decision, not a proposal, and never enters the corpus. The corpus stays two-posting-only, and a model guessing at
   split ratios inside a ledger is precisely the confident wrongness the
   abstention design exists to prevent.
 - **Abstention is a feature, not a failure.** Both gates — nearest-neighbour
@@ -633,9 +634,14 @@ hands over OFX files.
   its currency, and a split row shows every posting it will book, with the sign
   it gets in the ledger, each on a line carrying the row's ID and a posting
   number, the source posting included. Destination accounts may be
-  changed and are checked against the live chart of accounts; amounts and the
-  source account may not, nor the clearing destination of a recognised trade
-  line (an edit of it aborts the parse, exit 5, proposal 0005 §18.1).
+  changed and are checked against the live chart of accounts; the source
+  posting's account and amount may not, nor the row's date or currency, nor
+  the clearing destination of a recognised trade line (an edit of it aborts
+  the parse, exit 5, proposal 0005 §18.1). **A split the user writes** is the
+  one place destination amounts may be typed (proposal 0005 §12): at least
+  two non-zero parts in whole cents, in the row's currency, summing **exactly**
+  to minus the source posting, checked by Autobook in integer cents; anything
+  else aborts the parse. A `previous_split` offer is never pre-marked.
 - **Parse by ID, never by position.** Reordering, deleting, or sorting the review
   file must not misalign rows. An unknown ID is an error, not a guess; so is
   an ID that appears twice.

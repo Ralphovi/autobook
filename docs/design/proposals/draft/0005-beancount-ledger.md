@@ -152,7 +152,9 @@ transactions that are booked from another statement (§18.2).
 
 **Unknowable splits** are a data limitation, not a scope choice: splitting a
 supermarket charge needs receipt lines the statement lacks. Determinable
-splits are in scope through rule templates (§6.1).
+splits are in scope through rule templates (§6.1), and splits whose parts the
+user knows — a loan instalment's interest and principal — through the review
+file, where the user types the parts (§12, *A split the user writes*).
 
 ### 2. Principles
 
@@ -1045,7 +1047,9 @@ splits = [
 Amounts are **integer cents**; a float or a string is refused when the file is
 loaded. A computed split must sum exactly to the line's amount; a mismatch
 fails the row. **Splits are rules-tier only**: kNN and the LLM return a single
-account.
+account. A split the user types in the review file (§12) is a decision, not a
+proposal, and is no exception: no model proposes it, and it never enters the
+corpus.
 
 #### 6.2 kNN
 
@@ -1405,8 +1409,13 @@ not open. A queued row saved unchanged therefore never blocks the rest of the
 file.
 
 A payment whose parts change every period — a loan instalment's interest and
-principal — cannot be split from the statement line. It is queued. If the user
-writes that entry by hand, the line resolves as `match_existing`.
+principal — cannot be split from the statement line. It is queued, and the
+user writes the parts in the review file (§12, *A split the user writes*).
+Where an earlier line of the same source account was booked as such a split,
+the row is offered with that split's accounts and amounts as a starting point
+(`method = previous_split`), always `?`, never pre-marked; the user corrects
+the amounts and saves. A user who books the entry by hand instead is matched
+as `match_existing`.
 
 #### 8.2 `match_existing`
 
@@ -2649,7 +2658,8 @@ proposals(                                     -- lines of open statements only
   name, raw_memo, normalised_memo,             -- name: the OFX NAME, kept for the overlap
                                                -- tuple (§5)
   disposition, queue_reason,
-  proposed_account, confidence, method,        -- rule | knn | llm
+  proposed_account, confidence, method,        -- rule | knn | llm | previous_split (an offer,
+                                               -- §12) | user_split (typed in the review file)
   approved_account,                            -- create only: the destination as saved by `decide`
                                                -- (possibly edited); what apply books and recovery re-checks
   proposed_splits,                             -- every proposed posting, account and cents, for a split and for
@@ -2947,15 +2957,56 @@ saved in `approved_splits`, which apply books and recovery re-checks, while
 `proposed_splits` stays as the audit of what was proposed. So what is shown is what is
 booked. A destination posting's **account** may be changed by typing over it; the
 source posting's account comes from the configuration and may not. No
-posting's **amount** may be changed — the amounts come from the rule, and a split with other
-amounts is rejected (`x`) and written by hand. The strict parser compares every
-posting line's ID, amount and currency with staging on every split, and, on a
+posting's **amount** may be changed on a split a rule proposed; a split with
+other amounts is written by the user instead (below). The strict parser
+compares every posting line's ID, amount and currency with staging on every
+rule split, and, on a
 row marked `a`, checks each account against the live chart of accounts: open
 on the row's date, currency allowed. A split left at `?`, `s` or `x` whose
 destination was closed since does not block the file.
 A posting line with no parent row, or a parent row missing a posting, aborts
 the parse.
 
+**A split the user writes.** On a row that is not a match, a trade line or an
+FX-gated row, the user may book the line as a split by writing its posting
+lines under it, or by changing the destination amounts of a split shown with
+`(split)`, a `previous_split` offer included:
+
+```
+d81a07    a   2026-07-30  -1000,00 EUR   (split)                    DARLEHEN 4711
+d81a07.0  >                 -1000,00 EUR   Aktiva:Bank:Girokonto
+d81a07.1  >                   212,40 EUR   Ausgaben:Zinsen
+d81a07.2  >                   787,60 EUR   Passiva:Darlehen:Haus
+```
+
+- **The source posting is the bank's.** `.0` must be present and equal staging
+  exactly: account, amount, currency. Date, amount and currency of the row
+  stay as staged. Any difference aborts the parse (exit 5).
+- **The parts sum exactly.** At least two destination postings, numbered
+  `.1` upwards without gaps; each a non-zero whole number of cents with two
+  decimals, in the row's currency; their sum is exactly minus the source
+  posting, computed by Autobook in integer cents, never left to Beancount's
+  tolerance. Otherwise the parse aborts with the line number (exit 5) and
+  nothing from the file is recorded.
+- **The accounts are checked** as for any created row: open on the row's
+  date, currency allowed, none the source account, none under the Equity
+  root, all in the live chart of accounts.
+- `decide` stores the postings in `approved_splits`, the disposition becomes
+  `create_split` and `method` records `user_split`; apply books exactly those
+  postings, and recovery re-checks them. The row's review revision binds
+  them like any approval.
+- **No model learns from it.** The corpus stays two-posting only (§6.2), so
+  a user's split trains nothing; the amounts are the user's, typically from
+  the lender's schedule. Autobook never computes interest from a rate (§18).
+
+**The previous split as a starting point.** For a queued line whose source
+account and narration (as Autobook would write it) equal those of the most
+recent entry Autobook created with three or more postings and an `autobook-id`,
+the reader offers that entry's destination accounts and amounts unchanged —
+never scaled or recomputed — with this line's own source posting. The row is `?`; if the user saves it unchanged and the parts do not
+sum to this line's amount, the parse aborts as above, so a stale offer is
+never booked. The entry is read from the ledger, which leads: a statement
+completed long ago still supplies it.
 Status: `a` accept, `?` needs a decision, `s` skip, `x` reject (recorded as a
 negative example), and `m` on a candidate line under a row the trade
 screens queued, a §7 FX confirmation or any line of a multi-currency source
@@ -3999,6 +4050,12 @@ chose, so it changes when an earlier lot does.
      the ledger's balance the day before it starts is rejected with the
      difference and stages nothing; one entry dated before the period whose
      line is inside it, as that line's only candidate, is allowed for;
+   - a split the user writes in the review file is booked exactly, and a
+     changed `.0`, a part of zero, a part in another currency, a part in the
+     source account or parts that miss the line's amount by one cent abort
+     the parse and record nothing;
+   - a `previous_split` offer is never pre-marked, and saved unchanged with
+     parts that do not sum to the new amount aborts the parse;
    - two invented entries in a statement account that cancel each other keep
      the statement open and are each reported as unevidenced, though the
      balance agrees;

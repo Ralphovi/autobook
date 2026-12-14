@@ -1242,7 +1242,11 @@ other permission (proposal 0005 §12). Each row has a status: `a` accept, `?`
 needs a decision, `s` skip, `x` reject (recorded as a negative example), and
 `m` on a listed candidate line for a chosen match: a row the
 trade screens queued, a §7 FX confirmation, or any line of a multi-currency
-source account (proposal 0005 §7, §8.2). Rows
+source account (proposal 0005 §7, §8.2). A row may be booked as a **split
+the user writes**: posting lines under it whose parts sum exactly to the bank
+amount, the bank's own `.0` line unchanged; a loan instalment queued as
+`previous_split` is offered with the last such split's accounts and amounts
+to correct (proposal 0005 §12). Rows
 that passed the gates are pre-marked `a`; everything else is `?`. **Saving the
 file is the user's approval of every row marked `a` in the saved file**, with
 the account, amount, currency and date shown. Every row shows its currency.
@@ -1483,7 +1487,7 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
           amount, currency,
           name, raw_memo, normalised_memo,  -- name: the OFX NAME, for the overlap tuple (proposal 0005 §5)
           disposition, queue_reason,
-          proposed_account, confidence, method, rule_id,  -- method: rule | knn | llm
+          proposed_account, confidence, method, rule_id,  -- method: rule | knn | llm | previous_split | user_split (proposal 0005 §12)
           approved_account,               -- create only: the destination as saved; what apply books
           proposed_splits,                -- every proposed posting, account and cents: for a split, and for a row
                                           -- the FX-leg gate excluded (it still counts as a counterpart, proposal 0005 §7)
