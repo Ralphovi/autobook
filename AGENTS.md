@@ -337,9 +337,12 @@ one does not produce an error — it produces a wrong ledger.
   accounts (`cash_accounts`) have none and do not count, and an account
   closed at or before its bookmark stops counting.
 - **Every posting in a statement account is evidenced by a statement line.**
-  A posting the user wrote whose line has not arrived is unevidenced: step 7
-  defers the statement's closing balance while unevidenced postings explain
-  the difference exactly, and never satisfies it with them.
+  A posting the user wrote whose line has not arrived is unevidenced, and so
+  is an entry whose postings in the account net to zero. While one exists in
+  a statement's period, step 7 defers its closing balance and reports each,
+  **even when the balance agrees**: a balance cannot see two invented entries
+  that cancel. Completion is checked posting by posting, never on the total
+  alone.
 - **A changed matched entry is searched again, never rebound.** If a matched
   entry's hash is no longer in the ledger while its statement is open, the
   row returns to `pending` with a new revision and its claim goes; the next
@@ -688,8 +691,8 @@ When a defect class recurs, it graduates to a gate and drops out of review scope
   statement; a rejection without a recorded reason; a statement "repaired"
   instead of rejected; the same file admitted twice; a rejected file refused on its checksum
   without being checked again.
-- *Ledger leads*: a statement completed with a line not `applied` or with
-  its closing balance deferred; a completed statement's rows read after
+- *Ledger leads*: a statement completed with a line not `applied`, with an
+  unevidenced posting in its period, or with its closing balance deferred; a completed statement's rows read after
   completion or kept as a log; an entry on or before an account's bookmark
   offered as a new match candidate; a bookmark repaired instead of reported;
   a cash account bookmarked or reconciled.

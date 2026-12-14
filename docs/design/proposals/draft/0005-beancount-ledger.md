@@ -2047,13 +2047,16 @@ check, changes nothing, staging included.
      in `balance_currency`, dated after the account's bookmark and on or
      before the closing date, that no staged line of this account accounts
      for — created by none, matched by none, and not a counterpart posting
-     the rule above already added — is **unevidenced**. Where the ledger's
-     balance differs from the expected balance by exactly the sum of the
-     unevidenced postings, the assertion is **deferred** and each posting
-     is reported; it is never failed and never satisfied. Either its line
-     arrives and matches it, or it is an error in the ledger that the user
-     corrects. A difference that the unevidenced postings do not explain
-     fails as before.
+     Autobook created from another statement account's line — is
+     **unevidenced**. An entry whose postings in the account net to zero is
+     unevidenced too, since no line can account for it. While any
+     unevidenced posting exists, the assertion is **deferred** and each
+     posting is reported, **whether or not the balance agrees**: the balance
+     is a sum, and two invented entries that cancel leave it unchanged. It is
+     never satisfied while one exists. Either its line arrives and matches
+     it, or it is an error in the ledger that the user corrects. Where the
+     ledger's balance differs from the expected balance by more than the
+     unevidenced postings explain, the assertion fails as before.
      **A first statement's opening.** Where the account has no bookmark
      (§11.3), the ledger's balance before the statement's `coverage_start`
      comes from entries Autobook has never checked. If the ledger's balance
@@ -2088,7 +2091,7 @@ check, changes nothing, staging included.
      posting's own line is still unapplied), `settlement_evidence` (a line
      without a candidate faces settlement evidence, §18.1),
      `counterpart_span` (a counterpart posting's span is not covered),
-     `unevidenced` (unevidenced postings explain the difference),
+     `unevidenced` (an unevidenced posting exists),
      `opening_differs` (a first statement's opening differs from the
      ledger). The
      other conditions may hold as well; the record names the first, and
@@ -2764,6 +2767,12 @@ A statement is:
      hand, and every later `propose` searches again for such a line's
      `match_existing` candidate (§8.2) and, on finding exactly one, proposes
      the match as a new revision of the row; and
+   - every posting in the account and currency dated after the bookmark and
+     on or before its closing date is **evidenced** (step 7, §10.3): its entry
+     was created or matched by a line of this account, or it is a counterpart
+     posting that Autobook created from another statement account's line. The
+     balance alone is never enough: two invented entries that cancel leave it
+     unchanged, and each is reported as unevidenced; and
    - its closing balance is **asserted** by step 7 (§10.3), not deferred.
      A statement without a closing balance, or whose closing balance cannot be
      asserted on its own, completes together with the next open statement of
@@ -2806,7 +2815,10 @@ statement line.
   account (§8.2): every posting there is already evidenced. A claim a line of
   a still-open statement made before the bookmark moved (an in-transit
   posting, recorded in `in_transit`) stands until that line's statement
-  completes.
+  completes. A counterpart posting recorded in `in_transit` that no line of
+  this account has matched yet stays a candidate for this account's lines
+  after the bookmark until one does; `autobook status` reports one still
+  unmatched once the match window after its date has passed.
 - **A statement before the bookmark** — one that covers no day after it — is
   not admitted again. It is reported as **already reconciled** and nothing of
   it is staged. Where it states an end-of-day closing balance, Autobook
@@ -3923,8 +3935,11 @@ chose, so it changes when an earlier lot does.
      the statement does not complete until it is applied again;
    - an edit that makes two lines resolve to one entry leaves the closing
      balance unasserted, and the statement open;
-   - a statement completes only when every line is applied and its closing
-     balance is asserted, and then its rows leave staging and the bookmark
+   - two invented entries in a statement account that cancel each other keep
+     the statement open and are each reported as unevidenced, though the
+     balance agrees;
+   - a statement completes only when every line is applied, every posting in
+     its period is evidenced and its closing balance is asserted, and then its rows leave staging and the bookmark
      moves in the same transaction; a statement without a closing balance
      completes with the next one whose balance is asserted;
    - a statement wholly before the bookmark is reported as already

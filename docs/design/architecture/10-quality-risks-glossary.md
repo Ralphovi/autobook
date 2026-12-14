@@ -130,7 +130,8 @@ The exit codes are those of the command line (section 5.5).
 | Stamp | An optional paperless tag and custom field (holding the proposal ID) written to a linked bill for the user's convenience; never read back to decide anything. |
 | Staging | Working state for open statements: the seam between classification and writing, their corrections and undo list; and the per-account bookmarks. Not the audit trail: the ledger leads (proposal 0005 §11). |
 | Bookmark | Per statement account and currency: the date through which the account is reconciled with the bank. The ledger's bookmark is the earliest of them (proposal 0005 §11.3). |
-| Completed statement | One whose lines are all applied and whose closing balance step 7 asserted; its staging rows are then removed (proposal 0005 §11.2). |
+| Completed statement | One whose lines are all applied, every posting in whose period is evidenced by a line, and whose closing balance step 7 asserted; its staging rows are then removed (proposal 0005 §11.2). |
+| Unevidenced posting | A posting in a statement account, after the bookmark, that no statement line created or matched. It keeps the statement open even when the balance agrees (proposal 0005 §10.3 step 7). |
 | Statement | One OFX file handed over by the driver: an account ID, a currency, a period, optionally balances, and lines. Admitted whole or not at all. |
 | TF-IDF | Term frequency–inverse document frequency: the weighting of the character n-grams the kNN index is built on. |
 | Version tuple | Everything that can change a classification, recorded per validated trial and required by production. |
