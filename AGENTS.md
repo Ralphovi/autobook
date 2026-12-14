@@ -219,7 +219,7 @@ one does not produce an error — it produces a wrong ledger.
   read-back finds its proposal ID exactly once with the approved date, accounts,
   and each posting's amount and currency. A matched row wrote nothing, so its ID is not looked for: its
   search, run again, must find exactly one candidate and it must be the recorded
-  entry — except for a row the user rebound or whose match the user chose
+  entry — except for a row whose match the user chose
   (proposal 0005 §8.2, §18.1), whose recorded entry must pass the full
   predicate, unclaimed, but need not be the only candidate. The search runs at proposal, again at apply, and again in the
   read-back.
@@ -315,20 +315,38 @@ one does not produce an error — it produces a wrong ledger.
   that is a displaced save the owned file does not contain.
 - **A batch with only matched rows writes nothing.** No render, no exchange,
   no journal, no pre-image; it is validated against the unchanged load.
-- **A claim outlives an edit.** If a matched hand-written entry's hash is no
-  longer in the ledger, its claim becomes an orphaned claim, and matching is
-  paused for that whole source account: every line that would match there is
-  queued until the user resolves the orphan. Autobook cannot tell which entry
-  the edited one is, so blocking only the old amount and date is not enough. Dropping the claim would
-  let two payments become one entry. The user resolves it in the review file:
-  `m` on exactly one listed candidate (an entry that passes the full match
-  predicate, identified by its content-hash prefix) rebinds the row after
-  `decide` re-runs the predicate under the lock; `x` on the row releases the
-  claim and rejects it. Never rebind to an entry the search would not match.
-  A rebind stores the entry's canonical identity, as an ordinary match does
-  (`autobook-id` if present, else content hash); the hash prefix only selects. A
-  rebound row (`match_source = rebound`) must pass the predicate, unclaimed,
-  at apply and in the read-back, rather than be the only candidate.
+- **The ledger leads; staging is working state** (proposal 0005 §11). Staging
+  holds open statements only. A statement **completes** when every line of it
+  is `applied` (created or matched) and step 7 has asserted its closing
+  balance — a statement without one completes with the next statement whose
+  balance is asserted over its days — and statements of an account complete
+  in date order. In the same staging transaction its rows are removed and the
+  account's **bookmark** moves; nothing reads a completed statement's rows
+  again, and no log of them is kept. Never let a statement complete with a
+  line queued, skipped, rejected or out of scope: the bank shows a movement
+  the ledger must account for.
+- **Bookmarks.** Per statement account and currency, the date through which
+  the account is reconciled, with the bank's and the ledger's balance then.
+  It stands in for the removed statements in admission and step 7. A
+  statement wholly before it is reported as already reconciled and stages
+  nothing; one that straddles it stages only its lines after it. **An entry
+  dated on or before an account's bookmark is never a new match candidate**
+  there. Every run compares the ledger's balance on the bookmark's date with
+  the recorded one and reports a change, never repairs it. The ledger's
+  bookmark is the earliest of all statement accounts' bookmarks; cash
+  accounts (`cash_accounts`) have none and do not count, and an account
+  closed at or before its bookmark stops counting.
+- **Every posting in a statement account is evidenced by a statement line.**
+  A posting the user wrote whose line has not arrived is unevidenced: step 7
+  defers the statement's closing balance while unevidenced postings explain
+  the difference exactly, and never satisfies it with them.
+- **A changed matched entry is searched again, never rebound.** If a matched
+  entry's hash is no longer in the ledger while its statement is open, the
+  row returns to `pending` with a new revision and its claim goes; the next
+  `propose` searches again. A doubled or missing booking that this leaves
+  stops the statement from completing, because its closing balance cannot be
+  asserted. Once the statement has completed, an edit is the user's and the
+  bookmark check reports it.
 - **A created row never posts back to its source account.** Its destination,
   and every split posting except the source posting, is another account; the
   parser rejects such an edit (exit 5), a classifier proposing it is queued,
@@ -448,7 +466,9 @@ one does not produce an error — it produces a wrong ledger.
   that staging holds as applied and the ledger no longer contains was removed
   by someone. Report it. Apply reads a row's staged status before recording
   the file's decisions, so such a row is excluded also when a saved review
-  file marks it `a` again. Every created row is searched again in its source
+  file marks it `a` again; the row returns to `pending` with a new revision
+  and its statement cannot complete until it is booked again from a new
+  review. Every created row is searched again in its source
   account at apply, so an entry booked by hand after the proposal queues the
   row instead of being duplicated (trade-screen rows: proposal 0005 §18.1).
 - **Undo is narrow.** Undo removes an entry only if its `autobook-id` is the
@@ -464,7 +484,8 @@ one does not produce an error — it produces a wrong ledger.
   `unverified` or `applied`) still has a `matched_entry` equal
   to a proposal ID it would remove (a transfer's second side); that row is
   undone or rejected first. Undoing a matched row releases its claim
-  (`matched_entry` moves to the audit-only `released_entry`).
+  (`matched_entry` is cleared). Only rows of open statements can be undone;
+  a completed statement is corrected in the ledger by hand.
 - **A refusal writes nothing.** The batch gate, the version gate and an
   unwritable ledger leave every ledger file byte-identical. Proposals stay
   pending. Exit with the documented code and the reason; the driver notifies.
@@ -523,7 +544,9 @@ one does not produce an error — it produces a wrong ledger.
   a threshold pre-mark LLM rows.
 - **Provenance tagging is structural.** Every corpus row is `observed` or
   `corrected`: the ledger reader yields only `observed` rows, and `corrected` rows
-  come from staging. Synthetic rows must not be able to enter the index.
+  come from staging, so they exist only while their statement is open; after
+  that the ledger's entry, as the user left it, is the `observed` row.
+  Synthetic rows must not be able to enter the index.
 - **Normalisation lives in the pipeline**, never in an ofxstatement plugin or
   the driver. They convert formats and hand over the raw memo unmodified. Normalisation is the thing
   that gets tuned most; it must be changeable and re-backtestable in one place.
@@ -665,6 +688,11 @@ When a defect class recurs, it graduates to a gate and drops out of review scope
   statement; a rejection without a recorded reason; a statement "repaired"
   instead of rejected; the same file admitted twice; a rejected file refused on its checksum
   without being checked again.
+- *Ledger leads*: a statement completed with a line not `applied` or with
+  its closing balance deferred; a completed statement's rows read after
+  completion or kept as a log; an entry on or before an account's bookmark
+  offered as a new match candidate; a bookmark repaired instead of reported;
+  a cash account bookmarked or reconciled.
 - *Idempotency*: a path that can create an entry twice after a crash between
   "file replaced" and "marked applied"; an interrupted batch marked applied
   because its IDs are in the ledger, without the journal's read-back and

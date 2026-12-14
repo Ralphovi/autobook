@@ -82,7 +82,7 @@ driver hands over.
 | A line matches a posting with the same number in another currency, on an account that holds several | Integrity, accidental | `match_existing` requires amount and currency to be equal, in the candidate search and again in the read-back |
 | A matched entry is moved outside the date window, or otherwise stops qualifying, between proposal and apply | Integrity, accidental | The search is run again at apply and in the read-back; exactly one candidate must remain and it must be the recorded entry, otherwise the row is queued — also when a second candidate appeared |
 | A transfer booked twice across two batches | Integrity, accidental | Source-account `match_existing` before classification; `transfers_pending`; an unmatched second side queues |
-| A matched entry is edited afterwards, and a later line with the same amount and currency would match it as its only candidate | Integrity, accidental | The claim is kept as an orphaned claim, and matching is paused for that whole source account until the user rebinds the orphaned row (`m` on one listed candidate that passes the match predicate) or rejects it; `autobook status` lists orphaned claims |
+| A matched entry is edited afterwards, and a later line with the same amount and currency would match it as its only candidate | Integrity, accidental | While the statement is open, the row returns to `pending` and is searched again; two lines on one entry leave the account short, so its closing balance is not asserted and the statement cannot complete. An entry on or before the account's bookmark is never a candidate; after completion `autobook status` reports a changed reconciled period |
 | A classifier (or an untrusted model backend) proposes the source account as the destination, so the row nets to zero and the bank movement is absent while every balance check passes | Integrity, accidental or hostile backend | A created row may not post to its source account except through the source posting: such a proposal is queued, the parser rejects such an edit (exit 5), apply queues the row, and the read-back requires exactly one posting in the source account |
 | The exchange makes the private ledger world-readable: the scratch file's inode, created under a `022` umask, replaces the owned file | Confidentiality | The scratch file is created `0600` and given the owned file's mode before the exchange, checked with `fstat` with the owner; an owned file with an ACL or extended attributes is refused; journal and staging are `0600` in a `0700` directory |
 | A converter defect changes a date or narration, or swaps equal-valued postings, while every count and total still matches | Integrity, accidental | The conversion compares every transaction and posting by GUID (split GUIDs kept as posting metadata); any difference not listed per GUID in the decision file rejects it (proposal 0005 §14) |
@@ -129,8 +129,13 @@ driver hands over.
   proposal 0005 §5 and §10.3 step 7); elsewhere only the user's own `balance`
   assertions can detect it. A whole statement missing from a periodless source's
   chain (proposal 0005 §5) goes undetected when its lines sum to zero.
-- **A matched entry edited afterwards.** Its claim is kept as an orphaned claim,
-  which queues later lines until the user resolves it; this costs a manual step.
+- **A matched entry edited afterwards.** While its statement is open, the row
+  is searched again; the closing balance is the guard, so a statement without
+  one waits for the next statement whose balance covers it. After completion
+  the edit is the user's, and the bookmark check only reports it.
+- **Staging is not an audit trail.** A completed statement's rows are removed;
+  what happened is in the ledger and the user's version control of it. A lost
+  store loses work in progress and bookmarks, never a booking.
 - **A remote model backend sees allowlisted business-name tokens, account
   indices, amounts and signs.** Accepted when the user opts in; shown to the
   user exactly; avoided by the default local backend or no-AI mode.

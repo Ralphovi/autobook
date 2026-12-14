@@ -54,8 +54,10 @@ pairs up transfers between the user's own accounts, links bills, and proposes an
 account for each remaining row — from a rule if one fires, from the user's own
 history if the nearest neighbours are both close and in agreement, from a
 constrained model call otherwise, or not at all. Everything lands in a
-**staging** store that is the audit trail, the correction corpus and the undo
-list. A plain text **review file** lists every row, the gated ones pre-marked
+**staging** store that holds the work on open statements: their lines,
+proposals, decisions and undo list. The ledger leads: once a statement is
+booked and its closing balance agrees, its rows are removed and a per-account
+**bookmark** records how far the account is reconciled (proposal 0005 §11). A plain text **review file** lists every row, the gated ones pre-marked
 `a`; the user settles the rest, and saving the file is the approval. The
 **ledger package**, the only code that imports `beancount`, has two parts: a
 **reader** that yields the corpus, the chart of accounts and the existing

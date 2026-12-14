@@ -41,7 +41,7 @@ program. A run is those commands chained by the driver.
 | 2 | Autobook | `autobook propose FILE…`: the reader loads the ledger and supplies the chart of accounts, the corpus of historical transactions, the existing Autobook IDs and the match candidates. Each statement is admitted whole or not at all, its lines keyed (dedup) and matched against overlapping statements during admission (6.2). The admitted lines are normalised, recognised as trade lines or not (proposal 0005 §18.1: a trade uses the trade screens and never takes part in bill linking), searched for existing entries (`match_existing`), linked to bills, classified, passed through the FX-leg gate, paired as transfers and given a disposition — the match search and bill linking before classification, pairing, side choice and reservations after the gate (6.3, 6.4). The batch gate then decides whether the batch may go on, and the proposals are staged |
 | 3 | Autobook | `autobook review-file`: writes the review file to standard output, with the rows that passed the gates pre-marked `a` and the rest `?` |
 | 4 | Driver and user | The driver decides where the review file lives and opens it in an editor. The user corrects it and saves |
-| 5 | Autobook | `autobook apply --from FILE` (a decision on an `unverified` row is staging-only: an `a` there records a fresh approval and books nothing; `autobook resolve` then validates the existing entry, proposal 0005 §10.4, §18.1): parses the saved file strictly by ID, runs the FX-leg gate on the writer's step 1 snapshot (proposal 0005 §7), and only then records the decisions to staging. Every row marked `a` in the saved file is approved, exactly as shown, and every `m` on a listed candidate — a **chosen match** as proposal 0005 §8.2 defines it: an orphaned row's rebind, a choice under a row the trade screens queued (§18.1), or a §7 FX confirmation (a multi-currency candidate, any row the FX-leg gate holds back, or any line of a multi-currency source account) — approves that match; nothing else is. The writer then books the approved rows into the owned file, reads the ledger back and runs the assertions (6.5) |
+| 5 | Autobook | `autobook apply --from FILE` (a decision on an `unverified` row is staging-only: an `a` there records a fresh approval and books nothing; `autobook resolve` then validates the existing entry, proposal 0005 §10.4, §18.1): parses the saved file strictly by ID, runs the FX-leg gate on the writer's step 1 snapshot (proposal 0005 §7), and only then records the decisions to staging. Every row marked `a` in the saved file is approved, exactly as shown, and every `m` on a listed candidate — a **chosen match** as proposal 0005 §8.2 defines it: a choice under a row the trade screens queued (§18.1), or a §7 FX confirmation (a multi-currency candidate, any row the FX-leg gate holds back, or any line of a multi-currency source account) — approves that match; nothing else is. The writer then books the approved rows into the owned file, reads the ledger back and runs the assertions (6.5) |
 | 6 | Driver | Reads the exit code and the `--json` output, removes the review file, and notifies the user |
 
 Autobook's part is steps 2, 3 and 5. Everything else — where statements come
@@ -356,11 +356,11 @@ whole or not at all.
    declared on the source account and allowed on the other; its postings are in
    whole cents and sum to exactly zero; no posting but the source posting is in
    the source account. For a matched row, the search is run
-   again: exactly one candidate must remain, the row's `matched_entry`, in an account
-   with no orphaned claim. Matched rows, rows the trade screens govern and
+   again: exactly one candidate must remain, the row's `matched_entry`, dated
+   after the account's bookmark. Matched rows, rows the trade screens govern and
    rows the FX-leg gate touches are checked as proposal 0005 §7, §10.3 step 3
-   and §18.1 say instead. A **chosen match** (proposal 0005 §8.2: an orphan
-   rebind, a trade-screen choice or a §7 FX confirmation) is held to the
+   and §18.1 say instead. A **chosen match** (proposal 0005 §8.2: a
+   trade-screen choice, a §7 FX confirmation or a multi-currency match) is held to the
    chosen-match conditions there instead. A row that fails is queued, and the batch goes on without it.
    **A batch with no created rows** (only matched rows) writes nothing: steps
    4 and 5 are skipped, no journal or pre-image is made, and the ledger is
