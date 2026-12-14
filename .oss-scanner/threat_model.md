@@ -749,10 +749,8 @@ the properties a finding breaks.
 - **Only rules produce splits.** kNN and the LLM return one account from the live tree or
   nothing; failing either kNN gate falls through, it never lowers a threshold.
 - **Only the ledger package imports `beancount`; nothing imports `ofxstatement`; nothing
-  imports `gnucash` except the export half of the one-off conversion** of an existing
-  GnuCash book (proposal 0005 §14), which is human-run and outside this model
-  (AGENTS.md, *The ledger-package boundary*). Nothing outside the ledger package parses
-  ledger text.
+  imports `gnucash`** (AGENTS.md, *The ledger-package boundary*). Nothing outside the
+  ledger package parses ledger text.
 - **Nothing personal leaves the machine.** Only a normalised merchant token, the amount,
   the sign and the account list reach a model backend. A remote backend (opt-in; local is
   the default) gets only allowlisted or pack-matched tokens and account indices, never
@@ -830,8 +828,7 @@ In order (chapter 14 §14.3):
 Lower priority: the normaliser's output quality (a bad token falls through to review),
 onboarding's category mapping (the user confirms each line).
 
-Out of scope: the driver and its converters (ofxstatement and its plugins), the one-off
-GnuCash conversion, Beancount, Fava and editors, paperless-ngx, and the model backend
+Out of scope: the driver and its converters (ofxstatement and its plugins), Beancount, Fava and editors, paperless-ngx, and the model backend
 itself (report a bug in them only if Autobook's use of it is what makes it harmful).
 
 ## Known gaps: do not report these on their own
@@ -839,20 +836,12 @@ itself (report a bug in them only if Autobook's use of it is what makes it harmf
 - **Little is built yet.** A patch is reviewed against the design (proposal 0005, as
   chapter 14 models it) and AGENTS.md. *What this project does* says which components
   are built; a finding against a designed-only one is a finding against the design.
-- **GnuCash-era leftovers are historical, do not extend.** Parts of the tree still date
-  from the earlier design (AGENTS.md, chapter 5): the stubs under `src/autobook/book/`
-  (`session`, `exporter`, `applier`, `readback`, `assertions` and `undo`; only `reader`
-  and `identity` there are built to proposal 0005), the tests under `tests/book/` (whose
-  `gnucash` imports waive the linter's ban with `noqa: TID251`,
-  `tests/book/synthetic_book.py:10-11`), the test environment's `book` image, the
-  `applier` nox session and the linter's ban on `gnucash`. The stubs are replaced when
-  the ledger package's writer is built, and the tests, image and session go with the
-  one-off conversion (proposal 0005, *Backward compatibility*; AGENTS.md). A patch that
-  extends a leftover on its old terms is itself a finding; the writer, read-back,
-  assertions and undo are built to proposal 0005 §10.
+- **The writer is not built.** `applier`, `readback`, `assertions` and `undo` under
+  `src/autobook/book/` are stubs (chapter 5); only `reader` and `identity` there are
+  built. The writer, read-back, assertions and undo are built to proposal 0005 §10.
   - The import rule is already enforced, and removing or weakening that is a finding,
     not cleanup: ruff bans `gnucash` and `ofxstatement` across the project
-    (`pyproject.toml:87-94`), and `tests/test_import_boundary.py` confines `beancount`
+    (`pyproject.toml`), and `tests/test_import_boundary.py` confines `beancount`
     to `src/autobook/book/` and fails on either banned import in `src/`.
 - **A model or kNN can propose the wrong account.** Expected; abstention and review exist
   because of it. In scope: a wrong proposal reaching the ledger without review, or a gate
@@ -928,8 +917,7 @@ paperless-ngx 3.3.0 in the test environment (`testenv/`, Docker, no outbound net
 and CI runs it in its own workflow (AGENTS.md, *Live-paperless tests*). A change to the
 paperless client is exercised against a real paperless only there; a green `gate` alone
 does not show it. A real ledger is opened only by a human, never by a test. Test data is
-synthetic: no real statements, memos, IBANs or ledger transactions in fixtures. The
-`applier` session is a leftover (see *Known gaps*); do not run it for new work.
+synthetic: no real statements, memos, IBANs or ledger transactions in fixtures.
 
 ## How we rate severity
 
@@ -1031,7 +1019,7 @@ that their financial data stays on their machine.
     the user's own configuration, run by design (*Where untrusted input enters*, item
     4);
   - `beancount` is imported outside the ledger package, `ofxstatement` is imported
-    anywhere, or `gnucash` anywhere but the export half of the one-off conversion;
+    anywhere, or `gnucash` anywhere;
   - Autobook starts a program other than `secret-tool lookup` (an editor, a converter,
     or a program Beancount's loader would run for a ledger file, such as `gpg` for an
     encrypted include). A program that a plugin the user's main file names starts when

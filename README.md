@@ -26,8 +26,7 @@ that; the rest stays with the user.
 > [`docs/design/architecture/`](docs/design/architecture/README.md). 0005 and
 > 0002 are drafts; 0004 is accepted.
 >
-> Autobook was first designed for GnuCash. Proposal 0005 replaces that design;
-> parts of the test scaffolding still date from it.
+> Autobook was first designed for GnuCash. Proposal 0005 replaces that design.
 
 ## How it works
 
@@ -120,13 +119,10 @@ opening a pull request. Individual sessions:
 ```bash
 nox -s fmt lint types test typos docs
 nox -s live       # paperless-ngx tests, in the Docker test environment (testenv/)
-nox -s applier    # GnuCash-era tests, same environment; see below
 ```
 
-Under proposal 0005 the ledger tests run in the gate, against synthetic ledgers
-in temporary directories. The `applier` session and the test environment's
-GnuCash image date from the earlier design. They remain for the one-off
-conversion of a GnuCash book and are removed with it.
+The ledger tests run in the gate, against synthetic ledgers in temporary
+directories.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the pull-request requirements (a
 linked issue and a DCO sign-off on every commit) and [AGENTS.md](AGENTS.md) for

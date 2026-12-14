@@ -24,7 +24,7 @@ matters more than any individual decision.
 
 ## The execution order
 
-Milestone IDs are those of the proposals: 0005's B0 and B1, the step numbers
+Milestone IDs are those of the proposals: 0005's B0, the step numbers
 2–9 it keeps from the earlier order, 0002's D2–D4 and 0004's R1–R2. They are
 referenced elsewhere; the table lists them in the order they are built. The
 step numbers are kept, with gaps, because the tracker's issues are named after
@@ -42,8 +42,7 @@ are the contracts between the ledger package and the rest (section 5.1).
 | Order | # | Milestone | Proves / retires | Status |
 |-------|---|-----------|------------------|--------|
 | 1 | B0 | Spikes, recorded as tests (the licence was changed beforehand, [ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)): a reader that emits `coa` and `corpus` from a synthetic ledger; content-hash stability; the root-name options check; what Fava and common editors do when the owned file is replaced under them; cost and price postings (exact weights, stable hashes, lots named through the ledger's booking) | The facts the write path rests on | done, apart from VS Code, which is checked by hand: the reader emits `coa` (version 2) and `corpus`; the content hash; the root-name options check; what Fava, vim and nano do when the owned file is replaced (ch.10); cost and price postings (`tests/ledger/test_cost_price.py`) |
-| 2 | B1 | Conversion of the GnuCash book (proposal 0005 §14): a full export, a writer that turns it into ledger files, a reviewed decision file, mechanical verification (every transaction and posting compared by GUID, plus counts and balances) | The converted ledger equals the book. **Decision point: proposal 0005 is accepted or reworked.** | planned — human-run, attended |
-| 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest harness. The `corpus` contract is unchanged, so this can run on a corpus from the GnuCash export and need not wait for B1 | **The premise**: mined rules decide the head at measured held-out precision, and history is dense and consistent enough for kNN (k-nearest-neighbour) to abstain reliably on the **residual** the rules leave, measured on novel memos. No writes, no LLM (large language model). **Decision point; proposal 0004 is accepted or reworked on this result.** | partly built. Implemented, with tests: the `corpus` contract (parse and serialise), the normaliser with its profiles, the kNN index with both gates, rule mining (R1: creditor-ID and merchant-pattern candidates, held-out scoring), and the rolling-origin backtest with method `rule`, the kNN and token-Bayes results on the residual the rules leave, the token-Bayes control and the novel-stratum sweep, run as `autobook trial backtest` (or `python -m autobook.pipeline.trial backtest`); the reader that produces a corpus from a ledger (B0); and `autobook export`, which prints it (section 5.5). Not yet built: `autobook trial mine` and the candidate file (R2, #179). The tests use synthetic corpora and ledgers. The report on real history is recorded in [proposal 0004, *R1 result*](../proposals/accepted/0004-rules-first-mined-from-history.md#r1-result) (#181): mined rules decide 28.0 % of 21,310 held-out rows at 99.4 % precision, and kNN abstains reliably on the residual (97.3 % precision on 20.0 % of its novel rows, gates 0.4/0.9). **Decision: proceed**; proposal 0004 is accepted. |
+| 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest harness. The corpus is exported from the existing ledger (proposal 0005 §14) | **The premise**: mined rules decide the head at measured held-out precision, and history is dense and consistent enough for kNN (k-nearest-neighbour) to abstain reliably on the **residual** the rules leave, measured on novel memos. No writes, no LLM (large language model). **Decision point; proposal 0004 is accepted or reworked on this result.** | partly built. Implemented, with tests: the `corpus` contract (parse and serialise), the normaliser with its profiles, the kNN index with both gates, rule mining (R1: creditor-ID and merchant-pattern candidates, held-out scoring), and the rolling-origin backtest with method `rule`, the kNN and token-Bayes results on the residual the rules leave, the token-Bayes control and the novel-stratum sweep, run as `autobook trial backtest` (or `python -m autobook.pipeline.trial backtest`); the reader that produces a corpus from a ledger (B0); and `autobook export`, which prints it (section 5.5). Not yet built: `autobook trial mine` and the candidate file (R2, #179). The tests use synthetic corpora and ledgers. The report on real history is recorded in [proposal 0004, *R1 result*](../proposals/accepted/0004-rules-first-mined-from-history.md#r1-result) (#181): mined rules decide 28.0 % of 21,310 held-out rows at 99.4 % precision, and kNN abstains reliably on the residual (97.3 % precision on 20.0 % of its novel rows, gates 0.4/0.9). **Decision: proceed**; proposal 0004 is accepted. |
 | 4 | D0 + D2 | Paperless spikes for bills, then the linkage backtest | **The second premise**: linked bills resolve a meaningful share of the residual. Read-only. **Decision point** for D3 and D4; **proposal 0002 is accepted or revised on this report.** | done. Built, with tests on synthetic data: the read-only paperless client, the bill matcher and the linkage report (`python -m autobook.pipeline.trial linkage`), whose residual is the kNN's abstentions, not yet the full cascade's. The D0 checks and the report on real data are recorded in [proposal 0002, *D2 result*](../proposals/draft/0002-document-driven-booking-via-paperless.md#d2-result) (#182): 163 of the 13,438 rows the kNN abstains on gain a linked bill (1.2 %; 3.2 % from 2024, where bills are densest), a share bounded by how many payments in a private book have a bill. The share is small, so proposal 0002 is revised on it: **Decision: keep D3; defer D4** until there is meaningful demand for document-keyed rules. Accepting proposal 0002 is a separate step |
 | 5 | 3 | OFX input, admission, staging, dedup | Statements become staged lines with stable keys; a bad statement is rejected whole | planned |
 | 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules. S1 waits for step 4 (order 7) | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | planned |
@@ -56,9 +55,12 @@ are the contracts between the ledger package and the rest (section 5.1).
 | 13 | 8 | LLM tail, LLM rule drafting, thresholds on evidence | Thresholds lowered on evidence: more rows pre-marked `a` at measured precision | planned |
 | 14 | 9 | Category indirection, packs, packaging | Usable by other people who keep a Beancount ledger | planned |
 
-B1, step 2 and D2 are the **decision points**: if the conversion does not
-reproduce the book, or either premise fails, the design changes before more is
-built on it. Proposal 0005 is accepted when B0 and B1 have reported.
+Step 2 and D2 are the **decision points**: if either premise fails, the design
+changes before more is built on it. Proposal 0005 is accepted when B0 and step 2
+have reported.
+
+Order 2 was B1, the conversion of a GnuCash book, which is dropped: Autobook
+books into an existing ledger (proposal 0005 §14). The other numbers stay.
 
 Dropped from the earlier order: step 0's GnuCash spikes, step 1 (Scheduled
 Transactions; Beancount has none, and recurring debits are ordinary rule
@@ -70,9 +72,8 @@ statement files and on setting a document link no longer apply.
 
 **Tests.** Everything runs in `nox -s gate` against synthetic ledgers in
 temporary directories, on every supported Python version. The Docker test
-environment keeps paperless; its GnuCash image stays only for the export half
-of the conversion and is removed with it. A real ledger, or a copy of one, is
-opened only by a human, attended.
+environment is for paperless alone. A real ledger, or a copy of one, is opened
+only by a human, attended.
 
 ## Why this order
 
@@ -87,18 +88,15 @@ volume (proposal 0004).
 
 Some things keep their place for reasons that are not preference:
 
-- **B0 and B1 come first.** The licence under which code that imports
-  `beancount` can be distributed is already settled (ADR-0005, accepted on its
-  own). B0 records as tests the facts the write path rests on. B1 produces the ledger everything else reads: for the
-  author, the booking history that rule mining and kNN learn from comes from
-  the converted book. If the conversion cannot be verified, proposal 0005 is
-  reworked, not patched.
-- **Step 2 follows at once, and need not wait for B1.** It is the only step that
-  can invalidate the classification design rather than delay it: if history is
-  too sparse or inconsistent for kNN to abstain reliably, the answer is a
-  different design, not a lower threshold. It produces a backtest report over
-  real history with no review file and no writes, so it costs the "try it
-  early" goal nothing. D2 follows for the same reason.
+- **B0 comes first.** The licence under which code that imports `beancount` can
+  be distributed is already settled (ADR-0005, accepted on its own). B0 records
+  as tests the facts the write path rests on.
+- **Step 2 follows at once.** It is the only step that can invalidate the
+  classification design rather than delay it: if history is too sparse or
+  inconsistent for kNN to abstain reliably, the answer is a different design, not
+  a lower threshold. It produces a backtest report over the existing ledger's
+  history with no review file and no writes, so it costs the "try it early" goal
+  nothing. D2 follows for the same reason.
 - **Step 4 comes before step 5.** A writer without the correlation pass
   double-books every transfer between the user's own accounts.
 - **S2 and FX come after the writer.** Both widen what it writes (costs, lots,

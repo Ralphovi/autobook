@@ -42,9 +42,6 @@ See [`diagrams/c4-context.mermaid`](diagrams/c4-context.mermaid) for the diagram
   allowlisted merchant token, account indices, an amount and a sign.
 - Credentials come from the **Secret Service**; shared **rule packs** come from
   a separate repository and carry no personal data.
-- **GnuCash** is not a neighbour of the running system. The author's GnuCash
-  book is the source of a one-off conversion into a ledger, done by a tool
-  beside Autobook; afterwards the book is a read-only archive.
 
 ## 3.2 External interfaces
 
@@ -59,7 +56,6 @@ See [`diagrams/c4-context.mermaid`](diagrams/c4-context.mermaid) for the diagram
 | Model backend | Request/response | Normalised merchant token, amount, sign, live account list as numeric indices | Optional; local by default. A remote backend is opt-in and gets only tokens that match a rule-pack entry or the user's allowlist; account names never leave the machine (section 8.5). Output validated against the ledger's live account list |
 | Secret Service | Read | paperless token, model API key, credentials of a PostgreSQL staging store where one is configured | Never in config files or the repository |
 | Rule packs | Read | Pattern → semantic category, ambiguity flags | Separate repository; pinned or signed; validated against local history before enabling |
-| GnuCash book | Read once, by the conversion tool, not by Autobook | The whole book, exported to JSON and turned into ledger files | One-off and attended (proposal 0005 §14). The conversion tool is the only code that imports `gnucash` |
 
 ## 3.3 What is explicitly out of context
 

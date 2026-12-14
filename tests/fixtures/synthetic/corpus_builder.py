@@ -1,9 +1,7 @@
 """Seeded builder for a synthetic ``corpus`` contract object.
 
 Every merchant, memo and amount is invented (see README.md). Amounts are integer
-cents. The account tree is the one `tests/book/synthetic_book.py` builds, written
-here as component tuples because that module imports `gnucash` and cannot be
-loaded on the host.
+cents. Accounts are written as component tuples.
 """
 
 from __future__ import annotations

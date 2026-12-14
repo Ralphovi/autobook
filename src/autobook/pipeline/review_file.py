@@ -10,7 +10,7 @@ feeds it what staging holds today and records the review; ``autobook review-file
 it. Nothing writes a gate result to staging yet, and correlation is not built, so every
 row the command shows is ``?``.
 
-Pipeline module: must never import `gnucash`.
+Pipeline module: must never import `beancount`.
 """
 
 from __future__ import annotations

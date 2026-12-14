@@ -12,11 +12,9 @@ there because the failure it prevents is invisible.
 
 **The design is [proposal 0005](docs/design/proposals/draft/0005-beancount-ledger.md):**
 Autobook is handed OFX statements and books them into a Beancount v3 plain-text
-ledger. It replaces the earlier GnuCash design. The proposal is a draft, and
-parts of the tree still date from the GnuCash design: the stubs under
-`src/autobook/book/`, the tests under `tests/book/`, the test environment's
-`book` image, the `applier` nox session, and the linter's ban on `gnucash`. Do
-not extend those. New ledger code follows the rules below.
+ledger. It replaces the earlier GnuCash design. The proposal is a draft, and the
+writer is not built yet: its modules under `src/autobook/book/` are stubs.
+New ledger code follows the rules below.
 
 ## Worktree discipline
 
@@ -62,16 +60,11 @@ not extend those. New ledger code follows the rules below.
   environment** (`testenv/`, Docker): paperless-ngx 3.3.0 on an internal
   network with no outbound access. They are not part of `gate`; CI runs them in
   the `testenv` workflow.
-- **GnuCash-era tests (`nox -s applier`)** run in the same environment, against
-  its GnuCash 5.14 image. They remain only for the one-off conversion of a
-  GnuCash book (proposal 0005 §14) and are removed with it. Nothing new belongs
-  there except the conversion's export half.
 - **Unattended runs only touch synthetic ledgers (MUST).** CI and the PDCA
-  driver run ledger, conversion and paperless tests only against ledgers and
-  books the tests build and the documents `testenv/seed/` creates. A real
-  ledger or a real GnuCash book, or a copy of one, is opened only by a human,
-  attended — and never mounted into the test environment. A test fixture never
-  contains a real transaction.
+  driver run ledger and paperless tests only against ledgers the tests build and
+  the documents `testenv/seed/` creates. A real ledger, or a copy of one, is
+  opened only by a human, attended — and never mounted into the test
+  environment. A test fixture never contains a real transaction.
 
 If a tool the gate needs is not installed, the session warns and skips. Never
 report a skipped step as having run.
@@ -86,7 +79,7 @@ a plan or brief that adds one says how it reaches each (#53).
 |---|---|---|
 | `nox -s gate` (CI job `gate`) | lint, types, the pipeline and ledger tests | `pip install -e .` in nox's venv |
 | CI `test-matrix` (Python 3.11–3.14) | the pipeline and ledger tests | `pip install -e .` in nox's venv, per interpreter |
-| the test environment (`testenv/`, CI workflow `testenv`) | paperless and GnuCash-era tests | the `book` image's venv, built from the tree's `pyproject.toml` (`testenv/book/Dockerfile`) |
+| the test environment (`testenv/`, CI workflow `testenv`) | paperless tests | the `book` image's venv, built from the tree's `pyproject.toml` (`testenv/book/Dockerfile`) |
 | the PDCA instance (Ralphovi/autobook-pdca) | the bundle's tests, on the host | the instance `.venv`, synced from the worktree's `pyproject.toml` before each check |
 
 pytest imports **every** test module before it filters by marker. So a test module that
@@ -96,8 +89,7 @@ never the `dev` extra: test modules must not import a dev-only tool. The one for
 is a module that starts with `pytest.importorskip(...)` for a test-only tool the nox test
 sessions install (`TEST_DEPS` in `noxfile.py`); it is skipped, with the reason shown,
 wherever the tool is missing. Fava is the only such tool (`tests/ledger/test_fava.py`). `beancount` is an
-ordinary dependency and reaches all four. `python3-gnucash` is a system package, is needed
-only by the conversion's export half, and stays out of `pyproject.toml`.
+ordinary dependency and reaches all four.
 
 ## The ledger-package boundary is load-bearing
 
@@ -118,8 +110,7 @@ rule about writing in one place.
 - **Nothing imports `ofxstatement`.** Autobook is handed OFX files; it does not
   run the converter. This is also a licence rule (see *Dependencies and
   licence*).
-- **Nothing imports `gnucash`**, except the export half of the one-off
-  conversion tool.
+- **Nothing imports `gnucash`.**
 - **Nothing outside the ledger package parses ledger text.** Assertions,
   idempotency checks and balance checks go through the reader.
 - The contracts (`corpus`, `coa`, `existing`, `apply-in`, `apply-out`) are typed
@@ -143,7 +134,10 @@ one does not produce an error — it produces a wrong ledger.
   Never write `open`, `close`, `balance`, `pad`, `price`, `commodity`, `plugin`
   or `include`, and never edit any other file. The one exception is the owned
   file's header, where `autobook init` copies the main file's five root-name
-  options, because an included file does not inherit them.
+  options, because an included file does not inherit them; and the
+  **bookmark**: one `custom "autobook-reconciled"` directive per account and
+  currency when a statement completes (proposal 0005 §11.3). No other
+  `custom` directive.
 - **Never create accounts.** That is: never write `open` or `close`. A chart of
   accounts encodes how someone thinks about their money and may map to tax
   categories an accountant specified. An account under the wrong root does not
@@ -222,7 +216,7 @@ one does not produce an error — it produces a wrong ledger.
   read-back finds its proposal ID exactly once with the approved date, accounts,
   and each posting's amount and currency. A matched row wrote nothing, so its ID is not looked for: its
   search, run again, must find exactly one candidate and it must be the recorded
-  entry — except for a row the user rebound or whose match the user chose
+  entry — except for a row whose match the user chose
   (proposal 0005 §8.2, §18.1), whose recorded entry must pass the full
   predicate, unclaimed, but need not be the only candidate. The search runs at proposal, again at apply, and again in the
   read-back.
@@ -318,20 +312,51 @@ one does not produce an error — it produces a wrong ledger.
   that is a displaced save the owned file does not contain.
 - **A batch with only matched rows writes nothing.** No render, no exchange,
   no journal, no pre-image; it is validated against the unchanged load.
-- **A claim outlives an edit.** If a matched hand-written entry's hash is no
-  longer in the ledger, its claim becomes an orphaned claim, and matching is
-  paused for that whole source account: every line that would match there is
-  queued until the user resolves the orphan. Autobook cannot tell which entry
-  the edited one is, so blocking only the old amount and date is not enough. Dropping the claim would
-  let two payments become one entry. The user resolves it in the review file:
-  `m` on exactly one listed candidate (an entry that passes the full match
-  predicate, identified by its content-hash prefix) rebinds the row after
-  `decide` re-runs the predicate under the lock; `x` on the row releases the
-  claim and rejects it. Never rebind to an entry the search would not match.
-  A rebind stores the entry's canonical identity, as an ordinary match does
-  (`autobook-id` if present, else content hash); the hash prefix only selects. A
-  rebound row (`match_source = rebound`) must pass the predicate, unclaimed,
-  at apply and in the read-back, rather than be the only candidate.
+- **The ledger leads; staging is working state** (proposal 0005 §11). Staging
+  holds open statements only. A statement **completes** when every line of it
+  is `applied` (created or matched) and step 7 has asserted its closing
+  balance — a statement without one completes with the next statement whose
+  balance is asserted over its days — and statements of an account complete
+  in date order. In the same staging transaction its rows are removed and the
+  account's **bookmark** is written to the owned file and read back before
+  the rows go; nothing reads a completed statement's rows again, and no log
+  of them is kept. Never let a statement complete with a
+  line queued, skipped, rejected or out of scope: the bank shows a movement
+  the ledger must account for.
+- **Bookmarks live in the ledger.** Per statement account and currency, a
+  `custom "autobook-reconciled"` directive: the date through which the
+  account is reconciled, the bank's balance then, and the ledger's balance
+  and in-transit postings as metadata. The newest valid one counts. Beancount
+  checks nothing about a `custom` directive's account, so the reader
+  validates every one (configured statement account, open, currency allowed,
+  whole cents, metadata well formed); an invalid or conflicting one does not
+  count and is reported. Never write a `balance` instead.
+  It stands in for the removed statements in admission and step 7. A
+  statement wholly before it is reported as already reconciled and stages
+  nothing; one that straddles it stages only its lines after it. An
+  account's **first** statement is rejected at admission if its opening
+  balance (closing balance minus its lines) disagrees with the ledger's
+  balance the day before it starts. **An entry
+  dated on or before an account's bookmark is never a new match candidate**
+  there. Every run compares the ledger's balance on the bookmark's date with
+  the recorded one and reports a change, never repairs it. The ledger's
+  bookmark is the earliest of all statement accounts' bookmarks; cash
+  accounts (`cash_accounts`) have none and do not count, and an account
+  closed at or before its bookmark stops counting.
+- **Every posting in a statement account is evidenced by a statement line.**
+  A posting the user wrote whose line has not arrived is unevidenced, and so
+  is an entry whose postings in the account net to zero. While one exists in
+  a statement's period, step 7 defers its closing balance and reports each,
+  **even when the balance agrees**: a balance cannot see two invented entries
+  that cancel. Completion is checked posting by posting, never on the total
+  alone.
+- **A changed matched entry is searched again, never rebound.** If a matched
+  entry's hash is no longer in the ledger while its statement is open, the
+  row returns to `pending` with a new revision and its claim goes; the next
+  `propose` searches again. A doubled or missing booking that this leaves
+  stops the statement from completing, because its closing balance cannot be
+  asserted. Once the statement has completed, an edit is the user's and the
+  bookmark check reports it.
 - **A created row never posts back to its source account.** Its destination,
   and every split posting except the source posting, is another account; the
   parser rejects such an edit (exit 5), a classifier proposing it is queued,
@@ -451,7 +476,9 @@ one does not produce an error — it produces a wrong ledger.
   that staging holds as applied and the ledger no longer contains was removed
   by someone. Report it. Apply reads a row's staged status before recording
   the file's decisions, so such a row is excluded also when a saved review
-  file marks it `a` again. Every created row is searched again in its source
+  file marks it `a` again; the row returns to `pending` with a new revision
+  and its statement cannot complete until it is booked again from a new
+  review. Every created row is searched again in its source
   account at apply, so an entry booked by hand after the proposal queues the
   row instead of being duplicated (trade-screen rows: proposal 0005 §18.1).
 - **Undo is narrow.** Undo removes an entry only if its `autobook-id` is the
@@ -467,7 +494,8 @@ one does not produce an error — it produces a wrong ledger.
   `unverified` or `applied`) still has a `matched_entry` equal
   to a proposal ID it would remove (a transfer's second side); that row is
   undone or rejected first. Undoing a matched row releases its claim
-  (`matched_entry` moves to the audit-only `released_entry`).
+  (`matched_entry` is cleared). Only rows of open statements can be undone;
+  a completed statement is corrected in the ledger by hand.
 - **A refusal writes nothing.** The batch gate, the version gate and an
   unwritable ledger leave every ledger file byte-identical. Proposals stay
   pending. Exit with the documented code and the reason; the driver notifies.
@@ -504,7 +532,8 @@ one does not produce an error — it produces a wrong ledger.
   memo pattern, kNN or the LLM; only a creditor-ID rule or a qualifying
   document-keyed rule, both above the flag, may decide it.
 - **Splits are rules-tier only.** kNN and the LLM may only ever return a *single*
-  destination account. The corpus stays two-posting-only, and a model guessing at
+  destination account. A split the user types in the review file is a
+  decision, not a proposal, and never enters the corpus. The corpus stays two-posting-only, and a model guessing at
   split ratios inside a ledger is precisely the confident wrongness the
   abstention design exists to prevent.
 - **Abstention is a feature, not a failure.** Both gates — nearest-neighbour
@@ -526,7 +555,9 @@ one does not produce an error — it produces a wrong ledger.
   a threshold pre-mark LLM rows.
 - **Provenance tagging is structural.** Every corpus row is `observed` or
   `corrected`: the ledger reader yields only `observed` rows, and `corrected` rows
-  come from staging. Synthetic rows must not be able to enter the index.
+  come from staging, so they exist only while their statement is open; after
+  that the ledger's entry, as the user left it, is the `observed` row.
+  Synthetic rows must not be able to enter the index.
 - **Normalisation lives in the pipeline**, never in an ofxstatement plugin or
   the driver. They convert formats and hand over the raw memo unmodified. Normalisation is the thing
   that gets tuned most; it must be changeable and re-backtestable in one place.
@@ -597,9 +628,14 @@ hands over OFX files.
   its currency, and a split row shows every posting it will book, with the sign
   it gets in the ledger, each on a line carrying the row's ID and a posting
   number, the source posting included. Destination accounts may be
-  changed and are checked against the live chart of accounts; amounts and the
-  source account may not, nor the clearing destination of a recognised trade
-  line (an edit of it aborts the parse, exit 5, proposal 0005 §18.1).
+  changed and are checked against the live chart of accounts; the source
+  posting's account and amount may not, nor the row's date or currency, nor
+  the clearing destination of a recognised trade line (an edit of it aborts
+  the parse, exit 5, proposal 0005 §18.1). **A split the user writes** is the
+  one place destination amounts may be typed (proposal 0005 §12): at least
+  two non-zero parts in whole cents, in the row's currency, summing **exactly**
+  to minus the source posting, checked by Autobook in integer cents; anything
+  else aborts the parse. A `previous_split` offer is never pre-marked.
 - **Parse by ID, never by position.** Reordering, deleting, or sorting the review
   file must not misalign rows. An unknown ID is an error, not a guess; so is
   an ID that appears twice.
@@ -668,6 +704,11 @@ When a defect class recurs, it graduates to a gate and drops out of review scope
   statement; a rejection without a recorded reason; a statement "repaired"
   instead of rejected; the same file admitted twice; a rejected file refused on its checksum
   without being checked again.
+- *Ledger leads*: a statement completed with a line not `applied`, with an
+  unevidenced posting in its period, or with its closing balance deferred; a completed statement's rows read after
+  completion or kept as a log; an entry on or before an account's bookmark
+  offered as a new match candidate; a bookmark repaired instead of reported;
+  a cash account bookmarked or reconciled.
 - *Idempotency*: a path that can create an entry twice after a crash between
   "file replaced" and "marked applied"; an interrupted batch marked applied
   because its IDs are in the ledger, without the journal's read-back and
@@ -687,7 +728,7 @@ When a defect class recurs, it graduates to a gate and drops out of review scope
   twice); a matched entry identified by file
   and line.
 - *Boundary*: `beancount` imported outside the ledger package; `ofxstatement`
-  or `gnucash` imported anywhere but the conversion's export half; ledger text
+  or `gnucash` imported anywhere; ledger text
   parsed outside the ledger package; Autobook starting an editor, the
   converter or any other program (the one `secret-tool lookup` that reads its
   own credential excepted, *The ledger-package boundary*).

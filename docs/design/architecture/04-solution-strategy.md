@@ -54,8 +54,12 @@ pairs up transfers between the user's own accounts, links bills, and proposes an
 account for each remaining row — from a rule if one fires, from the user's own
 history if the nearest neighbours are both close and in agreement, from a
 constrained model call otherwise, or not at all. Everything lands in a
-**staging** store that is the audit trail, the correction corpus and the undo
-list. A plain text **review file** lists every row, the gated ones pre-marked
+**staging** store that holds the work on open statements: their lines,
+proposals, decisions and undo list. The ledger leads: once a statement is
+booked and its closing balance agrees, Autobook appends a per-account
+**bookmark** to the ledger (a `custom "autobook-reconciled"` directive) saying
+how far the account is reconciled, and removes the statement's rows
+(proposal 0005 §11). A plain text **review file** lists every row, the gated ones pre-marked
 `a`; the user settles the rest, and saving the file is the approval. The
 **ledger package**, the only code that imports `beancount`, has two parts: a
 **reader** that yields the corpus, the chart of accounts and the existing
@@ -70,17 +74,16 @@ ledger file with what it read before it replaces anything.
 
 **Settle the ground first.** The licence change (ADR-0005) and a handful of
 spikes about Beancount's behaviour, recorded as tests, come before anything
-else (milestone B0); then the one-off conversion of the author's GnuCash book
-(B1), which is also the point where proposal 0005 is accepted or reworked.
+else (milestone B0). With the premise test below (step 2), that is the point
+where proposal 0005 is accepted or reworked.
 
 **Test the premise before building on it.** The design's central bet is that
 rules mined from a user's own history decide the bulk of the lines at measured
 precision, and that the history is dense and consistent enough for
 nearest-neighbour classification to abstain reliably on the rest. The
 corpus, rule mining and backtest answer that question with no writes and no
-LLM; if the answer is no, the design changes rather than a threshold. Because
-the corpus contract did not change, this can run on a corpus exported from the
-GnuCash book and need not wait for the conversion. Proposal 0002 adds a second
+LLM; if the answer is no, the design changes rather than a threshold. It runs
+on the corpus exported from the existing ledger. Proposal 0002 adds a second
 premise test of the same kind (does bill linking shrink the residual?) before
 any document write path is built.
 

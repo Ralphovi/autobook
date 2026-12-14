@@ -27,7 +27,7 @@ that opens a network connection. What it holds to:
   raised outside the handler that caught the cause, so none of them chains to an
   exception that holds such a value (``__cause__`` and ``__context__`` are None).
 
-Pipeline module: must never import `gnucash`.
+Pipeline module: must never import `beancount`.
 """
 
 from __future__ import annotations

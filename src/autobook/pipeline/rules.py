@@ -73,7 +73,7 @@ Rules, tokens, creditor IDs, accounts and amounts are personal data (ch.8 sectio
 none of them is in an error message or in the ``repr`` of anything here. A rule's ``id`` is
 how a rule is named.
 
-Pipeline module: must never import `gnucash` or `beancount`.
+Pipeline module: must never import `beancount`.
 """
 
 from __future__ import annotations

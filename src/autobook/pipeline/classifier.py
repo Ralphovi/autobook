@@ -15,7 +15,7 @@ normaliser version. Refusal is an error (:class:`KnnError`), never a silent skip
 The cascade that puts this tier below the rules is
 :func:`autobook.pipeline.rules.classify`, which takes a :class:`KnnResult`.
 
-Pipeline module: must never import `gnucash`.
+Pipeline module: must never import `beancount`.
 """
 
 from __future__ import annotations

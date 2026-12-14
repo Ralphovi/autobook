@@ -2,7 +2,7 @@
 # Autobook's throwaway test environment (testenv/README.md). Synthetic data only.
 #
 #   testenv/run up              build, start and seed (idempotent; waits until ready)
-#   testenv/run test [pytest…]  run pytest inside the `book` container (-m "applier or live_paperless" unless given)
+#   testenv/run test [pytest…]  run pytest inside the `book` container (-m live_paperless unless given)
 #   testenv/run down            stop and delete everything, volumes included
 #   testenv/run shell           a shell in the `book` container
 #
@@ -18,14 +18,13 @@ compose=(docker compose -f "$here/compose.yaml" -p "${AUTOBOOK_TESTENV_PROJECT:-
 case "${1:-}" in
   up)
     "${compose[@]}" build -q book seed
-    "${compose[@]}" up -d --wait book bookdb paperless
+    "${compose[@]}" up -d --wait book paperless
     "${compose[@]}" run --rm seed
     ;;
   test)
     shift
-    # Keep the marker filter unless the caller chose one: the pipeline tests assert that
-    # `gnucash` is never imported, which only holds in a process without book tests.
-    case " $* " in *" -m "*) ;; *) set -- -m "applier or live_paperless" "$@" ;; esac
+    # Keep the marker filter unless the caller chose one: only the live tests need this stack.
+    case " $* " in *" -m "*) ;; *) set -- -m live_paperless "$@" ;; esac
     "${compose[@]}" exec -T book \
       python3 -m pytest -p no:cacheprovider -o addopts="-ra --strict-markers" "$@"
     ;;
