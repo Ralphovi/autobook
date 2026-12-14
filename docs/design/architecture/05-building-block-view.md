@@ -1251,7 +1251,7 @@ Nothing else reaches the ledger.
 
 The file is parsed back **by ID, never by position**, strictly: an unknown ID,
 an unknown status character, an account that is not open in the ledger or an
-amount or currency that differs from staging aborts the whole parse with a line number. A split row's posting lines, the source posting first, carry the row's ID and a posting number; destination accounts may be changed and are checked against the live chart of accounts, amounts may not
+amount or currency that differs from staging aborts the whole parse with a line number. A split row's posting lines, the source posting first, carry the row's ID and a posting number; destination accounts may be changed and are checked against the live chart of accounts, the amounts of a split a rule proposed may not: a split with other amounts or parts is one the user writes
 (exit code 5) and applies nothing. A row with a weak bill match carries a hint
 line, nothing more. What was proposed and what was saved are both recorded per
 row; corrections are recorded as `corrected` corpus rows. `autobook decide`
@@ -1364,6 +1364,17 @@ refusal and `--check` leave the store byte-identical.
   is a create to the typed account, never a confirm of the match the review proposed
   (the specification, C129), and that account must be open on the row's date and allow
   its currency (L1).
+- A **split the user writes** (proposal 0005 section 12) is `(split)` in a row's account
+  column with posting lines that are not a proposed split's as staged: the `.0` source
+  posting exactly as staged, then two parts or more numbered without gaps, each a
+  non-zero amount in whole cents in the row's currency, to an account of the chart that
+  is neither the source account nor under Equity, summing to exactly minus the source
+  posting in integer cents. Only a row offered `full` or `no_chosen_match` that is no
+  trade line may have one, and never with a match. `a` records its parts in
+  `approved_splits`.
+- A create marked `a` whose source account the ledger has since closed, or whose `open`
+  no longer names the row's currency, is queued, not approved: the file cannot change the
+  source account, so it refuses nothing.
 - A `match` that re-asserts the match the review held (`held_match` `chosen` or
   `rebound`: the pre-marked `m`, or a held match) is refused (exit 5) unless the row is
   still `approved` and holds that match (G2): an older review never overrides a later
@@ -1410,6 +1421,9 @@ without a leading zero. Accounts, IDs, dates and amounts are compared byte for b
   row. A review written from staging ran no search, so `a` on an account typed over there
   is recorded as usual; proposal 0005 section 10.3 has `apply`, not built yet, search the
   destination again.
+- A split the user writes leaves `disposition` and `method` as `propose` wrote them;
+  `create_split` and `user_split` (proposal 0005 section 12) need a staging migration,
+  since `method` allows neither.
 - The refusal while a batch journal exists (exit 4) comes with the journal (#38), and the
   privacy check of the file handed back (proposal 0005 section 12) is not built: the file
   is read plainly.

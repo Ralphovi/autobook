@@ -85,6 +85,12 @@ _STATUSES: Final[dict[str, str]] = {
 }
 # The offers under which `a` creates, so a typed-over destination can change the searches.
 _CREATING: Final = ("full", "fx_confirmation", "no_chosen_match")
+# The offers under which the user may write a split: not a match, not FX-gated (proposal
+# 0005 section 12, *A split the user writes*).
+_WRITABLE: Final = ("full", "no_chosen_match")
+# A part of a split the user writes: a whole number of cents, two decimals, as `_money`
+# writes it; the parser re-renders it to refuse every other spelling.
+_PART: Final = re.compile(r"(-?)([0-9]{1,15}),([0-9]{2}) (\S+)")
 
 
 class Refusal(ValueError):
@@ -398,14 +404,18 @@ class _Chart:
         # The user's own accounts, whose postings are searched as transfers.
         self.own = {a.path for a in coa.accounts if a.root in ("assets", "liabilities")}
 
-    def bookable(self, account: Account, row: StagedRow) -> str | None:
-        """Why the row cannot book a posting to ``account``, or None."""
+    def bookable(
+        self, account: Account, row: StagedRow, *, declared: bool = False
+    ) -> str | None:
+        """Why the row cannot book a posting to ``account``, or None. ``declared``: the
+        account's `open` must name the row's currency; one that names none allows it
+        only where ``declared`` is false (AGENTS.md, *The currency is read*)."""
         entry = self.accounts.get(account)
         if entry is None:
             return "no such account in the ledger"
         if row.date < entry.open or (entry.close is not None and row.date > entry.close):
             return "the account is not open on the row's date"
-        if entry.currencies and row.currency not in entry.currencies:
+        if (entry.currencies or declared) and row.currency not in entry.currencies:
             return "the account does not allow the row's currency"
         return None
 
@@ -459,9 +469,9 @@ def _source_as_destination(
 
 def _destinations(
     chart: _Chart, row: StagedRow, block: _Block, offer: str
-) -> tuple[Account | None, tuple[SplitPosting, ...], bool]:
+) -> tuple[Account | None, tuple[SplitPosting, ...], bool, bool]:
     """The row line and its split posting lines against staging: the saved destination,
-    or split, and whether it was typed over."""
+    or split, whether it was typed over, and whether the split is one the user wrote."""
     line = block.row
     assert line is not None  # noqa: S101 - `_check_parents` and the caller see to it
     if line.date != row.date.isoformat():
@@ -469,7 +479,7 @@ def _destinations(
     if line.money != _money(row.amount, row.currency):
         raise ReviewFileError("the amount or currency differs from staging", line.number)
     orphan = offer == "orphan"
-    split = bool(row.splits) and not orphan
+    split = (bool(row.splits) or line.account == _SPLIT) and not orphan
     if block.postings and not split:
         first = min(posting.number for posting in block.postings.values())
         raise ReviewFileError("a posting line on a row that has none", first)
@@ -477,9 +487,11 @@ def _destinations(
         if line.account != (_ORPHANED if orphan else _SPLIT):
             raise ReviewFileError("this account column cannot be edited", line.number)
         if not split:
-            return None, (), False
-        saved, edited = _split_postings(chart, row, block, line)
-        return None, saved, edited
+            return None, (), False, False
+        if row.splits and _as_proposed(row, block):
+            saved, edited = _split_postings(chart, row, block, line)
+            return None, saved, edited, False
+        return None, _written_split(chart, row, block, line, offer), True, True
 
     proposed = row.clearing_destination or row.destination
     if row.clearing_destination is not None and line.account != _shown_account(proposed):
@@ -487,7 +499,78 @@ def _destinations(
     account, typed_over = _typed(chart, line.account, proposed, line.number)
     approving = typed_over or line.status == "a"
     _source_as_destination(account, row, approving=approving, number=line.number)
-    return account, (), typed_over
+    return account, (), typed_over, False
+
+
+def _as_proposed(row: StagedRow, block: _Block) -> bool:
+    """Whether the posting lines are the proposed split's, every amount as staged. A split
+    whose amounts or parts differ is one the user writes (proposal 0005 section 12)."""
+    if set(block.postings) != set(range(len(row.splits) + 1)):
+        return False
+    return all(
+        block.postings[number].money == _money(proposal.amount, row.currency)
+        for number, proposal in enumerate(row.splits, 1)
+    )
+
+
+def _source_posting(row: StagedRow, block: _Block, line: _Text) -> None:
+    """The source posting `.0`: present, and the bank's, exactly as staged."""
+    source = block.postings.get(0)
+    if source is None:
+        raise ReviewFileError("a split row is missing a posting line", line.number)
+    if source.money != _money(row.amount, row.currency):
+        raise ReviewFileError("the amount or currency differs from staging", source.number)
+    if source.account != _shown_account(row.source_account):
+        raise ReviewFileError("the source account cannot be edited", source.number)
+
+
+def _part(posting: _Text, row: StagedRow) -> int:
+    """A part's amount in integer cents: non-zero, whole cents, in the row's currency."""
+    shape = _PART.fullmatch(posting.money)
+    if shape is not None:
+        sign, units, cents, _ = shape.groups()
+        amount = (int(units) * 100 + int(cents)) * (-1 if sign else 1)
+        if amount != 0 and _money(amount, row.currency) == posting.money:
+            return amount
+    raise ReviewFileError(
+        "a part is not a non-zero amount in whole cents in the row's currency",
+        posting.number,
+    )
+
+
+def _written_split(
+    chart: _Chart, row: StagedRow, block: _Block, line: _Text, offer: str
+) -> tuple[SplitPosting, ...]:
+    """A split the user writes (proposal 0005 section 12): the source posting as staged,
+    then two parts or more, numbered without gaps, summing exactly to minus the source
+    posting in integer cents, each to an account of the chart that is neither the source
+    account nor under the Equity root."""
+    if row.clearing_destination is not None:
+        raise ReviewFileError("a trade line's clearing account is fixed", line.number)
+    if offer not in _WRITABLE:
+        raise ReviewFileError("the review did not offer a split on this row", line.number)
+    count = len(block.postings)
+    for number, posting in sorted(block.postings.items()):
+        if number >= count:
+            raise ReviewFileError("posting number out of range", posting.number)
+    _source_posting(row, block, line)
+    if count < 3:  # noqa: PLR2004 - the source posting and two parts
+        raise ReviewFileError("a split needs two parts or more", line.number)
+    saved: list[SplitPosting] = []
+    for number in range(1, count):
+        posting = block.postings[number]
+        amount = _part(posting, row)
+        account = _parsed(posting.account)
+        entry = chart.accounts.get(account)
+        if entry is None:
+            raise ReviewFileError("no such account in the ledger", posting.number)
+        if entry.root == "equity":
+            raise ReviewFileError("a part of a split cannot book to equity", posting.number)
+        _source_as_destination(account, row, approving=True, number=posting.number)
+        saved.append(SplitPosting(account, amount))
+    if row.amount + sum(p.amount for p in saved) != 0:
+        raise ReviewFileError("the split does not sum to zero", line.number)
+    return tuple(saved)
 
 
 def _split_postings(
@@ -501,11 +584,7 @@ def _split_postings(
             raise ReviewFileError("posting number out of range", posting.number)
     if len(block.postings) != len(row.splits) + 1:
         raise ReviewFileError("a split row is missing a posting line", line.number)
-    source = block.postings[0]
-    if source.money != _money(row.amount, row.currency):
-        raise ReviewFileError("the amount or currency differs from staging", source.number)
-    if source.account != _shown_account(row.source_account):
-        raise ReviewFileError("the source account cannot be edited", source.number)
+    _source_posting(row, block, line)
     saved: list[SplitPosting] = []
     edited = False
     for number, proposal in enumerate(row.splits, 1):
@@ -748,15 +827,17 @@ def _checked_create(
     splits: Sequence[SplitPosting],
     number: int,
 ) -> bool:
-    """Every account a create books is open on the row's date and allows its currency.
-    True where only a trade line's untouched clearing account is not: that queues the row
-    and refuses nothing (proposal 0005 sections 12 and 18.1)."""
-    accounts = [p.account for p in splits] + [row.source_account] if splits else []
+    """Every account a create books is open on the row's date and allows its currency;
+    the source account's `open` names it. True where only an account the file cannot
+    change is not: a trade line's untouched clearing account, or the source account the
+    ledger closed or changed since staging. That queues the row and refuses nothing
+    (proposal 0005 sections 12 and 18.1; AGENTS.md, *Accounts must be open*)."""
+    accounts = [p.account for p in splits]
     if not splits:
         if destination is None:
             raise ReviewFileError("a row marked `a` needs an account", number)
         accounts = [destination]
-    queued = False
+    queued = chart.bookable(row.source_account, row, declared=True) is not None
     for account in accounts:
         reason = chart.bookable(account, row)
         if reason is None:
@@ -785,7 +866,7 @@ def _decision(chart: _Chart, row: StagedRow, listed: ListedRow, block: _Block) -
     assert line is not None  # noqa: S101 - `_check_parents` and the caller see to it
     baseline = listed.baseline or {}
     offer: str = baseline.get("offer", "no_chosen_match")
-    destination, splits, typed_over = _destinations(chart, row, block, offer)
+    destination, splits, typed_over, written = _destinations(chart, row, block, offer)
     _check_candidates(block, {r["id"]: r for r in baseline.get("lines", [])})
     if line.status not in _STATUSES[offer]:
         raise ReviewFileError("the review did not offer this status for the row", line.number)
@@ -793,6 +874,8 @@ def _decision(chart: _Chart, row: StagedRow, listed: ListedRow, block: _Block) -
     if line.status == "a" or marks.matched is not None:
         _check_shown(baseline, line.number)
     kind, match = _decoded(line.status, marks, typed_over=typed_over)
+    if written and kind in ("match", "confirm"):
+        raise ReviewFileError("a split the user writes is not a match", line.number)
     # A match the review held, or the line it pre-marked, re-asserts that match (G2).
     reasserts = kind == "match" and (
         marks.matched is None

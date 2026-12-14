@@ -39,6 +39,7 @@ LIABILITY = "Expenses:Insurance:Liability"
 HOUSEHOLD = "Expenses:Insurance:Household"
 CLOSED = "Expenses:Closed"
 FOREIGN = "Expenses:Foreign"
+EQUITY = "Equity:Opening"
 
 # name, root, the day it was closed, the currencies its `open` allows.
 ACCOUNTS: tuple[tuple[str, str, str | None, str], ...] = (
@@ -51,6 +52,7 @@ ACCOUNTS: tuple[tuple[str, str, str | None, str], ...] = (
     (HOUSEHOLD, "expenses", None, ""),
     (CLOSED, "expenses", "2026-06-30", ""),
     (FOREIGN, "expenses", None, "USD"),
+    (EQUITY, "equity", None, ""),
 )
 
 # What no message may quote: a memo, a description, a typed account.
@@ -584,9 +586,11 @@ ABORTS: dict[str, Any] = {
     ),
     "a changed amount": lambda s, i: (_edit(s, i["plain"], amount="-42,91"), i["plain"]),
     "a changed currency": lambda s, i: (_edit(s, i["plain"], currency="USD"), i["plain"]),
+    # A changed part makes the split the user's (0005 section 12), and this one no
+    # longer sums.
     "a changed posting amount": lambda s, i: (
         _edit(s, i["split"] + ".1", amount="12,51"),
-        i["split"] + ".1",
+        i["split"],
     ),
     "a changed source posting amount": lambda s, i: (
         _edit(s, i["split"] + ".0", amount="-89,01"),
@@ -1464,6 +1468,125 @@ def test_a_split_that_does_not_sum_to_zero_aborts(world: World) -> None:
     saved = _edit(text, _id(text, proposal) + ".2", amount="76,49")
 
     assert "does not sum to zero" in world.refused(saved)
+
+
+def _written(text: str, row_id: str, *parts: str, source: str = "-42,90 EUR") -> str:
+    """``text`` with the row ``row_id`` marked `a` and booked as a split the user writes:
+    the source posting ``source``, then ``parts`` (each `amount currency account`), in
+    place of any posting lines the row showed."""
+    saved = _edit(text, row_id, status="a", account="(split)")
+    kept = [line for line in saved.split("\n") if not line.startswith(row_id + ".")]
+    postings = [f"{source}  {CHECKING}", *parts]
+    return "\n".join(kept) + "".join(
+        f"{row_id}.{n}  >  {posting}\n" for n, posting in enumerate(postings)
+    )
+
+
+def test_a_split_the_user_writes_is_recorded_as_saved(world: World) -> None:
+    plain = world.stage(proposed_account=FOOD)
+    rule = _stage_split(world, post_date="2026-07-16")
+    text = world.review()
+    saved = _written(text, _id(text, plain), f"30,00 EUR  {FOOD}", f"12,90 EUR  {FUN}")
+    saved = _written(
+        saved,
+        _id(text, rule),
+        f"20,00 EUR  {LIABILITY}",
+        f"60,00 EUR  {HOUSEHOLD}",
+        f"9,00 EUR  {FUN}",
+        source="-89,00 EUR",
+    )
+
+    code, err = world.decide(saved)
+
+    assert code == 0, err
+    staging = importlib.import_module("autobook.staging")
+    expected = {
+        plain: ((("Expenses", "Food"), 3000), (("Expenses", "Fun"), 1290)),
+        rule: (
+            (("Expenses", "Insurance", "Liability"), 2000),
+            (("Expenses", "Insurance", "Household"), 6000),
+            (("Expenses", "Fun"), 900),
+        ),
+    }
+    for proposal, splits in expected.items():
+        row = world.row(proposal)
+        assert (row["status"], row["approved_account"]) == ("approved", None)
+        assert staging.load_splits(row["approved_splits"]) == splits
+        assert json.loads(row["human_correction"])["saved"] == [
+            {"account": list(account), "amount_cents": cents} for account, cents in splits
+        ]
+
+
+# (the split the user writes on a -42,90 EUR row, the reason the parser gives)
+WRITTEN_ABORTS: dict[str, tuple[tuple[str, ...], str]] = {
+    "one part": ((f"42,90 EUR  {FOOD}",), "two parts or more"),
+    "a zero part": ((f"0,00 EUR  {FOOD}", f"42,90 EUR  {FUN}"), "non-zero amount"),
+    "a part not in whole cents": ((f"30,5 EUR  {FOOD}", f"12,40 EUR  {FUN}"), "whole cents"),
+    "a part in another currency": (
+        (f"30,00 USD  {FOOD}", f"12,90 EUR  {FUN}"),
+        "the row's currency",
+    ),
+    "parts that do not sum": (
+        (f"30,00 EUR  {FOOD}", f"12,91 EUR  {FUN}"),
+        "does not sum to zero",
+    ),
+    "a part to equity": ((f"30,00 EUR  {EQUITY}", f"12,90 EUR  {FUN}"), "equity"),
+    "a part to the source account": (
+        (f"30,00 EUR  {CHECKING}", f"12,90 EUR  {FUN}"),
+        "the destination is the source account",
+    ),
+    "a part not in the chart": (
+        (f"30,00 EUR  {TYPED}", f"12,90 EUR  {FUN}"),
+        "no such account in the ledger",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", [*WRITTEN_ABORTS, "a gap", "a changed source posting"])
+def test_a_split_the_user_writes_that_breaks_a_rule_aborts(world: World, case: str) -> None:
+    proposal = world.stage(proposed_account=FOOD)
+    text = world.review()
+    row_id = _id(text, proposal)
+    parts, reason = WRITTEN_ABORTS.get(case, ((f"30,00 EUR  {FOOD}", f"12,90 EUR  {FUN}"), ""))
+    saved = _written(text, row_id, *parts)
+    if case == "a gap":
+        saved, reason = saved.replace(f"{row_id}.2 ", f"{row_id}.3 "), "out of range"
+    elif case == "a changed source posting":
+        saved = _written(text, row_id, *parts, source="-42,91 EUR")
+        reason = "differs from staging"
+
+    assert re.search(rf"review file line \d+: [^;]*{re.escape(reason)}", world.refused(saved))
+
+
+@pytest.mark.parametrize("change", ["closed", "no longer declares the currency"])
+def test_a_create_whose_source_account_changed_since_staging_is_queued(
+    world: World, change: str
+) -> None:
+    plain = world.stage(proposed_account=FOOD)
+    split = _stage_split(world, post_date="2026-07-16")
+    text = world.review()
+    ledger = world.root / "ledger.beancount"
+    opening = f"2020-01-01 open {CHECKING} EUR\n"
+    before = ledger.read_text(encoding="utf-8")
+    assert opening in before
+    if change == "closed":
+        after = before + f"2026-07-01 close {CHECKING}\n"
+    else:
+        after = before.replace(opening, f"2020-01-01 open {CHECKING}\n")
+    ledger.write_text(after, encoding="utf-8")
+    saved = _edit(_edit(text, _id(text, plain), status="a"), _id(text, split), status="a")
+
+    code, err = world.decide(saved)
+
+    assert code == 0, err
+    assert "queued" in err
+    for proposal in (plain, split):
+        row = world.row(proposal)
+        assert (row["status"], row["approved_account"], row["approved_splits"]) == (
+            "pending",
+            None,
+            None,
+        )
 
 
 def test_a_memo_with_an_injected_row_round_trips_as_one_row(world: World) -> None:
