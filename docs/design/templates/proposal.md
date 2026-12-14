@@ -25,7 +25,7 @@ changes what gets written to a book, say so in the first paragraph.
 ## Design
 
 The proposed change. Be concrete about which component it lands in — pipeline or
-applier — and about anything crossing the JSON boundary between them.
+ledger package — and about anything crossing the JSON boundary between them.
 
 State explicitly whether it touches any of:
 

@@ -28,7 +28,7 @@ The linkage backtest (:func:`~autobook.pipeline.trial.linkage`) calls it; stagin
 Errors name the field, never a merchant token, a row key or a configured name: those
 are personal data (ch.8 section 8.5).
 
-Pipeline module: must never import `gnucash`.
+Pipeline module: must never import `beancount`.
 """
 
 from __future__ import annotations

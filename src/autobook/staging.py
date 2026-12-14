@@ -6,7 +6,7 @@ proposal 0005 section 11.
 Its own top-level block, not part of the pipeline, because both the pipeline and the
 ledger package use it: the pipeline writes its decisions to it, and the ledger
 package's writer records there what it applied and what undo may remove (proposal 0005
-section 10; designed only). **Standard library only, and never `gnucash`.**
+section 10; designed only). **Standard library only, and never `beancount`.**
 
 What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
 (``~/.local/share/…`` without it), ``PRAGMA user_version = 2``, with every table and

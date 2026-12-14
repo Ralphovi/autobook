@@ -3,8 +3,8 @@
 Thank you for your interest in contributing to Autobook.
 
 Before contributing, please read [AGENTS.md](AGENTS.md) — it holds the repository
-conventions, including the hard rules that govern any code touching a GnuCash
-book — and the [Security Policy](SECURITY.md).
+conventions, including the hard rules that govern any code touching a
+ledger — and the [Security Policy](SECURITY.md).
 
 ## Development workflow
 
@@ -62,19 +62,16 @@ locally, so install them for full parity:
 pipx install nox
 ```
 
-If you touched the GnuCash-era tests (kept until the one-off conversion of a
-GnuCash book is done), or anything that talks to paperless-ngx, also run the
-tests that need the test environment (Docker; see `testenv/README.md`):
+If you touched anything that talks to paperless-ngx, also run the tests that
+need the test environment (Docker; see `testenv/README.md`):
 
 ```bash
-nox -s applier   # GnuCash-era tests: GnuCash 5.14 bindings, XML and PostgreSQL books
 nox -s live      # paperless-ngx 3.3.0 tests
 testenv/run down # throw the environment away
 ```
 
-The `applier` session keeps its name until those tests are removed. Both run
-against synthetic books and documents only; CI runs them too. **A real book —
-or a restored copy of one — is never mounted into the test environment.**
+They run against synthetic documents only; CI runs them too. **A real ledger —
+or a copy of one — is never mounted into the test environment.**
 
 ## A note on test data
 

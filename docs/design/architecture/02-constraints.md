@@ -34,7 +34,7 @@ Beancount 3.2.3 and is recorded in proposal 0005.
 | An OFX file does not say which ledger account it belongs to, nor whether its line IDs are the bank's or synthesised by the converter | OFX; §4.5, §5 | Both are configuration, per source. Synthesised IDs are not trusted as an identity (section 6.2) |
 | Paperless-ngx accessed only through its REST API, 3.x, and for bills only | Proposal 0002, as changed by proposal 0005 | No dependency on its database or media layout; API changes are a version-gate event. Finding and downloading statements is the driver's |
 | Model backend is optional and OpenAI-compatible | §6.3, §15 | No vendor SDK in the core; no model and a local model (the default) are equal configurations; a remote backend is opt-in and restricted (section 8.5) |
-| The author's history is in a GnuCash book | §14 | A one-off, attended conversion tool beside Autobook turns it into a ledger; afterwards the book is a read-only archive. That tool is the only code that imports `gnucash` |
+| The ledger already exists and is kept without Autobook | §14 | Nothing is converted or rewritten: Autobook writes only its owned file, and existing entries are match candidates and history |
 
 ## 2.2 Organizational constraints
 
@@ -61,8 +61,7 @@ Beancount 3.2.3 and is recorded in proposal 0005.
   every supported Python version. No Docker image is needed to test the ledger
   package, the write path included.
 - The Docker test environment (`testenv/`) keeps paperless-ngx, for the tests
-  that talk to a live paperless. Its GnuCash image stays only for the export
-  half of the one-off conversion (§14) and is removed with it.
+  that talk to a live paperless.
 - A real ledger, or a copy of one, is opened only by a human, attended. Test
   fixtures never contain a real transaction.
 - Diagrams as code in [`diagrams/`](diagrams/), Mermaid source, never binary

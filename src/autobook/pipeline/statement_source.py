@@ -2,7 +2,7 @@
 
 Design: proposal 0005 section 4.6 (the OFX profile) and section 5 (what a rejected file
 still yields). **Standard library only**, a pure function from bytes: no file, no
-ledger, no configuration, no staging. It never imports `beancount` or `gnucash`.
+ledger, no configuration, no staging. It never imports `beancount`.
 
 What it reads is what the profile says (4.6): the OFX 1.0.2 SGML header and body,
 closed or unclosed leaf elements, ``<BALAMT />`` as absent, and ``NAME`` and ``MEMO``

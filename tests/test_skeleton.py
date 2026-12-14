@@ -11,7 +11,6 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import pkgutil
-import sys
 from typing import Any
 
 import pytest
@@ -72,13 +71,3 @@ def test_every_block_has_one_entry_point_that_is_not_implemented() -> None:
         assert callable(entry_point), name
         with pytest.raises(NotImplementedError):
             entry_point()
-
-
-def test_building_blocks_and_contracts_do_not_import_gnucash() -> None:
-    for name in _all_building_blocks():
-        importlib.import_module(name)
-    importlib.import_module("autobook.contracts")
-    assert "gnucash" not in sys.modules, (
-        "a building block or the contracts pulled in the gnucash bindings — only "
-        "the book process may import them, and no module does yet. See AGENTS.md."
-    )

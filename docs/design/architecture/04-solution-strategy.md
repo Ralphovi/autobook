@@ -74,17 +74,16 @@ ledger file with what it read before it replaces anything.
 
 **Settle the ground first.** The licence change (ADR-0005) and a handful of
 spikes about Beancount's behaviour, recorded as tests, come before anything
-else (milestone B0); then the one-off conversion of the author's GnuCash book
-(B1), which is also the point where proposal 0005 is accepted or reworked.
+else (milestone B0). With the premise test below (step 2), that is the point
+where proposal 0005 is accepted or reworked.
 
 **Test the premise before building on it.** The design's central bet is that
 rules mined from a user's own history decide the bulk of the lines at measured
 precision, and that the history is dense and consistent enough for
 nearest-neighbour classification to abstain reliably on the rest. The
 corpus, rule mining and backtest answer that question with no writes and no
-LLM; if the answer is no, the design changes rather than a threshold. Because
-the corpus contract did not change, this can run on a corpus exported from the
-GnuCash book and need not wait for the conversion. Proposal 0002 adds a second
+LLM; if the answer is no, the design changes rather than a threshold. It runs
+on the corpus exported from the existing ledger. Proposal 0002 adds a second
 premise test of the same kind (does bill linking shrink the residual?) before
 any document write path is built.
 
