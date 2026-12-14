@@ -541,7 +541,9 @@ def _plan(
         if outcome == "kept_orphan":
             notices.append(f"row {listed.row_id}: its orphaned match was not cleared")
         if outcome == "queued":
-            notices.append(f"row {listed.row_id}: queued, its clearing account is not open")
+            notices.append(
+                f"row {listed.row_id}: queued, its source or clearing account cannot book it"
+            )
     _check_claims(facts, planned, taking)
     return planned, notices
 

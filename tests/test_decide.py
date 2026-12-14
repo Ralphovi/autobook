@@ -1579,7 +1579,7 @@ def test_a_create_whose_source_account_changed_since_staging_is_queued(
     code, err = world.decide(saved)
 
     assert code == 0, err
-    assert "queued" in err
+    assert "queued, its source or clearing account" in err
     for proposal in (plain, split):
         row = world.row(proposal)
         assert (row["status"], row["approved_account"], row["approved_splits"]) == (
