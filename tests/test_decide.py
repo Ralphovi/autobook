@@ -160,6 +160,7 @@ class World:
         """``autobook decide`` on ``saved``: its exit code and standard error."""
         path = self.root / "saved.review"
         path.write_bytes(saved.encode() if isinstance(saved, str) else saved)
+        path.chmod(0o600)  # as a driver hands it back; the umask would not
         cli = importlib.import_module("autobook.cli")
         try:
             code = cli.main(

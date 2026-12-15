@@ -176,3 +176,9 @@ driver hands over.
   local file system type; proposal 0005 §12)
   but cannot see where it was kept or whether it is removed: a driver that
   keeps it in a synced folder leaks it. Residual, the driver's duty.
+  The hand-back check is built for `decide`: the refusals of access by mode or
+  ACL, of another owner, of a symbolic link, a FIFO or another non-regular file,
+  of an unlisted file-system type, of a file changed or replaced between the
+  check and the read, and of a file the check cannot be made of, are tested in
+  `tests/test_review_file_privacy.py`. No writer lock is taken between the check
+  and the read until #38.

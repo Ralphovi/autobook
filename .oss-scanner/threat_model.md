@@ -443,10 +443,21 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   built: the version gate (§9.3), the checks of claims and entries against the loaded
   ledger, and the refusal while a batch journal exists (#38). `decide` refuses any
   candidate line (exit 5): no review written from staging shows one before correlation.
-  Autobook will check the file it is handed back (designed only; today it is read
-  plainly): a regular file, owned by the user, with no group or other permission or ACL,
-  not itself a symbolic link, on a listed local file system type. Where the driver keeps
-  it is the driver's duty (chapter 14 §14.5).
+  Before it reads the configuration, the ledger or staging, `decide` checks the file it
+  is handed back (`pipeline/handback.py`, proposal 0005 §12): `lstat` must find a regular
+  file, not a symbolic link, FIFO or device, which is then opened once with `O_NOFOLLOW |
+  O_NONBLOCK`; the open descriptor must be a regular file owned by the running user, with
+  mode `& 0o077` zero, no POSIX access ACL entry beyond the three base ones (a named entry
+  the mask disables included) and no `system.nfs4_acl`, on tmpfs, ext2/3/4, xfs or btrfs
+  (the descriptor's mount, by name). The file is read through that descriptor, then
+  refused if its owner, mode, size, modification or change time differ or the path, not
+  followed, no longer names the same device and inode. Anything refused, including a file
+  whose check cannot be made (an `lstat`, open, ACL or type lookup that fails), exits 5
+  with the reason, never parsed and never quoted; only a path with no file at all is
+  exit 2. Tested in `tests/test_review_file_privacy.py`. The writer lock that §12 holds
+  between the check and the read is not built (#38): until it is, nothing serialises the
+  two steps against another `decide`. Where the driver keeps the file is the driver's
+  duty (chapter 14 §14.5).
 - **Ledger package** (`book/`; the only code that imports `beancount`): two parts.
   - The **reader** (`book/reader`, built; `autobook export` in `cli.py`, built) loads
     the ledger and never writes: it emits the chart of accounts and the corpus, and

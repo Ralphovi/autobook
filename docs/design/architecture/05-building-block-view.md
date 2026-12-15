@@ -19,8 +19,8 @@ tags:
 All under `src/autobook/`, one module per building block. Each stub module sets
 `__all__` to the one name of its entry point; a block that has been built
 (`normaliser`, `classifier`, `trial`, `contracts`, `paperless`, `bill_matcher`,
-`statement_source`, `admission`, `review_file`, `review_parser`, `decide`, `staging`,
-`config`) exports its real API instead.
+`statement_source`, `admission`, `review_file`, `review_parser`, `decide`, `handback`,
+`staging`, `config`) exports its real API instead.
 
 | Path | Block |
 |------|-------|
@@ -28,7 +28,7 @@ All under `src/autobook/`, one module per building block. Each stub module sets
 | `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose`, `review-file` and `decide` need it (*Staging store*, below). |
 | `config.py` | The configuration file (proposal 0005 §4.5): `[ledger]` and `[[sources]]`, read with `tomllib`. Standard library only. |
 | `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose`, `review-file`, `decide` and `trial backtest` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
-| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file` with its parser `review_parser` and `decide`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
+| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file` with its parser `review_parser`, `handback` and `decide`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
 | `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. |
 
 Of the modules under `book/`, `reader` and `identity` are built; `applier`,
@@ -1234,8 +1234,10 @@ Generates a `git rebase -i`-style text file listing the batch's in-scope rows.
 `autobook review-file` writes it to standard output; the driver decides where
 it lives and opens the editor. The file holds counterparty names, so it should
 be private to the user and short-lived; `decide` and `apply` refuse (exit 5)
-a review file that is not a regular file owned by the user with no group or
-other permission (proposal 0005 §12). Each row has a status: `a` accept, `?`
+a review file that is not a regular file owned by the user with no group, other
+or ACL access, on a tmpfs, ext2/3/4, xfs or btrfs file system, that is a symbolic
+link, that changes or is replaced between the check and the read, or whose check
+cannot be made (proposal 0005 §12). Each row has a status: `a` accept, `?`
 needs a decision, `s` skip, `x` reject (recorded as a negative example), and
 `m` on a listed candidate line for a chosen match: a row the
 trade screens queued, a §7 FX confirmation, or any line of a multi-currency
@@ -1336,19 +1338,35 @@ fixes is fixed here:
   object per FX leg the file shows: `{"account": […], "currency": "…", "result": "…"}`;
   `[]` where none is shown. `reviews.baselines` is the specification's (R3).
 
-**As built (#194).** `autobook decide --from FILE [--check] [--config PATH]` loads the main
+**As built (#194, #195).** `autobook decide --from FILE [--check] [--config PATH]` first
+checks the file handed back (`pipeline/handback.py`, below), then loads the main
 ledger as `propose` does, for its chart of accounts, reads the file, and records its
 decisions to staging in one `BEGIN IMMEDIATE` transaction begun before the first staging
 read. It writes no ledger. `--check` does everything but the write. It exits 0 when the
 decisions are recorded; 3 for a file with no header, with a header that names no recorded
 review, or with a row that is not in that review or was proposed again since; 5 for a file
 that does not parse or a decision R4 refuses, with the line number (the row ID where the
-refusal is of a row the file does not list); 2 for a configuration, ledger, store or
-read error. Every refusal records nothing, and no message quotes the file. The framing and
+refusal is of a row the file does not list) or that the hand-back check refuses, with the
+reason; 2 for a configuration, ledger or store error, or a `FILE` that `lstat` does not
+find. Every refusal records nothing, and no message quotes the file. The framing and
 the header are checked before staging is opened, and `decide` opens the store as it is:
 it creates none and upgrades no version 1 store, which holds no review (exit 3). So a
 refusal and `--check` leave the store byte-identical.
 
+- `pipeline/handback.py` is the hand-back check of proposal 0005 section 12, in two
+  steps. The first is the command's first step, before the configuration, the ledger and
+  staging: `lstat` refuses anything but a regular file without opening it; the file is
+  opened once (`O_NOFOLLOW | O_NONBLOCK`), and the open descriptor must be a regular
+  file of the user's, with mode `& 0o077` zero, no POSIX ACL entry beyond the three base
+  ones (one the mask disables included) and no NFSv4 ACL, on tmpfs, ext2/3/4, xfs or
+  btrfs. The type is that of the descriptor's mount, by name (its `mnt_id` in
+  `/proc/self/fdinfo`, looked up in `/proc/self/mountinfo`), not the `fstatfs` value that
+  section 12 names: Python has no `os.fstatfs`, and `ctypes` would leave a library open at
+  a closed standard descriptor. The second reads the file through that
+  descriptor and refuses it if its owner, mode, size, modification or change time differ,
+  or the path no longer names the same device and inode. A check that cannot be made
+  refuses. The writer lock that section 12 puts between the two steps is not built (#38):
+  a `decide` running at the same time is not waited for before the file is read.
 - `pipeline/review_parser.py` is the parser: a pure function from the file's bytes and the
   typed facts of staging, the review record and the chart of accounts to one decision for
   each listed row, or the first error. It reads every row kind of proposal 0005 section 12
@@ -1424,9 +1442,7 @@ without a leading zero. Accounts, IDs, dates and amounts are compared byte for b
 - A split the user writes leaves `disposition` and `method` as `propose` wrote them;
   `create_split` and `user_split` (proposal 0005 section 12) need a staging migration,
   since `method` allows neither.
-- The refusal while a batch journal exists (exit 4) comes with the journal (#38), and the
-  privacy check of the file handed back (proposal 0005 section 12) is not built: the file
-  is read plainly.
+- The refusal while a batch journal exists (exit 4) comes with the journal (#38).
 
 ### Trial tooling (scenario 1)
 
