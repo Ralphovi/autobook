@@ -102,7 +102,16 @@ def ask(
     *searches: contracts.ExistingSearch,
     windows: tuple[contracts.ScreenWindow, ...] = (),
 ) -> contracts.ExistingContract:
-    return reading.existing(contracts.ExistingRequest(searches, windows))
+    return reading.existing(
+        contracts.ExistingRequest(
+            searches=searches,
+            screen_windows=windows,
+            clearing_accounts=(),
+            settlement_accounts=(),
+            known_currencies=(),
+            settlement_windows=(),
+        )
+    )
 
 
 def candidates(
