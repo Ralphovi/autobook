@@ -86,10 +86,11 @@ process. Each contract serialises to JSON, for test fixtures, for `--json`
 output and for `autobook export`. Each contract is versioned; widening one is a
 documented change that updates this section in the same PR.
 
-Wire shape, implemented in `autobook.contracts` for `corpus` and `coa`:
+Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
+`existing`:
 
 - Every document is a JSON object with its `contract` name (`"corpus"`,
-  `"coa"`) and an integer `version`, starting at `1`. A reader accepts only a
+  `"coa"`, `"existing"`) and an integer `version`, starting at `1`. A reader accepts only a
   name and version it knows, and rejects anything else with `ContractError`.
 - Money is a plain integer of cents. A float or a boolean is rejected.
 - An account is a **list of path components**, never a separator-joined string
@@ -116,6 +117,62 @@ Wire shape, implemented in `autobook.contracts` for `corpus` and `coa`:
   empty means any). No path is listed twice. Version 1 had the fields of the
   earlier GnuCash design (`type`, `placeholder`, `commodity`, `fraction`) and is
   refused.
+- `existing` is `{"contract", "version", "root_names", "files", "errors", "ids",
+  "candidates", "screen"}`, version 1. It answers a typed request the pipeline
+  builds: **searches** `(account, currency, amount_cents, date_from, date_to)`,
+  one per searched leg, and **screen windows** `(account, currency, sign,
+  date_from, date_to)`, with inclusive dates. An `amount_cents` is not zero and
+  lies within ±2^63. `sign` is the direction of the searched account's own
+  movement, `"debit"` out of it (negative) or `"credit"` into it (positive). A
+  request's currency is a currency name as a ledger file spells it, and its
+  account components contain no `:`, since the reader joins them with one.
+  - Every section lists transactions only, whatever their flag, including those
+    a user's plugin adds. The loader's padding transactions are in none: each
+    has the file and line of a `pad` directive.
+  - `ids` lists every transaction with a valid `autobook-id` (`autobook_id`,
+    `file`, `line`, the ledger-wide `count`, `entry`). `file` and `line` are
+    where the load puts the entry. One a plugin adds has the position the plugin
+    gave it, such as line `-1`, or `null` where it gave none; it is listed all
+    the same.
+  - `candidates` has one `{"search", "candidates"}` per search. A candidate is
+    any transaction whose net movement in that account and currency equals the
+    amount and that is dated in the window, claims not considered. It has
+    `claim_key` (the `autobook-id`, else the content hash), `content_hash`,
+    `review_fingerprint` (the same value), `entry` and `net_movements` (account,
+    currency and amount for every account the entry has a posting in). Parsing
+    refuses a claim key that is an ID unless `ids` lists the candidate's entry
+    under it.
+  - `screen` has one `{"window", "occurrences"}` per screen window: each
+    transaction with a valid `autobook-id` and a non-zero net movement of that
+    sign in the window, at any amount, as `autobook_id`, `review_fingerprint`
+    and `count`. A copied entry appears once per copy.
+  - An `entry` has every field the content hash covers: `date`, `flag`, `payee`,
+    `narration`, `tags`, `links` and `postings` (`account`, `flag`, `units`,
+    `cost`, `price`). The entry's `flag`, `payee` and `narration` are `null` where
+    it has none, as a transaction a plugin adds may. Its numbers and the net
+    movements are **exact decimal text**, since a security or a sub-cent leg is
+    not a number of cents. Parsing refuses text that is not a number `Decimal`
+    can hold, such as an exponent beyond its limits. The accounts and currencies
+    of its postings and net movements are as the load gives them, each part any
+    non-empty text: a plugin can post in a currency no ledger file could spell,
+    such as `eur`. A posting **moves** its account only if its units are not
+    zero.
+  - A posting a plugin adds with an unbooked cost (a `CostSpec`; Beancount books
+    every cost a ledger file writes before any plugin runs) has no form in the
+    contract or in the content hash. The reader refuses a request that would
+    carry such an entry, in `ids` or as a candidate, with a `TypeError`, rather
+    than leave the entry out or guess its lot. Any other request is answered.
+  - `root_names` are the five root-name options, `files` each loaded file's
+    `path` and `sha256`, and `errors` the load's errors. The reader builds the
+    contract only from a load without errors, and from that one load: it reads no
+    file again. So `errors` is always empty, and parsing refuses a document whose
+    `errors` is not.
+  - Net movements are exact, whatever the caller's decimal context. A zero, and
+    numbers that cancel out, add nothing, at any exponent; the rest are summed in
+    at most 100 digits, never rounded. A sum the request needs that would take
+    more fails it (`decimal.Inexact` or `decimal.Rounded`). A sum it does not
+    need, such as another account's in an entry that is no candidate, is not
+    taken.
 - The reader (section 5.3) builds `corpus` from **confirmed** transactions only
   (flag `*`): a `!` entry and the loader's own (padding and the like) are not
   history. Exactly one of the two postings is in a source account, so a transfer
@@ -127,7 +184,7 @@ Wire shape, implemented in `autobook.contracts` for `corpus` and `coa`:
 |----------|-----------|---------|-------|
 | `corpus` | ledger package → pipeline | One row per historical transaction with exactly two postings, one of them in a configured source account, both in the same currency, neither with a cost or a price, and none in a commodity the ledger declares as a security (proposal 0005 §4.4; the wire format is unchanged, only eligibility): `(raw memo, amount_cents, sign, source_account, destination_account, post_date)`, every one with provenance `observed`. `corrected` rows never come from the ledger; the pipeline adds them from staging. | Implemented, version 1, unchanged; read from the ledger since B0 |
 | `coa` | ledger package → pipeline | The live account list. Per account: the path (a component list); the root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, whatever the ledger's root names are); the date of its `open` directive; the date of its `close` directive, or null; the currencies its `open` directive allows (empty means any). | Implemented, version 2 (B0) |
-| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its claim key (the `autobook-id` if it has one, else the content hash), its **content hash** and its review fingerprint (what approvals bind to, proposal 0005 §18.1), claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search; for every settlement account also its settlement-window evidence: every entry in the window moving that account, trade evidence or ordinary, at any amount, claim-blind, independent of the exact-match filter (proposal 0005 §18.1). The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1).  Also, per source account and per searched destination leg into one of the user's accounts (unimported ones included), the raw, claim-blind movements for §7's amount-independent transfer screen in each line's window, in that account's own sign and currency, as a list of occurrences (each with its `autobook-id`, fingerprint and the ID's ledger-wide count; proposal 0005 §4.4).| Designed, not implemented |
+| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its claim key (the `autobook-id` if it has one, else the content hash), its **content hash** and its review fingerprint (what approvals bind to, proposal 0005 §18.1), claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search; for every settlement account also its settlement-window evidence: every entry in the window moving that account, trade evidence or ordinary, at any amount, claim-blind, independent of the exact-match filter (proposal 0005 §18.1). The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1).  Also, per source account and per searched destination leg into one of the user's accounts (unimported ones included), the raw, claim-blind movements for §7's amount-independent transfer screen in each line's window, in that account's own sign and currency, as a list of occurrences (each with its `autobook-id`, fingerprint and the ID's ledger-wide count; proposal 0005 §4.4).| Version 1 implemented: IDs, candidates, screen, root names, files and errors. The settlement-window evidence and the trade-evidence flag are not built yet (#240) |
 | `apply-in` | pipeline → ledger package | Approved rows: `proposal_id`, disposition, source and destination accounts (or split specification), `amount_cents`, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided and its canonical identity; and every check input apply, read-back and recovery need, all journaled: approval baselines, FX gate inputs and results, the clearing-account registry, the claims and claim fingerprints the screens rely on, the holds in force and the closing-balance inputs (proposal 0005 §4.4, which points to the `apply-in` specification for the field-by-field list). | Designed, not implemented |
 | `positions` (S2) | ledger package → pipeline | Per investment account and commodity: units on a date, lots with cost and date, the booking method, each commodity's ISIN and any declared `ofx-secid:`. With S2, `apply-in` also carries units, commodity, cost or price and the lots reduced (proposal 0005 §4.4, §18). | Planned with S2 |
 | `apply-out` | ledger package → pipeline | Per row `{proposal_id, entry, status}`, where `applied` is reported only after the read-back and every assertion have passed; per batch the assertion results. | Designed, not implemented |
@@ -2035,8 +2092,9 @@ so its inputs are flags:
 - `--json` is accepted, as by every command. The output is JSON either way.
 
 **Output.** One document per line, `coa` then `corpus`, each exactly the text
-`autobook.contracts` serialises (section 5.1), in UTF-8. The `existing` contract
-is not built; `export` gains it when the reader emits it. Every contract is built
+`autobook.contracts` serialises (section 5.1), in UTF-8. `export` does not print
+`existing`: the reader builds it only for a request of searches and screen windows
+(section 5.1), which `export` has no flags to give. Every contract is built
 before any is written. Standard output is kept for them: before the ledger loads,
 `export` takes a copy of standard output to write them to, and points standard
 output at standard error for the rest of the process, or at the null device if
