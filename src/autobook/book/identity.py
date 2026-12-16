@@ -16,7 +16,10 @@ a boundary cannot move without changing the encoding.
 
 What is encoded, in this order (``ENCODING`` names the layout):
 
-* the date (ISO 8601), the flag, the payee (or null), the narration;
+* the date (ISO 8601), the flag (or null), the payee (or null), the narration (or
+  null). Beancount's types allow all three to be missing, and a plugin can add a
+  transaction with no flag or no narration. Null is not the empty string, so the
+  two hash differently;
 * the tags and the links, each sorted, so the hash does not depend on set order;
 * the postings in the order the loaded entry holds them, each as account, flag
   (or null), units (number as written, currency), cost (number, currency, date,
@@ -45,7 +48,7 @@ from beancount.core import data
 from beancount.core.amount import Amount
 from beancount.core.position import Cost
 
-__all__ = ["ENCODING", "content_hash", "encode"]
+__all__ = ["ENCODING", "content_hash", "encode", "number_text"]
 
 # Bumped whenever the layout below changes: a hash recorded under one layout must
 # never be compared with one computed under another.
@@ -72,9 +75,12 @@ def encode(entry: data.Transaction) -> bytes:
     document: list[_Json] = [
         ENCODING,
         _date(entry.date),
-        _text(entry.flag, "flag"),
+        # Null where the entry has none, as Beancount's types allow for all three.
+        # Every entry with a flag and a narration encodes as it did when both were
+        # required, so ENCODING is not bumped.
+        None if entry.flag is None else _text(entry.flag, "flag"),
         None if entry.payee is None else _text(entry.payee, "payee"),
-        _text(entry.narration, "narration"),
+        None if entry.narration is None else _text(entry.narration, "narration"),
         tags,
         links,
         [_posting(posting) for posting in entry.postings],
@@ -97,7 +103,7 @@ def _amount(amount: object, where: str) -> list[_Json]:
     # entry did not load cleanly, and a hash of it would identify nothing.
     if not isinstance(amount, Amount):
         raise TypeError(f"{where}: expected an Amount, got {type(amount).__name__}")
-    return [_number(amount.number, where), _text(amount.currency, f"{where} currency")]
+    return [number_text(amount.number, where), _text(amount.currency, f"{where} currency")]
 
 
 def _cost(cost: object) -> _Json:
@@ -107,7 +113,7 @@ def _cost(cost: object) -> _Json:
     if not isinstance(cost, Cost):
         raise TypeError(f"cost: expected a booked Cost, got {type(cost).__name__}")
     return [
-        _number(cost.number, "cost"),
+        number_text(cost.number, "cost"),
         _text(cost.currency, "cost currency"),
         # Booking fills in the date of a cost written without one.
         _date(cost.date),
@@ -115,7 +121,8 @@ def _cost(cost: object) -> _Json:
     ]
 
 
-def _number(value: object, where: str) -> str:
+def number_text(value: object, where: str) -> str:
+    """A finite ``Decimal`` as exact text, its exponent kept (module docstring)."""
     if type(value) is not Decimal or not value.is_finite():
         raise TypeError(f"{where}: expected a finite Decimal, got {value!r}")
     return _TEXT.to_sci_string(value)
