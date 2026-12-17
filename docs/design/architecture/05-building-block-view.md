@@ -20,15 +20,15 @@ All under `src/autobook/`, one module per building block. Each stub module sets
 `__all__` to the one name of its entry point; a block that has been built
 (`normaliser`, `classifier`, `trial`, `contracts`, `paperless`, `bill_matcher`,
 `statement_source`, `admission`, `review_file`, `review_parser`, `decide`, `handback`,
-`staging`, `config`) exports its real API instead.
+`rule_candidates`, `staging`, `config`) exports its real API instead.
 
 | Path | Block |
 |------|-------|
 | `contracts.py` | The versioned contracts (section 5.1). Standard library only. |
 | `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose`, `review-file` and `decide` need it (*Staging store*, below). |
 | `config.py` | The configuration file (proposal 0005 §4.5): `[ledger]` and `[[sources]]`, read with `tomllib`. Standard library only. |
-| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose`, `review-file`, `decide` and `trial backtest` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
-| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file` with its parser `review_parser`, `handback` and `decide`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
+| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose`, `review-file`, `decide`, `trial backtest` and `trial mine` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
+| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file` with its parser `review_parser`, `handback` and `decide`, `trial` with the candidate file `rule_candidates` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
 | `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. |
 
 Of the modules under `book/`, `reader` and `identity` are built; `applier`,
@@ -1545,10 +1545,10 @@ Recurring debits get no special treatment: they are mined like any other group
 and mostly become creditor-ID rules.
 
 Built so far: the backtest, with rule mining (`autobook.pipeline.mining`, build step
-2g, R1), and the linkage backtest, with their command lines (`autobook trial backtest`,
-`python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6). The rule
-miner's candidate file and `autobook trial mine` (#179), the rules file and the rule
-engine (#42) and LLM-drafted candidates (#45) are not built.
+2g, R1), the linkage backtest, with their command lines (`autobook trial backtest`,
+`python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6), and the rule
+miner's candidate file with `autobook trial mine` (below). `autobook rules accept`, which
+reads that file back, and LLM-drafted candidates (#45) are not built.
 
 **Rule mining** (`mining.mine`, proposal 0004 §2 and §3 as amended by proposal 0005).
 A library function: it reads rows and writes nothing, and it never imports `gnucash` or
@@ -1600,6 +1600,53 @@ candidate on the rows dated on or after it:
 The backtest calls it at every origin month m with the rows dated before m and cutoff m,
 and applies every candidate to month m: m is the held-out period, so the backtest applies
 no inner cutoff and no unproven filter.
+
+**`autobook trial mine`** takes every option of `trial backtest` (`--corpus`, `--coa`,
+`--out`, `--max-distance`, `--min-margin`, `--normaliser-dir`, `--clearing-account`,
+`--ambiguity-flag`, `--json`), then `--rules`, `--min-precision` (a decimal from 0 to 1)
+and `--min-held-out` (a whole number, at least 1); the two bars have no default. It calls
+`mine` with the default cutoff, with the flags of the command line **and** of the rules
+file, and writes the candidate file to `--out`, mode `0600`. It opens no ledger and no
+staging, writes nothing else and prints nothing; a refusal exits 2 with no `--out`.
+
+- **The rules file** is loaded as the engine loads it. A candidate whose rule ID,
+  `mined-<candidate ID>`, a rule of it already has is not offered. Only the default file
+  may be missing, and then holds no rule. A refusal of it names the kind of error only,
+  never a rule's ID.
+- **`--out`** may not be the rules file (`--rules`, and the default one) or the staging
+  store, compared by device and inode, so under no other path or link either.
+- **Standalone numbers.** A line's coverage, correct count, precision and disagreeing rows
+  are those of its rule **alone** on the held-out rows, under the exclusions it was mined
+  with: not the joint numbers of `mine` above, in which a row one candidate takes is not
+  counted against another. A user accepts rules one by one, and an accepted rule decides
+  every row it matches. Which candidates are mined, and their order, are `mine`'s.
+
+**The candidate file** (`autobook.pipeline.rule_candidates`: writer, strict parser,
+candidate ID and check value) is UTF-8 text in the review file's idiom. The header carries
+the cutoff and the two bars; the bars filter nothing, so every candidate is written,
+unproven ones included:
+
+```text
+# autobook-candidates 1 cutoff=2025-01-01 min-precision=0.9 min-held-out=3
+# id status tier match target coverage precision correct source sign mined check
+3f0c9a1b2d4e5f60 ? 4 "^ZETA\\ MARKT(?!\\w)" Expenses:Food 5 0.8000 4 Assets:Checking out Expenses:Food 9b1e…
+#     disagrees 2025-05-09 Expenses:Fun "ZETA MARKT"
+```
+
+- `status` is `a`, `x` or `?` (undecided, as written). `match`, a JSON string, is the
+  creditor ID (tier 1) or the pattern (tier 4); a character that would not show is written
+  as an escape. `target` is the account the rule would book to, `mined` the one it was
+  measured on. Precision is rounded down, `-` for an unproven candidate.
+- The **candidate ID** is 16 hex digits of SHA-256 over tier, source account, sign, key
+  and mined destination, so it is stable while only held-out numbers change, shows none of
+  them, and is a valid part of a rule ID. The target is not part of it.
+- The **check value** covers the header's cutoff and bars and every column but `status`,
+  `target` and itself: the ID too. It catches an editor's slip; it is not a signature.
+- **Parsing is strict.** The framing limits are the review file's. A changed checked
+  column, bar or cutoff, an unknown status, an ID twice or a line that does not parse
+  refuses the whole file, with the line number and a fixed reason. A line starting with
+  `#` and a blank line are comments. `trial mine` parses its own output before it replaces
+  `--out`.
 
 The backtest's method:
 

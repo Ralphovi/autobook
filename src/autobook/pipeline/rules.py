@@ -237,10 +237,12 @@ class Rule:
 
 @dataclass(frozen=True)
 class Rules:
-    """A loaded rules file: the rules in file order, and the ambiguity flags' matcher."""
+    """A loaded rules file: the rules in file order, the ambiguity flags' matcher, and the
+    flag words as the file lists them, which mining excludes by (``trial mine``)."""
 
     rules: tuple[Rule, ...]
     flags: RulePattern
+    flag_words: tuple[str, ...] = field(default=(), repr=False)
 
 
 # --- loading --------------------------------------------------------------------------
@@ -319,7 +321,8 @@ def _rules(document: dict[str, Any]) -> Rules:
     # `type(...) is int`: true == 1 and 1.0 == 1, and neither is a version.
     if type(version) is not int or version != FILE_VERSION:
         raise RulesError(f"the rules file: version: must be {FILE_VERSION}")
-    flags = _flags(document.get("ambiguity_flags", []))
+    words = document.get("ambiguity_flags", [])
+    flags = _flags(words)
     entries = document.get("rule", [])
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         raise RulesError("the rules file: rule: write each rule as a [[rule]] table")
@@ -334,7 +337,7 @@ def _rules(document: dict[str, Any]) -> Rules:
             )
         positions[rule.id] = position
         rules.append(rule)
-    return Rules(tuple(rules), flags)
+    return Rules(tuple(rules), flags, tuple(words))
 
 
 def _flags(value: object) -> RulePattern:
