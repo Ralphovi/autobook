@@ -4,11 +4,13 @@ Built so far: ``autobook export``, which prints the reader's ``coa`` and
 ``corpus`` contracts and is read-only, ``autobook propose``, which admits OFX
 statements into the staging store (:mod:`autobook.pipeline.admission`), ``autobook
 review-file``, which writes the review file of the pending queue and records the review
-in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which parses a
-saved review file and records its decisions to staging (:mod:`autobook.pipeline.decide`),
-and ``autobook trial backtest``, the rolling-origin backtest of an exported corpus
+in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which checks that
+a saved review file is private (:mod:`autobook.pipeline.handback`), parses it and records
+its decisions to staging (:mod:`autobook.pipeline.decide`),
+``autobook trial backtest``, the rolling-origin backtest of an exported corpus
 (:mod:`autobook.pipeline.trial`), which reads two contract files and writes one report
-file. ``export``, ``propose`` and ``decide`` reach the ledger only through
+file, and ``autobook trial mine``, which writes the candidate file of the rules mined from
+such a corpus. ``export``, ``propose`` and ``decide`` reach the ledger only through
 :mod:`autobook.book.reader` and :mod:`autobook.contracts`, and only read it;
 ``review-file`` and ``trial`` open no ledger.
 
@@ -47,7 +49,7 @@ from autobook.contracts import (
     coa_to_json,
     corpus_to_json,
 )
-from autobook.pipeline import admission, decide, review_file, review_parser
+from autobook.pipeline import admission, decide, handback, review_file, review_parser
 
 __all__ = ["main"]
 
@@ -65,8 +67,8 @@ _EXIT_USAGE: Final = 2
 # not of a current review (section 10.3). Both record nothing.
 _EXIT_GATE: Final = 3
 
-# "The review file did not parse" (section 4.3): the line number and the reason are on
-# standard error, and nothing of the file is recorded.
+# "The review file did not parse" (section 4.3), or is not private (section 12): the line
+# number or the reason is on standard error, and nothing of the file is recorded.
 _EXIT_REVIEW_FILE: Final = 5
 
 # "A statement was rejected at admission" (section 4.3): the reason is reported per
@@ -98,8 +100,9 @@ _LOCATION: Final = re.compile(r'File ".*", line \d+')
 
 
 def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
-    """The command line. ``trial_options`` adds the options of ``trial backtest``, which
-    :func:`main` asks for only when the call is a ``trial`` one: see there."""
+    """The command line. ``trial_options`` adds the options of ``trial backtest`` and
+    ``trial mine``, which :func:`main` asks for only when the call is a ``trial`` one: see
+    there."""
     parser = argparse.ArgumentParser(
         prog="autobook",
         description="Books OFX bank statements into a Beancount ledger.",
@@ -174,17 +177,22 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
         help="the configuration file (default: $XDG_CONFIG_HOME/autobook)",
     )
     trial_command = commands.add_parser(
-        "trial", help="trial tooling over an exported corpus; writes only its report file"
+        "trial", help="trial tooling over an exported corpus; writes only its --out file"
     )
     trial_commands = trial_command.add_subparsers(dest="trial_command", required=True)
     backtest = trial_commands.add_parser(
         "backtest",
         help="rolling-origin backtest with rule mining; writes a counts-only JSON report",
     )
+    mine = trial_commands.add_parser(
+        "mine",
+        help="mine rule candidates from an exported corpus; writes a private candidate file",
+    )
     if trial_options:
         from autobook.pipeline import trial  # noqa: PLC0415 - see `main`
 
         trial.add_backtest_arguments(backtest)
+        trial.add_mine_arguments(mine)
     return parser
 
 
@@ -444,7 +452,22 @@ def _review_file() -> int:
 # --- decide ---------------------------------------------------------------------------
 
 
-def _decide(args: argparse.Namespace) -> int:  # noqa: PLR0911 - one per refusal
+def _decide(args: argparse.Namespace) -> int:
+    # The first step, before the configuration, the ledger and staging (proposal 0005
+    # section 12): for a file that is refused, none of them is opened.
+    try:
+        handed = handback.check(args.review_file)
+    except handback.RefusedError as exc:
+        return _fail(str(exc), _EXIT_REVIEW_FILE)
+    except FileNotFoundError as exc:  # nothing was handed back: a usage error
+        return _fail(f"cannot read the review file: {exc.strerror or 'an I/O error'}")
+    with handed:
+        return _decide_handed(args, handed)
+
+
+def _decide_handed(  # noqa: PLR0911 - one per refusal
+    args: argparse.Namespace, handed: handback.HandedBack
+) -> int:
     try:
         config = configuration.load(args.config)
     except configuration.ConfigError as exc:
@@ -456,11 +479,10 @@ def _decide(args: argparse.Namespace) -> int:  # noqa: PLR0911 - one per refusal
         except _Refused as exc:
             return _fail(str(exc))
         try:
-            # A plain read, no longer than the parser needs to refuse the file.
-            with open(args.review_file, "rb") as handed_back:
-                data = handed_back.read(review_parser.MAX_FILE_BYTES + 1)
-        except OSError as exc:
-            return _fail(f"cannot read the review file: {exc.strerror or 'an I/O error'}")
+            # The second step, no longer than the parser needs to refuse the file.
+            data = handback.read(handed, review_parser.MAX_FILE_BYTES + 1)
+        except handback.RefusedError as exc:
+            return _fail(str(exc), _EXIT_REVIEW_FILE)
         try:
             notices = _decided(data, coa, check=args.check)
         except review_parser.StaleReviewError as exc:
@@ -737,11 +759,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line and return the exit code.
 
     0 on success, 1 when ``review-file`` finds no pending row, 2 on a usage,
-    configuration, staging or ledger-load failure (for ``trial backtest``, a refusal,
-    with no report written), 3 when ``propose`` is refused for a
+    configuration, staging or ledger-load failure (for ``trial backtest`` and ``trial
+    mine``, a refusal, with no ``--out`` written), 3 when ``propose`` is refused for a
     changed periodless setting or ``decide`` for a review file that is not of a current
-    review, 5 when ``decide`` cannot parse the review file, 7 when ``propose`` rejected a
-    statement, 130 when interrupted (Ctrl-C, :func:`_interrupted`).
+    review, 5 when ``decide`` cannot parse the review file or refuses it as not private,
+    7 when ``propose`` rejected a statement, 130 when interrupted (Ctrl-C,
+    :func:`_interrupted`).
     Arguments argparse refuses raise ``SystemExit(2)``. For ``export``, ``propose``,
     ``review-file`` and ``decide``, descriptor 1 is left pointing at standard error, or at
     os.devnull if that is closed (:func:`_stdout_kept`); ``trial`` writes no standard

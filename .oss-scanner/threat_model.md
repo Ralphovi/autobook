@@ -359,6 +359,21 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   - The report holds counts, rates, versions, thresholds and months only: no memo,
     token, merchant, creditor ID, account, amount or day. It is written to a new file
     beside `--out` and moved over it, as the linkage backtest's is.
+- **Rule candidate file** (`pipeline/rule_candidates`, built; written by
+  `autobook trial mine`): the rules mined from a corpus export, for the user to decide on,
+  one line each with its held-out numbers and the rows it gets wrong. Nothing reads it
+  back yet but the command's own check; `rules accept` is designed only.
+  - It holds tokens, creditor IDs and accounts. It is a new file, mode `0600`, moved over
+    `--out`; the command prints nothing, and a refused rules file is named by the kind of
+    error only, since a rule ID is the user's own label.
+  - Counterparty memo text reaches it as the match column and in comments. Both are JSON
+    strings with control, format and line-separator characters escaped, so a memo cannot
+    add a line, a column or a candidate.
+  - `--out` is refused when it leads to the same file (device and inode) as the rules
+    file, the default rules file or the staging store. The command reads the rules file,
+    never writes it, and does not open staging.
+  - A check value per line binds the measured columns, the candidate ID and the header's
+    cutoff and bars. It catches an editor's slip; it is not a signature.
 - **Linkage backtest** (`pipeline/trial`, `python -m autobook.pipeline.trial linkage`;
   proposal 0002 D2): run by hand over a corpus export, it matches the corpus's rows
   against paperless's bills month by month and writes a report the user decides
@@ -443,18 +458,30 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   built: the version gate (§9.3), the checks of claims and entries against the loaded
   ledger, and the refusal while a batch journal exists (#38). `decide` refuses any
   candidate line (exit 5): no review written from staging shows one before correlation.
-  Autobook will check the file it is handed back (designed only; today it is read
-  plainly): a regular file, owned by the user, with no group or other permission or ACL,
-  not itself a symbolic link, on a listed local file system type. Where the driver keeps
-  it is the driver's duty (chapter 14 §14.5).
+  Before it reads the configuration, the ledger or staging, `decide` checks the file it
+  is handed back (`pipeline/handback.py`, proposal 0005 §12): `lstat` must find a regular
+  file, not a symbolic link, FIFO or device, which is then opened once with `O_NOFOLLOW |
+  O_NONBLOCK`; the open descriptor must be a regular file owned by the running user, with
+  mode `& 0o077` zero, no POSIX access ACL entry beyond the three base ones (a named entry
+  the mask disables included) and no `system.nfs4_acl`, on tmpfs, ext2/3/4, xfs or btrfs
+  (the descriptor's mount, by name). The file is read through that descriptor, then
+  refused if its owner, mode, size, modification or change time differ or the path, not
+  followed, no longer names the same device and inode. Anything refused, including a file
+  whose check cannot be made (an `lstat`, open, ACL or type lookup that fails), exits 5
+  with the reason, never parsed and never quoted; only a path with no file at all is
+  exit 2. Tested in `tests/test_review_file_privacy.py`. The writer lock that §12 holds
+  between the check and the read is not built (#38): until it is, nothing serialises the
+  two steps against another `decide`. Where the driver keeps the file is the driver's
+  duty (chapter 14 §14.5).
 - **Ledger package** (`book/`; the only code that imports `beancount`): two parts.
   - The **reader** (`book/reader`, built; `autobook export` in `cli.py`, built) loads
-    the ledger and never writes: it emits the chart of accounts and the corpus, and
-    hashes every file it loaded. It calls Beancount's uncached loader, so no pickle
-    cache is read, written or removed. Before the load it reads every file the load will
-    parse, once, and refuses an encrypted file, anything but a regular file, and
-    `insert_pythonpath` outside the main file; Beancount parses the bytes it read.
-    Loads run one at a time.
+    the ledger and never writes: it emits the chart of accounts, the corpus and
+    `existing`, whose IDs, candidates and `settlement` section carry ledger payee and
+    narration to the pipeline, in process, and hashes every file it loaded. It calls
+    Beancount's uncached loader, so no pickle cache is read, written or removed. Before
+    the load it reads every file the load will parse, once, and refuses an encrypted
+    file, anything but a regular file, and `insert_pythonpath` outside the main file;
+    Beancount parses the bytes it read. Loads run one at a time.
   - The **entry identity** (`book/identity`, built) is a loaded transaction's content
     hash, over its date, flag, payee, narration, tags, links and postings, never its
     metadata or position. It is the value the design identifies a hand-written matched
@@ -506,7 +533,8 @@ Treat all of the following as attacker-controlled or plain wrong:
 
 1. **OFX file contents**, handed over by the driver. Memos, payee names, references and
    IBANs are arbitrary text written by a counterparty. They reach the normaliser, the
-   staging store, the review file and (redacted) the model adapter. The converter is
+   staging store, the review file, the rule candidate file (through a corpus export) and
+   (redacted) the model adapter. The converter is
    trusted code that Autobook cannot inspect, so a misparse can change an amount, a date
    or a FITID, and Autobook checks a statement for consistency, not for how it was
    produced (chapter 14 §14.2). The memo must arrive unmodified; Autobook cannot verify

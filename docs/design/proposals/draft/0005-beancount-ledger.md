@@ -252,7 +252,7 @@ starts an editor or another program.
 | `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed, the **coverage** of every source account (below), every account's **bookmark** and the ledger's (§11.3) with the account holding it back, a reconciled period that changed, and every open statement that cannot complete, with its reason. | read |
 | `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |
 | `autobook trial backtest …` | Rolling-origin backtest (§9.1) | read |
-| `autobook trial mine` | Mine rule candidates from history (proposal 0004) | read |
+| `autobook trial mine` | Mine rule candidates from history (proposal 0004) and score each on its own on the held-out rows. Takes `trial backtest`'s options, `--rules`, `--min-precision` and `--min-held-out`; `--out` is the private candidate file and may not be the rules file or staging | writes only its candidate file |
 | `autobook trial accept` | Record this trial's version tuple for production | none |
 | `autobook rules cluster` · `test RULE` · `accept RULE` | Cluster unresolved rows; score a candidate rule against history; add a scored rule to the rules file | read |
 

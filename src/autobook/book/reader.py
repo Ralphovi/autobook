@@ -1,8 +1,8 @@
-"""The reader: loads the ledger and emits the ``coa`` and ``corpus`` contracts.
+"""The reader: loads the ledger and emits the ``coa``, ``corpus`` and ``existing`` contracts.
 
 Building block: the reader of ch.5 section 5.3. Design: proposal 0005 sections 4.4
-(the contracts), 10.1 (the root-name options) and 16 (build order B0, where the
-reader starts as a spike). The ``existing`` contract arrives with the matcher.
+(the contracts), 8.2 (what an existing entry is), 10.1 (the root-name options) and 16
+(build order B0, where the reader starts as a spike).
 
 It only reads. Two properties of Beancount's loader matter for that:
 
@@ -54,6 +54,7 @@ import io
 import os
 import stat
 import threading
+from collections import Counter
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -62,15 +63,38 @@ from typing import Any, Final
 
 from beancount import loader
 from beancount.core import data
+from beancount.core.amount import Amount
+from beancount.core.position import Cost
 from beancount.parser import parser
 from beancount.utils import encryption
 
+from autobook.book import identity
 from autobook.contracts import (
+    PROPOSAL_ID,
+    Candidate,
     CoaAccount,
     CoaContract,
     CorpusContract,
     CorpusRow,
+    ExistingAmount,
+    ExistingContract,
+    ExistingCost,
+    ExistingEntry,
+    ExistingFile,
+    ExistingId,
+    ExistingPosting,
+    ExistingRequest,
+    ExistingRootNames,
+    ExistingSearch,
+    NetMovement,
+    Occurrence,
     Root,
+    ScreenResult,
+    ScreenWindow,
+    SearchResult,
+    SettlementResult,
+    SettlementWindow,
+    decimal_cents,
 )
 
 __all__ = [
@@ -107,8 +131,9 @@ _CONFIRMED: Final = "*"
 class LedgerLoadError(Exception):
     """The ledger loaded with errors, so the contracts would be incomplete.
 
-    Beancount drops an entry it cannot load and carries on, so a ``coa`` or
-    ``corpus`` built from a load with errors silently lacks whatever was dropped.
+    Beancount drops an entry it cannot load and carries on, so a ``coa``,
+    ``corpus`` or ``existing`` built from a load with errors silently lacks whatever
+    was dropped.
     """
 
 
@@ -165,10 +190,10 @@ class Reading:
     """One load of the ledger.
 
     ``errors`` is every error the load reported, as ``file:line: message``.
-    :meth:`coa` and :meth:`corpus` refuse while there is one, because Beancount
-    drops an entry it cannot load: a contract built anyway would be silently
-    incomplete. ``root_names`` and ``files`` stay readable, since they are what a
-    caller needs to explain the errors.
+    :meth:`coa`, :meth:`corpus` and :meth:`existing` refuse while there is one,
+    because Beancount drops an entry it cannot load: a contract built anyway would
+    be silently incomplete. ``root_names`` and ``files`` stay readable, since they
+    are what a caller needs to explain the errors.
     """
 
     main: Path
@@ -181,6 +206,8 @@ class Reading:
     _corpus: CorpusContract | None
     # The files that were loaded, by normalised absolute path.
     _loaded: dict[str, _Read] = field(default_factory=dict, repr=False, compare=False)
+    # The loaded entries, for ``existing``; like ``coa``, only from a clean load.
+    _entries: tuple[data.Directive, ...] | None = field(default=None, repr=False, compare=False)
 
     def coa(self) -> CoaContract:
         if self.errors or self._coa is None:
@@ -191,6 +218,60 @@ class Reading:
         if self.errors or self._corpus is None:
             raise self._load_error()
         return self._corpus
+
+    def existing(self, request: ExistingRequest) -> ExistingContract:
+        """What this load already holds that ``request`` asks about.
+
+        Built from the loaded entries, never by reading a file again. A net
+        movement is summed exactly, whatever the caller's decimal context. Which
+        commodities are securities, for the trade-evidence flag, is what this load
+        declares (:func:`_securities`).
+
+        The request fails rather than be answered without an entry it must hold
+        (ch.5 section 5.1): a net movement it sums that needs more than 100 digits
+        raises ``decimal.Inexact`` or ``decimal.Rounded``, and an entry it carries
+        that has an unbooked cost raises ``TypeError``.
+        """
+        if self.errors or self._entries is None:
+            raise self._load_error()
+        rows = _existing_rows(self._entries)
+        counts = Counter(row.autobook_id for row in rows if row.autobook_id is not None)
+        roots = self.root_names
+        rules = _TradeRules.of(request, _securities(self._entries))
+        return ExistingContract(
+            root_names=ExistingRootNames(
+                assets=roots.assets,
+                liabilities=roots.liabilities,
+                equity=roots.equity,
+                income=roots.income,
+                expenses=roots.expenses,
+            ),
+            files=tuple(ExistingFile(path=str(f.path), sha256=f.sha256) for f in self.files),
+            errors=self.errors,
+            ids=tuple(
+                ExistingId(
+                    autobook_id=row.autobook_id,
+                    file=_meta_file(row.entry),
+                    line=_meta_line(row.entry),
+                    count=counts[row.autobook_id],
+                    entry=_existing_entry(row.entry),
+                )
+                for row in rows
+                if row.autobook_id is not None
+            ),
+            candidates=tuple(
+                SearchResult(search=search, candidates=tuple(_candidates(rows, search, rules)))
+                for search in request.searches
+            ),
+            screen=tuple(
+                ScreenResult(window=window, occurrences=tuple(_screen(rows, window, counts)))
+                for window in request.screen_windows
+            ),
+            settlement=tuple(
+                SettlementResult(window=window, entries=tuple(_settlement(rows, window, rules)))
+                for window in request.settlement_windows
+            ),
+        )
 
     def _load_error(self) -> LedgerLoadError:
         shown = "\n".join(self.errors)
@@ -226,6 +307,7 @@ def read(main: Path, source_accounts: Collection[tuple[str, ...]]) -> Reading:
         if clean
         else None,
         _loaded=snapshot,
+        _entries=tuple(entries) if clean else None,
     )
 
 
@@ -683,6 +765,283 @@ def _whole_cents(number: Decimal) -> int | None:
         return magnitude * int(10**shift)
     whole, rest = divmod(magnitude, 10**-shift)  # both ints, so exact
     return whole if rest == 0 else None
+
+
+# --- existing ----------------------------------------------------------------------
+
+# Net movements are summed exactly, whatever the caller's decimal context: Inexact
+# and Rounded are trapped, so a sum is exact or an error, never a rounded value. The
+# precision is finite, so one addition never takes more than 100 digits of memory,
+# whatever exponent a number has (a plugin can give 0E-10000000000); a statement
+# amount, up to 2**63 cents, takes 21. _exact_sum keeps zeros and numbers that cancel
+# out away from it. Every setting is given, as for _LOAD_CONTEXT.
+_SUM_CONTEXT: Final = decimal.Context(
+    prec=100,
+    rounding=decimal.ROUND_HALF_EVEN,
+    Emin=decimal.MIN_EMIN,
+    Emax=decimal.MAX_EMAX,
+    capitals=1,
+    clamp=0,
+    flags=[],
+    traps=[decimal.Inexact, decimal.Rounded, decimal.InvalidOperation, decimal.Overflow],
+)
+
+
+@dataclass(frozen=True)
+class _ExistingRow:
+    """One transaction ``existing`` can list."""
+
+    entry: data.Transaction
+    autobook_id: str | None
+
+
+def _existing_rows(entries: Iterable[data.Directive]) -> list[_ExistingRow]:
+    """Every transaction in the load except the loader's own, whatever its flag.
+
+    The loader makes transactions of its own only for ``pad``, and gives each the
+    pad directive's file and line. Transactions a user's plugin adds are the
+    ledger's, like any other.
+    """
+    pads = {_position(entry) for entry in entries if isinstance(entry, data.Pad)}
+    return [
+        _ExistingRow(entry, _autobook_id(entry))
+        for entry in entries
+        if isinstance(entry, data.Transaction) and _position(entry) not in pads
+    ]
+
+
+def _position(entry: data.Directive) -> tuple[object, object]:
+    return entry.meta.get("filename"), entry.meta.get("lineno")
+
+
+def _meta_file(entry: data.Transaction) -> str | None:
+    """The entry's file as the load gives it, or None where a plugin gave none."""
+    value = entry.meta.get("filename")
+    return value if isinstance(value, str) else None
+
+
+def _meta_line(entry: data.Transaction) -> int | None:
+    """The entry's line as the load gives it: a plugin's may be -1, 0 or missing."""
+    value = entry.meta.get("lineno")
+    # bool is a subclass of int, so isinstance() would let True through.
+    return value if type(value) is int else None
+
+
+def _autobook_id(entry: data.Transaction) -> str | None:
+    value = entry.meta.get("autobook-id")
+    return value if isinstance(value, str) and PROPOSAL_ID.fullmatch(value) else None
+
+
+def _units(entry: data.Transaction) -> dict[tuple[str, str], list[Decimal]]:
+    """The numbers the entry posts, by (account, currency), in posting order."""
+    units: dict[tuple[str, str], list[Decimal]] = {}
+    for posting in entry.postings:
+        amount = posting.units
+        if amount is None or not isinstance(amount.number, Decimal):
+            raise TypeError(f"units: a loaded posting has a number, got {amount!r}")
+        if not amount.number.is_finite():
+            raise TypeError(f"units: a loaded posting has a finite number, got {amount!r}")
+        units.setdefault((posting.account, amount.currency), []).append(amount.number)
+    return units
+
+
+def _exact_sum(numbers: Iterable[Decimal]) -> Decimal:
+    """The exact sum of ``numbers``, or an error from ``_SUM_CONTEXT``; never rounded.
+
+    A zero adds nothing, and nor do numbers that cancel out, but adding one at its
+    exponent can take more digits than any precision holds. So zeros are left out,
+    the numbers of each magnitude are added first, where numbers that cancel meet,
+    and the rest are added from the largest magnitude down, leaving out a part or a
+    partial sum that comes to zero. A sum of nothing but zeros is ``0``.
+    """
+    by_magnitude: dict[int, Decimal] = {}
+    for number in numbers:
+        if number:
+            # The exponent of its leading digit, which a number and its negation share
+            # however each is written: 1E+3, -1000 and -1000.00 all have 3.
+            key = number.adjusted()
+            found = by_magnitude.get(key)
+            by_magnitude[key] = number if found is None else _SUM_CONTEXT.add(found, number)
+    total = Decimal(0)
+    for key in sorted(by_magnitude, reverse=True):
+        part = by_magnitude[key]
+        if part:
+            total = _SUM_CONTEXT.add(total, part) if total else part
+    return total if total else Decimal(0)
+
+
+@dataclass(frozen=True)
+class _TradeRules:
+    """What makes an entry trade evidence (proposal 0005 section 18.1)."""
+
+    clearing: frozenset[tuple[str, ...]]
+    settlement: frozenset[tuple[str, ...]]
+    securities: frozenset[str]
+    # The known currencies less the securities: a declaration always wins.
+    currencies: frozenset[str]
+
+    @classmethod
+    def of(cls, request: ExistingRequest, securities: frozenset[str]) -> _TradeRules:
+        return cls(
+            clearing=frozenset(request.clearing_accounts),
+            settlement=frozenset(request.settlement_accounts),
+            securities=securities,
+            currencies=frozenset(request.known_currencies) - securities,
+        )
+
+    def flags(self, entry: ExistingEntry) -> bool:
+        """Whether a cash line may not take ``entry``.
+
+        Only a posting that moves something counts, in every branch: a zero one
+        records no movement. ``open`` directives are never consulted.
+        """
+        moving = [posting for posting in entry.postings if posting.moves]
+        # A combined trade-and-fee entry, whatever its other accounts.
+        if len(moving) >= 3 and any(  # noqa: PLR2004 - the rule is "three or more"
+            posting.account in self.settlement for posting in moving
+        ):
+            return True
+        return any(
+            posting.account in self.clearing
+            or posting.cost is not None
+            or posting.units.currency in self.securities
+            or (
+                posting.price is not None
+                and not {posting.units.currency, posting.price.currency} <= self.currencies
+            )
+            for posting in moving
+        )
+
+
+def _candidates(
+    rows: list[_ExistingRow], search: ExistingSearch, rules: _TradeRules
+) -> Iterator[Candidate]:
+    searched = (SEPARATOR.join(search.account), search.currency)
+    # Comparing Decimals is exact, so a sum of any exponent is compared as it is.
+    wanted = decimal_cents(search.amount_cents)
+    for row in rows:
+        if not search.date_from <= row.entry.date <= search.date_to:
+            continue
+        units = _units(row.entry)
+        # The other accounts are summed only for a candidate, which carries them.
+        if searched not in units or _exact_sum(units[searched]) != wanted:
+            continue
+        yield _candidate(row, units, rules)
+
+
+def _settlement(
+    rows: list[_ExistingRow], window: SettlementWindow, rules: _TradeRules
+) -> Iterator[Candidate]:
+    """Every entry that moves the account in the window, at any amount."""
+    searched = SEPARATOR.join(window.account)
+    for row in rows:
+        if not window.date_from <= row.entry.date <= window.date_to:
+            continue
+        units = _units(row.entry)
+        # One non-zero posting moves the account, even if its postings net to zero.
+        if any(any(numbers) for (account, _), numbers in units.items() if account == searched):
+            yield _candidate(row, units, rules)
+
+
+def _candidate(
+    row: _ExistingRow, units: dict[tuple[str, str], list[Decimal]], rules: _TradeRules
+) -> Candidate:
+    """The row as ``candidates`` and ``settlement`` carry it; ``units`` are its own."""
+    # Carried before it is hashed, so an unbooked cost is refused with the
+    # reader's reason (_existing_posting), not the hash's.
+    entry = _existing_entry(row.entry)
+    digest = identity.content_hash(row.entry)
+    return Candidate(
+        claim_key=row.autobook_id or digest,
+        content_hash=digest,
+        review_fingerprint=digest,
+        entry=entry,
+        net_movements=tuple(
+            NetMovement(
+                account=tuple(account.split(SEPARATOR)),
+                currency=currency,
+                amount=identity.number_text(_exact_sum(numbers), "net movement"),
+            )
+            for (account, currency), numbers in units.items()
+        ),
+        trade_evidence=rules.flags(entry),
+    )
+
+
+def _screen(
+    rows: list[_ExistingRow], window: ScreenWindow, counts: Counter[str]
+) -> Iterator[Occurrence]:
+    """Autobook's entries moving the account in the window's direction, at any amount."""
+    searched = (SEPARATOR.join(window.account), window.currency)
+    for row in rows:
+        if row.autobook_id is None:
+            continue
+        if not window.date_from <= row.entry.date <= window.date_to:
+            continue
+        found = _units(row.entry).get(searched)
+        if found is None:
+            continue
+        moved = _exact_sum(found)
+        if moved == 0 or (moved < 0) != (window.sign == "debit"):
+            continue
+        yield Occurrence(
+            autobook_id=row.autobook_id,
+            review_fingerprint=identity.content_hash(row.entry),
+            count=counts[row.autobook_id],
+        )
+
+
+def _existing_entry(entry: data.Transaction) -> ExistingEntry:
+    """The entry as loaded: what the content hash covers (``identity``).
+
+    A transaction a plugin adds may have no flag or no narration, which Beancount's
+    types allow; each is carried as None, like a missing payee.
+    """
+    return ExistingEntry(
+        date=entry.date,
+        flag=entry.flag,
+        payee=entry.payee,
+        narration=entry.narration,
+        tags=tuple(sorted(entry.tags or ())),
+        links=tuple(sorted(entry.links or ())),
+        postings=tuple(_existing_posting(entry, posting) for posting in entry.postings),
+    )
+
+
+def _existing_posting(entry: data.Transaction, posting: data.Posting) -> ExistingPosting:
+    cost, price = posting.cost, posting.price
+    # Refused on purpose (ch.5 section 5.1). Beancount books every cost a ledger
+    # file writes before any plugin runs, so an unbooked one (a CostSpec) comes from
+    # a plugin. Its lot is unknown, and neither the contract nor the content hash has
+    # a form for one, so the request fails rather than leave the entry out or guess.
+    if cost is not None and not isinstance(cost, Cost):
+        where = f"{entry.meta.get('filename', '?')}:{entry.meta.get('lineno', '?')}"
+        raise TypeError(
+            f"{where}: a posting has an unbooked cost ({type(cost).__name__}),"
+            " which existing does not carry"
+        )
+    return ExistingPosting(
+        account=tuple(posting.account.split(SEPARATOR)),
+        flag=posting.flag,
+        units=_existing_amount(posting.units),
+        cost=None
+        if cost is None
+        else ExistingCost(
+            number=identity.number_text(cost.number, "cost"),
+            currency=cost.currency,
+            date=cost.date,
+            label=cost.label,
+        ),
+        price=None if price is None else _existing_amount(price),
+    )
+
+
+def _existing_amount(amount: Amount | None) -> ExistingAmount:
+    if not isinstance(amount, Amount):
+        raise TypeError(f"expected an Amount, got {type(amount).__name__}")
+    return ExistingAmount(
+        number=identity.number_text(amount.number, "amount"), currency=amount.currency
+    )
 
 
 # --- helpers -----------------------------------------------------------------------
