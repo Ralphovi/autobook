@@ -12,6 +12,13 @@ This module holds the **rolling-origin backtest**, the **linkage backtest** (pro
 ``--currency``, ``--before-days``, ``--after-days``, ``--paperless-url``, ``--bill-type``,
 ``--credit-note-type`` and ``--total-field``.
 
+It also holds ``autobook trial mine``: the options of ``trial backtest``, plus
+``[--rules <rules.toml>] --min-precision <p> --min-held-out <n>``. It mines rule candidates
+from the whole corpus, with the cutoff :func:`autobook.pipeline.mining.default_cutoff`
+gives, and writes them to ``--out`` as the candidate file of
+:mod:`autobook.pipeline.rule_candidates`, leaving out those the rules file already holds.
+It writes ``--out`` alone and never opens staging.
+
 For every calendar month m after the first, the rows dated before the first day of m
 are the history, and month m is the test set. Nothing dated in m or later enters m's
 index, its token-Bayes counts or the rules mined for it, so no row's own future votes for
@@ -63,6 +70,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, TextIO, TypeVar
 
+from autobook import staging
 from autobook.contracts import (
     COA_NAME,
     CORPUS_NAME,
@@ -72,7 +80,8 @@ from autobook.contracts import (
     coa_from_json,
     corpus_from_json,
 )
-from autobook.pipeline import mining, paperless
+from autobook.pipeline import mining, paperless, rule_candidates
+from autobook.pipeline import rules as rules_file
 from autobook.pipeline.bill_matcher import (
     BankRow,
     BillMatchError,
@@ -96,6 +105,7 @@ __all__ = [
     "SWEEP_DISTANCES",
     "SWEEP_MARGINS",
     "add_backtest_arguments",
+    "add_mine_arguments",
     "backtest",
     "linkage",
     "main",
@@ -851,12 +861,17 @@ def run_trial() -> None:
 # --- command line -----------------------------------------------------------------
 
 
-def add_backtest_arguments(parser: argparse.ArgumentParser) -> None:
+def add_backtest_arguments(
+    parser: argparse.ArgumentParser,
+    *,
+    out_help: str = "where to write the report",
+    json_help: str = "accepted; the report is JSON either way",
+) -> None:
     """The options of the backtest command, for ``python -m autobook.pipeline.trial`` and
     for ``autobook trial backtest`` alike: both build their run from :func:`_run_backtest`."""
     parser.add_argument("--corpus", required=True, type=Path, help="a `corpus` contract file")
     parser.add_argument("--coa", required=True, type=Path, help="a `coa` contract file")
-    parser.add_argument("--out", required=True, type=Path, help="where to write the report")
+    parser.add_argument("--out", required=True, type=Path, help=out_help)
     # No `type=` on the numbers: argparse's refusal would quote the value.
     parser.add_argument("--max-distance", required=True, help="distance gate")
     parser.add_argument("--min-margin", required=True, help="margin gate")
@@ -880,8 +895,32 @@ def add_backtest_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="WORD",
         help="an upper-case word that marks an ambiguous merchant; repeatable",
     )
+    parser.add_argument("--json", action="store_true", help=json_help)
+
+
+def add_mine_arguments(parser: argparse.ArgumentParser) -> None:
+    """The options of ``autobook trial mine``: those of the backtest, and its own."""
+    add_backtest_arguments(
+        parser,
+        out_help="where to write the candidate file",
+        json_help="accepted; the candidate file is text either way",
+    )
     parser.add_argument(
-        "--json", action="store_true", help="accepted; the report is JSON either way"
+        "--rules",
+        type=Path,
+        default=None,
+        help="the rules file (default: rules.toml in the user config directory)",
+    )
+    # No default: the bars are the user's to set. Text, as the gates above.
+    parser.add_argument(
+        "--min-precision",
+        required=True,
+        help="the precision bar the candidate file carries, from 0 to 1",
+    )
+    parser.add_argument(
+        "--min-held-out",
+        required=True,
+        help="the bar on held-out rows the candidate file carries, at least 1",
     )
 
 
@@ -942,8 +981,8 @@ _FIELD: Final = re.compile(r"(?P<root>[A-Za-z_]+)(?:\[\d+\])*(?:\.[A-Za-z_]+(?:\
 # Where a kNN error the command line can cause is located: the threshold it refused.
 _THRESHOLDS: Final = frozenset({"max_distance", "min_margin"})
 
-# Where the mining library's refusal of a `backtest` setting can be located.
-_MINING: Final = frozenset({"clearing_accounts", "ambiguity_flags", CORPUS_NAME})
+# Where the mining library's refusal of a `backtest` or `mine` setting can be located.
+_MINING: Final = frozenset({"clearing_accounts", "ambiguity_flags", "rows", CORPUS_NAME})
 
 # An account path as the ledger writes it (`Assets:Bank`), and as `autobook export` does.
 _SEPARATOR: Final = ":"
@@ -1024,8 +1063,13 @@ class _ReportFile:
             self._new = (open(descriptor, "w", encoding="utf-8"), name)  # noqa: SIM115
         return self._new
 
-    def write(self, report: dict[str, Any]) -> None:
-        text = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    def write(self, report: dict[str, Any] | bytes) -> None:
+        """Write a report as JSON, or a candidate file's bytes as they are, mode 0600."""
+        if isinstance(report, bytes):
+            os.fchmod(self.reserve()[0].fileno(), 0o600)  # whatever the umask is
+            text = report.decode("utf-8")
+        else:
+            text = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         stream, name = self.reserve()
         with stream:
             stream.write(text)
@@ -1086,6 +1130,10 @@ def _read_coa(path: Path) -> CoaContract:
         raise _CoaFileError(exc) from None
 
 
+def _clearing_accounts(args: argparse.Namespace) -> tuple[_Account, ...]:
+    return tuple(tuple(name.split(_SEPARATOR)) for name in args.clearing_account)
+
+
 def _run_backtest(
     args: argparse.Namespace, corpus: CorpusContract, normaliser: Normaliser
 ) -> dict[str, Any]:
@@ -1098,11 +1146,91 @@ def _run_backtest(
         coa=_read_coa(args.coa),
         max_distance=max_distance,
         min_margin=min_margin,
-        clearing_accounts=tuple(
-            tuple(name.split(_SEPARATOR)) for name in args.clearing_account
-        ),
+        clearing_accounts=_clearing_accounts(args),
         ambiguity_flags=tuple(args.ambiguity_flag),
     )
+
+
+class _GuardedOutError(Exception):
+    """``--out`` names a file ``trial mine`` must not replace."""
+
+
+def _check_not_guarded(out: Path, rules_path: Path | None) -> None:
+    """Refuse an ``--out`` that is the rules file or the staging store, by the file it
+    leads to (``st_dev``, ``st_ino``), so under any path, a symbolic or a hard link too.
+
+    The default rules file is kept even when ``--rules`` names another.
+    """
+    try:
+        target = out.stat()
+    except OSError:
+        return  # no file there to keep; anything else wrong is `_check_out`'s to say
+    guarded = [rules_file.default_path(), staging.default_path()]
+    if rules_path is not None:
+        guarded.append(rules_path)
+    for path in guarded:
+        with contextlib.suppress(OSError):
+            if os.path.samestat(target, path.stat()):
+                raise _GuardedOutError
+
+
+def _held_by_rules(path: Path | None) -> tuple[frozenset[str], tuple[str, ...]]:
+    """The rule IDs and the ambiguity flags of the rules file. The default file may be
+    missing, and then holds none; a file named with ``--rules`` must load."""
+    if path is None:
+        try:
+            os.lstat(rules_file.default_path())
+        except FileNotFoundError:
+            return frozenset(), ()
+        except OSError:
+            pass  # there, or it cannot be told: `load` refuses it
+    loaded = rules_file.load(path)
+    return frozenset(rule.id for rule in loaded.rules), loaded.flag_words
+
+
+def _run_mine(
+    args: argparse.Namespace,
+    corpus: CorpusContract,
+    normaliser: Normaliser,
+    report_file: _ReportFile,
+) -> bytes:
+    """The candidate file of ``trial mine``. The settings and ``--out`` are checked before
+    anything is mined."""
+    bars = rule_candidates.parse_bars(args.min_precision, args.min_held_out)
+    max_distance = _number(float, args.max_distance, KnnError, "max_distance")
+    min_margin = _number(float, args.min_margin, KnnError, "min_margin")
+    coa = _read_coa(args.coa)
+    _check_not_guarded(args.out, args.rules)
+    _check_out(args.out, report_file)
+    held_ids, held_flags = _held_by_rules(args.rules)
+
+    rows = mining.mining_rows(corpus, normaliser)
+    cutoff = mining.default_cutoff(rows)
+    clearing = _clearing_accounts(args)
+    flags = (*args.ambiguity_flag, *held_flags)
+    imported = {row.row.source_account for row in rows}
+    mined = mining.mine(
+        rows,
+        coa=coa,
+        cutoff=cutoff,
+        max_distance=max_distance,
+        min_margin=min_margin,
+        clearing_accounts=clearing,
+        ambiguity_flags=flags,
+        imported_accounts=imported,
+    )
+    offered = [
+        candidate
+        for candidate in mined
+        if rule_candidates.rule_id(rule_candidates.candidate_id(candidate)) not in held_ids
+    ]
+    scored = rule_candidates.standalone(
+        offered,
+        rows,
+        cutoff=cutoff,
+        exclusions=mining.Exclusions(coa, clearing, flags, imported),
+    )
+    return rule_candidates.render(scored, cutoff=cutoff, bars=bars)
 
 
 def _run_linkage(
@@ -1152,7 +1280,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
-    """Run parsed arguments: this module's own command line, or ``autobook trial backtest``."""
+    """Run parsed arguments: this module's own command line, ``autobook trial backtest``
+    or ``autobook trial mine``."""
     report_file = _ReportFile(args.out)
     try:
         return _run(args, report_file)
@@ -1161,17 +1290,30 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _run(args: argparse.Namespace, report_file: _ReportFile) -> int:  # noqa: PLR0911, PLR0912 - one per refusal
+    report: dict[str, Any] | bytes
     try:
         corpus = corpus_from_json(args.corpus.read_text(encoding="utf-8"))
         normaliser = load_normaliser(args.normaliser_dir)
         if args.command == "linkage":
             report = _run_linkage(args, corpus, normaliser, report_file)
+        elif getattr(args, "trial_command", None) == "mine":  # `autobook trial mine`
+            report = _run_mine(args, corpus, normaliser, report_file)
         else:
             report = _run_backtest(args, corpus, normaliser)
     except _CoaFileError as exc:
         if isinstance(exc.cause, ContractError):
             return _refused("the coa file is not a valid `coa` contract", exc.cause, {COA_NAME})
         return _fail(f"cannot read the coa: {type(exc.cause).__name__}")
+    except rule_candidates.CandidateError as exc:
+        return _fail(str(exc))  # names a field or a fixed reason, never a value
+    except rules_file.RulesError:
+        # Its text names a rule by its ID, which is the user's own private label.
+        return _fail(
+            "the rules file is missing, unreadable, not private (mode 0600) or not valid"
+            " (RulesError)"
+        )
+    except _GuardedOutError:
+        return _fail("--out is the rules file or the staging store: nothing was written")
     except mining.MiningError as exc:
         return _refused("the mining settings were refused", exc, _MINING)
     except ContractError as exc:
