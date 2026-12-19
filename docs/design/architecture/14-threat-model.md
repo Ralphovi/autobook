@@ -76,6 +76,9 @@ driver hands over.
 | Memo text in the rule candidate file of `autobook trial mine` adds a line, a column or a candidate | Integrity, hostile counterparty | The match and every shown token are JSON strings, with control, format and line-separator characters escaped; candidates are read by ID, never by position; every measured column, the ID and the header's bars are bound by a check value (against a slip, not a forger); the command parses its own output before it replaces `--out` |
 | The rule candidate file, which holds tokens, creditor IDs and accounts, leaks | Confidentiality | A new file, mode `0600`, moved over `--out`; nothing of it, and no rule ID, is printed |
 | `trial mine --out` replaces the user's rules file or the staging store | Integrity, accidental | Refused before anything is written when `--out` leads to the same file (device and inode) as the rules file, the default rules file or the store |
+| A mined rule reaches the rules file without the user's decision | Integrity, accidental or hostile counterparty | The only route is a line marked `a` in the candidate file that `autobook rules accept` takes back, checked as the review file is (§12) and refused whole on any bad line. The rule is `auto` only where the held-out numbers of that rule alone meet both bars, and never with an edited target. Memo text goes into the rules file as TOML strings with non-showing characters escaped, so a memo cannot add a table or a key, and a pattern is the literal form of its token. A saved offer of an accepted rule is refused |
+| An editor saves the rules file while `rules accept` appends to it | Integrity, accidental | One `O_APPEND` write, one call and never a second for the rest, never a rewrite or a rename; after it the descriptor is read with `pread` alone, so nothing but the write moves its offset. Before the write, the path must name the descriptor's file and hold the bytes read. Before the commit, the path is asked and then the content read in one `pread`, the last call on the file: a save in place before that read, or by rename before the path is asked, exits 2 and records nothing. A call that does not commit takes its write back, under the staging lock, only where the path still names the file it wrote to and that file holds exactly the bytes read and the part of the block the descriptor's offset says the write got in. Anything else is left: a save made after the write is never cut, and where the bytes are ambiguous the save wins. Four windows stay open, W1 to W4, and no planned mechanism closes them, see 14.4 |
+| A second `rules accept`, a Ctrl-C, SIGTERM, SIGHUP or a kill leaves the rules file and staging out of step | Integrity, accidental | The write is inside one staging transaction, which a second run cannot take (exit 2), and each line is decided from the acceptance records read under its lock. A record is committed only for a rule the final check found in the file. SIGTERM and SIGHUP are handled as Ctrl-C from just before the write until `COMMIT` has returned or the take-back has finished: the same take-back, `interrupted`, exit 128 and the signal's number; a further signal once a take-back has begun is dropped, and one handled after `COMMIT` returned changes nothing; one handled once the records and the final check are done, with `COMMIT` next, is held, never raised, so that it changes nothing where `COMMIT` returns and ends the call `interrupted` only once the take-back of a failed `COMMIT` is done. What can be left is a rule at the end of the file without a record, which the same candidate file records when run again, appending only the rules the file lacks, if each rule in the file equals the one it would append field for field; the exit-2 message says when rules of the block may have been left, from what the rules path names at the end, and says to fix or remove the end of the file first where it does not load. The append is taken back only under the staging lock: where an error such as a full disk ends the transaction and gives the lock up, the lock is taken again first, and where another run recorded one of the rules meanwhile, the append stays. The acceptance records are looked at before the rules are compared, so a saved offer of an accepted rule is refused as accepted, also after the user edited the rule. A kill no handler sees after the write (W3) can leave the start of a rule, written so that it does not load as a rule with a field missing (14.4) |
 | A split row is approved with postings the user never saw | Integrity, accidental | Every posting of a `create_split` row is stored in staging and shown in the review file; the parser checks that all postings, the source posting included, sum to exactly zero |
 | A written batch that does not load as intended | Integrity, accidental | Read-back: the ledger is loaded again and every created row's proposal ID must appear exactly once with the approved date, accounts and amounts, and every matched row's recorded entry must still be present; no new load error; no byte before the appended entries and no other file changed; balances moved by exactly the sum of the postings written. On failure the previous file is restored (exit 6) and nothing is marked applied |
 | A row approved without the user seeing it | Integrity, accidental | Only rows marked `a` in the saved review file are written, as shown; large-language-model (LLM) rows are never pre-marked before their precision is measured |
@@ -145,6 +148,30 @@ driver hands over.
 - **A remote model backend sees allowlisted business-name tokens, account
   indices, amounts and signs.** Accepted when the user opts in; shown to the
   user exactly; avoided by the default local backend or no-AI mode.
+- **A save of the rules file, or a kill, next to `rules accept`.** No lock binds an
+  editor, and no planned mechanism closes these four windows: the writer lock of #38 binds
+  Autobook only, and editors and Fava do not know it. Chapter 5 (*`autobook rules
+  accept`*) names the same four. Outside them a save before the final check is caught
+  (exit 2, nothing recorded), a save made after the write is never cut, SIGTERM and
+  SIGHUP are handled as Ctrl-C, and a rule left at the end of the file is recorded by the
+  same candidate file run again.
+  - W1: a save after the final check (by rename, after the path was asked; in place, after
+    the content was read) and before the commit is a later edit of a rule already
+    accepted: if it drops the rule, staging still records it.
+  - W2: a save in place after the take-back's last read and before its cut loses its
+    bytes beyond the bytes read.
+  - W3: a kill no handler sees after the write and before the commit or the take-back
+    (SIGKILL, power loss, or any signal the command does not catch, SIGQUIT say) leaves
+    the block, or the start of it after a short write, at the end of the file.
+  - W4: a save in place between the check before the write and the write puts the block,
+    or the start of it a short write got in, behind the save, where it is left.
+
+  Where W3 or W4 leaves a file that does not load (the start of a rule after a short
+  write, or the block behind a save that does not load with it, one whose last line is
+  `rule = []` say), the user fixes or removes the end of the rules file and runs the same
+  command again; where the process lives to tell it, its message says so. The key order
+  makes a start of the block fail to load rather than load as a rule with a field
+  missing.
 - **Accounts without statement balances** have no admission-time balance check;
   only the both-ways overlap match, where their statements overlap.
   Shown as unprotected in the coverage report (`autobook status`).

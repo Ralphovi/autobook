@@ -9,17 +9,22 @@ package's writer records there what it applied and what undo may remove (proposa
 section 10; designed only). **Standard library only, and never `beancount`.**
 
 What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
-(``~/.local/share/…`` without it), ``PRAGMA user_version = 2``, with every table and
-column of section 11. ``propose`` writes ``statements``, ``statement_lines``,
+(``~/.local/share/…`` without it), ``PRAGMA user_version = 3``, with every table and
+column of section 11 and the two records of the mined rules (version 3):
+``rule_acceptances`` and ``rule_rejections``, which ``rules accept`` writes and ``trial
+mine`` reads the rejections of. ``propose`` writes ``statements``, ``statement_lines``,
 ``proposals`` and ``correction_holds``, ``review-file`` writes ``reviews``, and ``decide``
 writes a proposal's decision columns (:class:`DecisionColumns`);
 ``clearing_accounts``, ``transfers_pending``, ``operations`` and ``preimages`` are created
-empty and nothing writes them yet. A version 1 store is upgraded in place when
-:func:`open_store` opens it: columns and tables are added, and no row is dropped or
-changed. ``decide`` opens the store with :func:`open_current`, which creates and upgrades
-nothing, since a version 1 store holds no review it could decide. The directory is
-mode 0700 and the file 0600; a store with group or other permissions, another owner, or an
-unknown schema version is refused (:class:`StoreError`). The PostgreSQL URI is not built.
+empty and nothing writes them yet. An older store is upgraded in place: columns and tables
+are added, and no row is dropped or changed. :func:`open_store` upgrades as it opens.
+``rules accept`` opens with :func:`open_as_is` and upgrades inside its own transaction
+(:meth:`Store.upgrade`), so that a call that records nothing leaves the store at the
+version it had. ``decide`` and ``trial mine`` open with :func:`open_current`, which creates
+and upgrades nothing: version 2 holds everything of a review, and a version 1 store holds
+no review to decide and no rejection. The directory is mode 0700 and the file 0600; a
+store with group or other permissions, another owner, or an unknown schema version is
+refused (:class:`StoreError`). The PostgreSQL URI is not built.
 
 :func:`pending_queue` and :func:`status_counts` leave out rows dispositioned
 ``out_of_scope`` (proposal 0005 section 8).
@@ -60,13 +65,14 @@ __all__ = [
     "load_splits",
     "new_proposal_id",
     "new_ulid",
+    "open_as_is",
     "open_current",
     "open_store",
     "pending_queue",
     "status_counts",
 ]
 
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 
 # Version 1. A new store is made as version 1 and then upgraded, so a new store and an
 # upgraded one have the same schema.
@@ -196,6 +202,28 @@ CREATE TABLE preimages (
 );
 """
 
+# Version 3: what `rules accept` records of the mined rules (proposal 0004 section 4).
+# Additive only, so everything version 2 holds is where it was.
+_SCHEMA_3: Final = """
+CREATE TABLE rule_acceptances (
+    sequence INTEGER PRIMARY KEY,
+    rule_id TEXT NOT NULL,
+    candidate_id TEXT NOT NULL,
+    held_out_coverage INTEGER NOT NULL,
+    held_out_correct INTEGER NOT NULL,
+    min_precision TEXT NOT NULL,
+    min_held_out INTEGER NOT NULL,
+    mined_cutoff TEXT NOT NULL,
+    accepted_ts TEXT NOT NULL
+);
+CREATE TABLE rule_rejections (
+    candidate_id TEXT NOT NULL PRIMARY KEY,
+    held_out_coverage INTEGER NOT NULL,
+    held_out_correct INTEGER NOT NULL,
+    rejected_ts TEXT NOT NULL
+);
+"""
+
 _SELECT: Final = (
     "SELECT checksum, source_account, status, reason, period_start, period_end,"
     " coverage_start, closing_balance, balance_currency, closing_balance_date,"
@@ -210,6 +238,7 @@ _ADMITTED_OF: Final = (
 _CROCKFORD: Final = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _ULID_RANDOM_BITS: Final = 80
 _BUSY_SECONDS: Final = 5.0
+_RULE_RECORDS_VERSION: Final = 3  # the version that added the two tables
 
 
 class StoreError(Exception):
@@ -360,12 +389,42 @@ def default_path() -> Path:
 
 def open_store(path: Path | None = None) -> Store:
     """Create the store, or open the one at ``path`` (the default location if None),
-    upgrading a version 1 store in place.
+    upgrading an older store in place.
 
     Raises :class:`StoreError` for a store that is not private, is another user's, or
     has an unknown schema version.
     """
-    path = default_path() if path is None else path
+    connection = _connect(default_path() if path is None else path)
+    try:
+        _check_schema(connection)
+    except BaseException:
+        connection.close()
+        raise
+    return Store(connection)
+
+
+def open_as_is(path: Path | None = None) -> Store:
+    """Open the store at ``path`` (the default location if None) without touching its
+    schema, for a writer that upgrades it inside its own transaction
+    (:meth:`Store.upgrade`). A missing store is made, privately, as an empty file.
+
+    Raises :class:`StoreError` for a store that is not private, is another user's, or
+    has an unknown schema version.
+    """
+    connection = _connect(default_path() if path is None else path)
+    try:
+        version, tables = _schema(connection)
+        if not _known(version, tables):
+            raise _unknown_version(version)
+    except BaseException:
+        connection.close()
+        raise
+    return Store(connection)
+
+
+def _connect(path: Path) -> sqlite3.Connection:
+    """Open the private store at ``path``, its directory and an empty file made if
+    missing."""
     directory = path.parent
     try:
         if not directory.exists():
@@ -375,26 +434,22 @@ def open_store(path: Path | None = None) -> Store:
         if not path.exists():
             os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         _check_private(path, "file")
-        connection = sqlite3.connect(path, timeout=_BUSY_SECONDS, isolation_level=None)
+        return sqlite3.connect(path, timeout=_BUSY_SECONDS, isolation_level=None)
     except OSError as exc:
-        raise StoreError(
-            f"cannot open the staging store: {exc.strerror or 'an I/O error'}"
-        ) from None
+        raise _cannot_open(exc) from None
     except sqlite3.Error:
         raise StoreError("cannot open the staging store") from None
-    try:
-        _check_schema(connection)
-    except BaseException:
-        connection.close()
-        raise
-    return Store(connection)
+
+
+def _cannot_open(exc: OSError) -> StoreError:
+    return StoreError(f"cannot open the staging store: {exc.strerror or 'an I/O error'}")
 
 
 def open_current(path: Path | None = None) -> Store | None:
-    """Open the store at ``path`` (the default location if None) as it is: None where
-    there is none, or it is empty or at version 1, so that it holds no review. Unlike
-    :func:`open_store` it creates, upgrades and writes nothing, so a command that refuses
-    leaves the store byte-identical.
+    """Open the store at ``path`` (the default location if None) as it is, at version 2
+    or 3: None where there is none, or it is empty or at version 1, so that it holds no
+    review and no rejection. Unlike :func:`open_store` it creates, upgrades and writes
+    nothing, so a command that refuses leaves the store byte-identical.
 
     Raises :class:`StoreError` for a store that is not private, is another user's, or
     has an unknown schema version.
@@ -409,23 +464,39 @@ def open_current(path: Path | None = None) -> Store | None:
         uri = f"{path.absolute().as_uri()}?mode=rw"
         connection = sqlite3.connect(uri, uri=True, timeout=_BUSY_SECONDS, isolation_level=None)
     except OSError as exc:
-        raise StoreError(
-            f"cannot open the staging store: {exc.strerror or 'an I/O error'}"
-        ) from None
+        raise _cannot_open(exc) from None
     except sqlite3.Error:
         raise StoreError("cannot open the staging store") from None
+    try:
+        version, tables = _schema(connection)
+    except BaseException:
+        connection.close()
+        raise
+    if version in (2, SCHEMA_VERSION):
+        return Store(connection)
+    connection.close()
+    if _known(version, tables):
+        return None
+    raise _unknown_version(version)
+
+
+def _schema(connection: sqlite3.Connection) -> tuple[int, int]:
+    """The store's schema version and the number of objects in its schema."""
     try:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         tables = connection.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
     except sqlite3.Error:
-        connection.close()
         raise StoreError("cannot read the staging store") from None
-    if version == SCHEMA_VERSION:
-        return Store(connection)
-    connection.close()
-    if version == 1 or (version == 0 and tables == 0):
-        return None
-    raise StoreError(
+    return version, tables
+
+
+def _known(version: int, tables: int) -> bool:
+    """Whether the store is empty, or of a version this code reads or upgrades."""
+    return 1 <= version <= SCHEMA_VERSION or (version == 0 and tables == 0)
+
+
+def _unknown_version(version: int) -> StoreError:
+    return StoreError(
         f"the staging store has schema version {version}; Autobook uses {SCHEMA_VERSION}"
     )
 
@@ -440,31 +511,37 @@ def _check_private(path: Path, what: str) -> None:
 
 
 def _check_schema(connection: sqlite3.Connection) -> None:
-    """Make the schema of an empty store, or upgrade a version 1 store, each in one
-    transaction; refuse any other version."""
+    """Make the schema of an empty store, or upgrade an older one, in one transaction;
+    refuse an unknown version."""
+    version, tables = _schema(connection)
+    if not _known(version, tables):
+        raise _unknown_version(version)
+    if version == SCHEMA_VERSION:
+        return
     try:
-        version = connection.execute("PRAGMA user_version").fetchone()[0]
-        tables = connection.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
-        empty = version == 0 and tables == 0
-        if empty or version == 1:
-            connection.execute("BEGIN IMMEDIATE")
-            # Another process may have done it between the check and the lock.
-            found = connection.execute("PRAGMA user_version").fetchone()[0]
-            if found == 0:
-                _run(connection, _SCHEMA_1)
-            if found in (0, 1):
-                _run(connection, _SCHEMA_2)
-                connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            connection.execute("COMMIT")
-            version = connection.execute("PRAGMA user_version").fetchone()[0]
+        connection.execute("BEGIN IMMEDIATE")
+        _upgrade(connection)
+        connection.execute("COMMIT")
     except sqlite3.Error:
         with contextlib.suppress(sqlite3.Error):
             connection.execute("ROLLBACK")
         raise StoreError("cannot read the staging store") from None
-    if version != SCHEMA_VERSION:
-        raise StoreError(
-            f"the staging store has schema version {version}; Autobook uses {SCHEMA_VERSION}"
-        )
+
+
+def _upgrade(connection: sqlite3.Connection) -> None:
+    """Bring the schema to :data:`SCHEMA_VERSION` in the transaction already begun."""
+    # Read under the lock: another process may have done it since any check before it.
+    version, tables = _schema(connection)
+    if not _known(version, tables):
+        raise _unknown_version(version)
+    if version == SCHEMA_VERSION:
+        return
+    if version == 0:
+        _run(connection, _SCHEMA_1)
+    if version <= 1:
+        _run(connection, _SCHEMA_2)
+    _run(connection, _SCHEMA_3)
+    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
 def _run(connection: sqlite3.Connection, script: str) -> None:
@@ -498,6 +575,17 @@ class Store:
                 self._db.execute("ROLLBACK")
             raise
         self._db.execute("COMMIT")
+
+    def rollback(self) -> None:
+        """End the transaction that is open, if one is, so that nothing of it is
+        committed: :meth:`transaction` leaves one open when its ``COMMIT`` fails."""
+        if self._db.in_transaction:
+            self._db.execute("ROLLBACK")
+
+    def upgrade(self) -> None:
+        """Bring the schema to :data:`SCHEMA_VERSION` inside the transaction already
+        begun, so that it is committed, or rolled back, with what the caller records."""
+        _upgrade(self._db)
 
     # --- reads ---------------------------------------------------------------------
 
@@ -650,6 +738,23 @@ class Store:
             " ORDER BY post_date, proposal_id"
         )
         return [(r[0], r[1], r[2], r[3], datetime.date.fromisoformat(r[4])) for r in rows]
+
+    def accepted_rules(self) -> set[str]:
+        """The rule IDs that have an acceptance record. None in a store older than
+        version 3."""
+        if _schema(self._db)[0] < _RULE_RECORDS_VERSION:
+            return set()
+        return {r[0] for r in self._db.execute("SELECT rule_id FROM rule_acceptances")}
+
+    def rule_rejections(self) -> dict[str, tuple[int, int]]:
+        """For each rejected rule candidate, the held-out coverage and correct count it
+        was rejected at. None in a store older than version 3."""
+        if _schema(self._db)[0] < _RULE_RECORDS_VERSION:
+            return {}
+        rows = self._db.execute(
+            "SELECT candidate_id, held_out_coverage, held_out_correct FROM rule_rejections"
+        )
+        return {r[0]: (r[1], r[2]) for r in rows}
 
     def _statements(self, query: str, args: tuple[object, ...]) -> list[StatementRow]:
         rows = self._db.execute(query, args)
@@ -856,6 +961,42 @@ class Store:
                 json.dumps(baselines),
             ),
         )
+
+    def record_acceptance(
+        self,
+        rule_id: str,
+        candidate_id: str,
+        *,
+        held_out: tuple[int, int],  # coverage, correct
+        bars: tuple[str, int],  # minimum precision (as written), minimum held-out rows
+        mined_cutoff: datetime.date,
+    ) -> None:
+        """Record that a mined rule was accepted; ``sequence`` counts the acceptances in
+        order. An earlier rejection of its candidate no longer counts. The caller refuses
+        a rule that has a record already."""
+        self._db.execute(
+            "INSERT INTO rule_acceptances (rule_id, candidate_id, held_out_coverage,"
+            " held_out_correct, min_precision, min_held_out, mined_cutoff, accepted_ts)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (rule_id, candidate_id, *held_out, *bars, mined_cutoff.isoformat(), _now()),
+        )
+        self._db.execute("DELETE FROM rule_rejections WHERE candidate_id = ?", (candidate_id,))
+
+    def record_rejection(self, candidate_id: str, coverage: int, correct: int) -> None:
+        """Record that a candidate was rejected at these held-out numbers, replacing an
+        earlier rejection of it."""
+        self._db.execute(
+            "INSERT OR REPLACE INTO rule_rejections (candidate_id, held_out_coverage,"
+            " held_out_correct, rejected_ts) VALUES (?, ?, ?, ?)",
+            (candidate_id, coverage, correct, _now()),
+        )
+
+    @property
+    def in_transaction(self) -> bool:
+        """Whether the transaction is still open, so that nothing of it is committed and
+        its lock is held. SQLite ends one itself on some errors, a full disk among
+        them."""
+        return self._db.in_transaction
 
 
 @dataclass(frozen=True)

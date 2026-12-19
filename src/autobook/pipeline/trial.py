@@ -16,8 +16,11 @@ It also holds ``autobook trial mine``: the options of ``trial backtest``, plus
 ``[--rules <rules.toml>] --min-precision <p> --min-held-out <n>``. It mines rule candidates
 from the whole corpus, with the cutoff :func:`autobook.pipeline.mining.default_cutoff`
 gives, and writes them to ``--out`` as the candidate file of
-:mod:`autobook.pipeline.rule_candidates`, leaving out those the rules file already holds.
-It writes ``--out`` alone and never opens staging.
+:mod:`autobook.pipeline.rule_candidates`, leaving out those the rules file already holds,
+those ``autobook rules accept`` recorded as accepted, and those it recorded as rejected at
+the same held-out coverage and correct count. It writes ``--out`` alone: it reads staging
+and writes nothing to it, and a store it cannot read refuses the run, since the decisions
+would go unseen.
 
 For every calendar month m after the first, the rows dated before the first day of m
 are the history, and month m is the test set. Nothing dated in m or later enters m's
@@ -61,6 +64,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -1188,6 +1192,17 @@ def _held_by_rules(path: Path | None) -> tuple[frozenset[str], tuple[str, ...]]:
     return frozenset(rule.id for rule in loaded.rules), loaded.flag_words
 
 
+def _decisions() -> tuple[dict[str, tuple[int, int]], frozenset[str]]:
+    """The rejected candidates and the accepted rules ``rules accept`` recorded in the
+    staging store, which is read as it is: nothing is created or upgraded, and a store
+    older than version 3 holds neither."""
+    store = staging.open_current()
+    if store is None:
+        return {}, frozenset()
+    with contextlib.closing(store):
+        return store.rule_rejections(), frozenset(store.accepted_rules())
+
+
 def _run_mine(
     args: argparse.Namespace,
     corpus: CorpusContract,
@@ -1203,6 +1218,7 @@ def _run_mine(
     _check_not_guarded(args.out, args.rules)
     _check_out(args.out, report_file)
     held_ids, held_flags = _held_by_rules(args.rules)
+    rejected, accepted = _decisions()
 
     rows = mining.mining_rows(corpus, normaliser)
     cutoff = mining.default_cutoff(rows)
@@ -1219,10 +1235,13 @@ def _run_mine(
         ambiguity_flags=flags,
         imported_accounts=imported,
     )
+    # An accepted rule is not offered again, whatever its numbers, also where the rules
+    # file no longer holds it: re-accepting one is #243's.
+    known = held_ids | accepted
     offered = [
         candidate
         for candidate in mined
-        if rule_candidates.rule_id(rule_candidates.candidate_id(candidate)) not in held_ids
+        if rule_candidates.rule_id(rule_candidates.candidate_id(candidate)) not in known
     ]
     scored = rule_candidates.standalone(
         offered,
@@ -1230,7 +1249,14 @@ def _run_mine(
         cutoff=cutoff,
         exclusions=mining.Exclusions(coa, clearing, flags, imported),
     )
-    return rule_candidates.render(scored, cutoff=cutoff, bars=bars)
+    # A rejection stands while the numbers it was made on do.
+    kept = [
+        candidate
+        for candidate in scored
+        if rejected.get(rule_candidates.candidate_id(candidate))
+        != (candidate.held_out_coverage, candidate.held_out_correct)
+    ]
+    return rule_candidates.render(kept, cutoff=cutoff, bars=bars)
 
 
 def _run_linkage(
@@ -1312,6 +1338,12 @@ def _run(args: argparse.Namespace, report_file: _ReportFile) -> int:  # noqa: PL
             "the rules file is missing, unreadable, not private (mode 0600) or not valid"
             " (RulesError)"
         )
+    except staging.StoreError as exc:
+        return _fail(str(exc))  # holds no path or value
+    except sqlite3.Error:
+        # A decision that cannot be read is not taken as none: the candidates the user
+        # accepted or rejected would be offered again without a word.
+        return _fail("the staging store failed; nothing was written")
     except _GuardedOutError:
         return _fail("--out is the rules file or the staging store: nothing was written")
     except mining.MiningError as exc:

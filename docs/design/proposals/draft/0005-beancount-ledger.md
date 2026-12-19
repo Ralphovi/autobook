@@ -254,7 +254,8 @@ starts an editor or another program.
 | `autobook trial backtest …` | Rolling-origin backtest (§9.1) | read |
 | `autobook trial mine` | Mine rule candidates from history (proposal 0004) and score each on its own on the held-out rows. Takes `trial backtest`'s options, `--rules`, `--min-precision` and `--min-held-out`; `--out` is the private candidate file and may not be the rules file or staging | writes only its candidate file |
 | `autobook trial accept` | Record this trial's version tuple for production | none |
-| `autobook rules cluster` · `test RULE` · `accept RULE` | Cluster unresolved rows; score a candidate rule against history; add a scored rule to the rules file | read |
+| `autobook rules cluster` · `test RULE` | Cluster unresolved rows; score a candidate rule against history | read |
+| `autobook rules accept --from FILE` | Take back a saved candidate file of `trial mine`: append each rule marked `a` to the user rules file and record it, and each candidate marked `x`, in staging, all or nothing. Takes `--coa` (the targets are checked against it), `--rules` and `--check` | writes staging and appends to the user rules file |
 
 **Coverage** (proposal 0002 §3.3) is the part of `autobook status` that
 shows which accounts the balance check protects. It reads the configured
@@ -286,7 +287,7 @@ in force is shown against each source it covers. It reruns no check.
 | 2 | Usage or configuration error | nothing |
 | 3 | The batch gate or the version gate refused (§9.2, §9.3) | nothing, except the source holds a refused `propose` records (§9.3) |
 | 4 | The ledger is not writable as expected: the owned file is not included, its root-name options differ from the main file's, a ledger file changed during the run, another Autobook run holds the writer lock — or a **conflict**: the owned file was saved, or its permissions changed, during the write | nothing, in a refusal. In a conflict, staging records nothing as applied, but the entries may still be in the ledger (a save that kept them, such as an edited narration, stays at the owned path): the user's saved version is at the owned path, every displaced version is kept as a file beside the journal, and `autobook status` names them; the driver reports a conflict for the user to resolve, not a clean refusal, and must not retry until `autobook status` shows it resolved |
-| 5 | The review file did not parse, or is not private (§12); the line number or the reason is on standard error | nothing from the review file; for `apply`, a journal recovery that ran before the parse (§10.3) stands and is reported |
+| 5 | The review file, or the candidate file of `rules accept`, did not parse, or is not private (§12); the line number or the reason is on standard error | nothing from the review file; for `apply`, a journal recovery that ran before the parse (§10.3) stands and is reported |
 | 6 | The read-back or an assertion failed; no row of the batch was committed | nothing of Autobook's remains: the owned file holds its previous content again. A change to another included file that caused the failure is someone else's edit and is left as it is. If the batch was exchanged in, the previous file was restored and the rejected batch is kept as a pre-image beside the owned file and recorded in staging; a matched-only batch wrote nothing, so there is nothing to restore and no pre-image |
 | 7 | A statement was rejected at admission; the reason is reported per file | no line staged from that statement; its rejection and any source hold it raises are recorded (§5); the other statements of the call proceed (a periodless source's first call: all or none, its holds against a discarded statement discarded too, §5) |
 

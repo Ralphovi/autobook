@@ -17,7 +17,6 @@ import hashlib
 import importlib
 import os
 import re
-import sqlite3
 import stat
 import tempfile
 from pathlib import Path
@@ -253,9 +252,9 @@ class World:
         return path
 
     def write_store(self) -> Path:
-        """Bytes that are no database: opening them as the store would fail."""
+        """An empty store: `trial mine` reads it as holding no rejection."""
         self.store.parent.mkdir(parents=True, mode=0o700)
-        self.store.write_bytes(b"synthetic staging store")
+        self.store.write_bytes(b"")
         self.store.chmod(0o600)
         return self.store
 
@@ -829,15 +828,13 @@ def test_only_the_default_rules_file_may_be_missing(world: World) -> None:
     assert not world.default_rules.exists()
 
 
-def test_only_out_is_written_and_staging_is_not_opened(
+def test_only_out_is_written_and_staging_is_only_read(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def opened(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("staging was opened")
+        raise AssertionError("staging was opened to be written")
 
     monkeypatch.setattr(staging, "open_store", opened)
-    monkeypatch.setattr(staging, "open_current", opened)
-    monkeypatch.setattr(sqlite3, "connect", opened)
     world.mine()
     assert not world.store.parent.exists()  # none is made
 
