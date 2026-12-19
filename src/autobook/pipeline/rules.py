@@ -3,7 +3,10 @@
 Design: proposal 0005 sections 6, 6.1 and 18.1, the precedence table of proposal 0002
 section 5.1, and proposal 0004 section 4 for the fields of a mined rule.
 
-* :func:`load` reads the user's rules file and refuses it whole if anything in it is off;
+* :func:`load` reads the user's rules file and refuses it whole if anything in it is off
+  (:func:`loads` and :func:`check_private` are two of its steps, for
+  :mod:`autobook.pipeline.rule_accept`, which reads and appends through its own
+  descriptor);
 * :func:`classify` decides one row through the whole precedence order;
 * :func:`conflict_report` counts where rules, and rules and kNN, disagree on historical
   rows.
@@ -118,10 +121,12 @@ __all__ = [
     "RulesError",
     "SplitPart",
     "Tier",
+    "check_private",
     "classify",
     "conflict_report",
     "default_path",
     "load",
+    "loads",
     "row_from_memo",
 ]
 
@@ -272,7 +277,29 @@ def load(
     is missing or closed queues the rows the rule would decide (ch.6 section 6.3).
     """
     path = default_path() if path is None else path
-    return _rules(_parse(_read_private(path, owner_of)))
+    return loads(_read_private(path, owner_of))
+
+
+def loads(content: bytes) -> Rules:
+    """The rules of ``content``, the bytes of a rules file, checked as :func:`load` checks
+    them."""
+    return _rules(_parse(content))
+
+
+def check_private(
+    info: os.stat_result, *, owner_of: Callable[[os.stat_result], int] = _file_owner
+) -> None:
+    """Raise :class:`RulesError` unless ``info`` is that of a private regular file of the
+    user's."""
+    if not stat.S_ISREG(info.st_mode):
+        raise RulesError("the rules file is not a regular file")
+    if owner_of(info) != os.getuid():
+        raise RulesError("the rules file belongs to another user")
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        raise RulesError(
+            "the rules file is not private to its owner: group or others have a "
+            "permission on it (it needs mode 0600)"
+        )
 
 
 def _read_private(path: Path, owner_of: Callable[[os.stat_result], int]) -> bytes:
@@ -281,16 +308,7 @@ def _read_private(path: Path, owner_of: Callable[[os.stat_result], int]) -> byte
         # O_NONBLOCK: opening a FIFO that has no writer would otherwise never return.
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         try:
-            info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode):
-                raise RulesError("the rules file is not a regular file")
-            if owner_of(info) != os.getuid():
-                raise RulesError("the rules file belongs to another user")
-            if stat.S_IMODE(info.st_mode) & 0o077:
-                raise RulesError(
-                    "the rules file is not private to its owner: group or others have a "
-                    "permission on it (it needs mode 0600)"
-                )
+            check_private(os.fstat(descriptor), owner_of=owner_of)
             with os.fdopen(descriptor, "rb", closefd=False) as file:
                 return file.read()
         finally:

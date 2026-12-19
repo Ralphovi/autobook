@@ -1,4 +1,5 @@
-"""The check of the review file handed back (proposal 0005 section 12).
+"""The check of the review file handed back (proposal 0005 section 12), and of the rule
+candidate file, which ``rules accept`` takes back the same way.
 
 Saving the review file is the approval, so ``decide`` believes only bytes that were, from
 the first check to the end of the read, in a regular file owned by the user running
@@ -49,6 +50,7 @@ class RefusedError(Exception):
     """The file is not one Autobook believes; the text names why, never its content."""
 
     def __init__(self, reason: str) -> None:
+        self.reason = reason
         super().__init__(f"the review file is refused: {reason}; nothing was recorded")
 
 

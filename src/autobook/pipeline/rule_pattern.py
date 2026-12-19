@@ -174,6 +174,15 @@ class RulePattern:
         """
         return self._compiled.match(token) is not None
 
+    def __eq__(self, other: object) -> bool:
+        """The same pattern, so that two rules read from a file can be compared."""
+        if not isinstance(other, RulePattern):
+            return NotImplemented
+        return self._compiled == other._compiled
+
+    def __hash__(self) -> int:
+        return hash(self._compiled)
+
     def __repr__(self) -> str:
         return "RulePattern(...)"
 

@@ -20,15 +20,15 @@ All under `src/autobook/`, one module per building block. Each stub module sets
 `__all__` to the one name of its entry point; a block that has been built
 (`normaliser`, `classifier`, `trial`, `contracts`, `paperless`, `bill_matcher`,
 `statement_source`, `admission`, `review_file`, `review_parser`, `decide`, `handback`,
-`rule_candidates`, `staging`, `config`) exports its real API instead.
+`rule_candidates`, `rule_accept`, `staging`, `config`) exports its real API instead.
 
 | Path | Block |
 |------|-------|
 | `contracts.py` | The versioned contracts (section 5.1). Standard library only. |
-| `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose`, `review-file` and `decide` need it (*Staging store*, below). |
+| `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose`, `review-file`, `decide`, `rules accept` and `trial mine` need it (*Staging store*, below). |
 | `config.py` | The configuration file (proposal 0005 §4.5): `[ledger]` and `[[sources]]`, read with `tomllib`. Standard library only. |
-| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose`, `review-file`, `decide`, `trial backtest` and `trial mine` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
-| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file` with its parser `review_parser`, `handback` and `decide`, `trial` with the candidate file `rule_candidates` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
+| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose`, `review-file`, `decide`, `rules accept`, `trial backtest` and `trial mine` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
+| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file` with its parser `review_parser`, `handback` and `decide`, `trial` with the candidate file `rule_candidates` and its acceptance `rule_accept` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
 | `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. |
 
 Of the modules under `book/`, `reader` and `identity` are built; `applier`,
@@ -1547,8 +1547,9 @@ and mostly become creditor-ID rules.
 Built so far: the backtest, with rule mining (`autobook.pipeline.mining`, build step
 2g, R1), the linkage backtest, with their command lines (`autobook trial backtest`,
 `python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6), and the rule
-miner's candidate file with `autobook trial mine` (below). `autobook rules accept`, which
-reads that file back, and LLM-drafted candidates (#45) are not built.
+miner's candidate file with `autobook trial mine` and `autobook rules accept`, which takes
+that file back (below). `rules cluster` and `rules test`, the flagging and re-acceptance of
+stale mined rules (#243) and LLM-drafted candidates (#45) are not built.
 
 **Rule mining** (`mining.mine`, proposal 0004 §2 and §3 as amended by proposal 0005).
 A library function: it reads rows and writes nothing, and it never imports `gnucash` or
@@ -1606,8 +1607,19 @@ no inner cutoff and no unproven filter.
 `--ambiguity-flag`, `--json`), then `--rules`, `--min-precision` (a decimal from 0 to 1)
 and `--min-held-out` (a whole number, at least 1); the two bars have no default. It calls
 `mine` with the default cutoff, with the flags of the command line **and** of the rules
-file, and writes the candidate file to `--out`, mode `0600`. It opens no ledger and no
-staging, writes nothing else and prints nothing; a refusal exits 2 with no `--out`.
+file, and writes the candidate file to `--out`, mode `0600`. It opens no ledger, reads
+staging for what `rules accept` recorded and writes nothing to it, writes nothing else and
+prints nothing; a refusal exits 2 with no `--out`.
+
+- **Rejected candidates.** A candidate `rules accept` recorded as rejected is not offered
+  while its held-out coverage and correct count equal those of its latest rejection.
+- **Accepted candidates.** A candidate whose rule has an acceptance record is not
+  offered, whatever its numbers and whether or not the rules file still holds the rule:
+  offering it again is re-acceptance (#243).
+- **The store** may be missing, empty or older than version 3: it then holds no record,
+  and it is not upgraded. One that cannot be read (not private, an unknown version)
+  refuses the run with its fixed reason, for going on would offer rejected candidates
+  again without saying so.
 
 - **The rules file** is loaded as the engine loads it. A candidate whose rule ID,
   `mined-<candidate ID>`, a rule of it already has is not offered. Only the default file
@@ -1647,6 +1659,119 @@ unproven ones included:
   refuses the whole file, with the line number and a fixed reason. A line starting with
   `#` and a blank line are comments. `trial mine` parses its own output before it replaces
   `--out`.
+
+**`autobook rules accept --from FILE --coa FILE [--rules FILE] [--check]`**
+(`autobook.pipeline.rule_accept`) is the only route of a mined rule into the rules file.
+`--rules` defaults to the file the engine loads. It opens no ledger and prints nothing on
+success.
+
+- **The candidate file** is taken back as `decide` takes the review file
+  (`pipeline/handback`, proposal 0005 §12) and read by the parser above.
+- **Targets.** An edited target, and the target of every `a` line, must be an account of
+  `--coa` that is open today and is not the line's source account.
+- **The rules file** must exist (a mistyped `--rules` makes no file; a new one holds
+  `version = 1`) and load as the engine loads it.
+- **What is appended** for the `a` lines is one block, the rules in the order of their
+  lines: per line one `[[rule]]` with `id = "mined-<candidate ID>"`, `created-by =
+  "mined"`, `auto`, `mined_cutoff`, `held_out`, the creditor ID or pattern, `sign`,
+  `source` and, last, the target. The user's bytes are never re-serialised, renamed or
+  replaced; a rules path that is a symbolic link is followed, as the engine follows it,
+  and stays a link.
+- **`auto`** is true where the line's held-out numbers, those of its rule alone, meet both
+  bars of the header. No other line affects it. A rule with an edited target carries no
+  `held_out`, since the numbers measured another target, and has `auto = false`. Nothing
+  raises a written `auto = false`.
+- **All or nothing.** A line refused refuses the whole file with exit 5, its line number
+  and a fixed reason: the parser's reasons; an ID that is not the one its tier, source,
+  sign, match and mined target give (the check value does not show this: anyone can
+  compute it again); a target; a rule of the file with the same ID that differs in any
+  field; a rule that already has an acceptance record. The record is looked at before the
+  rules are compared, so a rule accepted before and edited by the user since is refused
+  as accepted. A candidate file that is not private is refused with exit 5 and the
+  reason. A rules file that is missing, not a private file of the user, unreadable or
+  unwritable, not valid, or that would not load with the block added, exits 2 with a
+  fixed reason. No message quotes a token, a memo, a creditor ID, an account or a rule
+  ID, so no `RulesError` text is passed on.
+- **`--check`** makes every refusal the call makes before it writes, with the same exit
+  code and message, and takes no staging transaction: it reads the store as `decide
+  --check` does, and makes, locks and writes nothing.
+- **Staging** (version 3) records, in one transaction, each accepted rule (rule ID,
+  candidate ID, held-out numbers, bars, `mined_cutoff`, sequence and time) and each
+  rejected candidate (candidate ID, coverage, correct count). Accepting a candidate drops
+  its rejection. A store that is missing, empty or at version 1 or 2 holds no record; it
+  is made, privately, or upgraded only by a call that records, in the transaction of its
+  records.
+- **Order.** The rules file is read first, then the store as it is, and every refusal
+  that needs no lock is made from those reads; `--check` stops there, and no refusal up
+  to there makes anything. Then, in one `BEGIN IMMEDIATE` transaction: the acceptance
+  records again, under the lock, and each `a` line decided from them, refused where its
+  rule has a record, recorded only where the file holds its rule equal field for field,
+  appended otherwise (the read before the lock may refuse a line, never let one through);
+  a check that the path still names the file read and that it holds the bytes read; one
+  `O_APPEND` write and `fsync`; the records; the final check; `COMMIT`. The write is one
+  call: one that gets only part of the block in fails, and no second write follows for
+  the rest. After it the file's descriptor is read with `pread` alone, so nothing but the
+  write moves its offset.
+- **The saves that are caught.** The final check asks the path first and reads the
+  content last, in one `pread` that asks for one byte more than expected, and nothing
+  reads or checks the file between that read and `COMMIT`. A save in place before that
+  read, and a save by rename before the path is asked, are seen: such a call exits 2 and
+  records nothing.
+- **The take-back.** A call that fails, is interrupted or finds the file changed after its
+  write and before `COMMIT` cuts the file back to the bytes read only where the path still
+  names the file it wrote to and that file holds exactly the bytes read and the part of
+  the block the write got in, which the descriptor's offset tells (the kernel sets it in
+  the write, so an interrupt cannot lose it). Anything else is left as it is: **a save
+  made after the write is never cut**, and where the bytes are ambiguous the save wins. (A
+  save whose bytes are exactly the bytes read and those written cannot be told from no
+  save, and is taken as none: it holds no byte of its own.) The take-back runs only under
+  the staging lock, so that no other run can have recorded a rule of the block: in the
+  transaction while that is open, or, where SQLite ended the transaction itself (on a
+  full disk, say) or the rollback ran, in a transaction taken again, and then only while
+  none of the block's rules has a record.
+- **Signals.** From just before the write until `COMMIT` has returned or the take-back has
+  finished, SIGTERM and SIGHUP are handled as Ctrl-C is: the same take-back, the message
+  `interrupted`, and exit 128 and the signal's number (143 and 129; 130 for Ctrl-C). Once
+  a take-back has begun, a further SIGINT, SIGTERM or SIGHUP is dropped: the first cause
+  decides the file, the records, the exit code and the message. A signal handled after
+  `COMMIT` returned changes nothing (exit 0): the store tells it was committed. One handled
+  once the records and the final check are done, with `COMMIT` next, is held and never
+  raised, so that it cannot cut short the take-back of a `COMMIT` that fails: where
+  `COMMIT` returns it changes nothing (exit 0), and where it fails the call ends
+  `interrupted` once the take-back is done. The handlers in place before are put back
+  after; a signal they ignore stays ignored.
+- **What the user is told.** A call that fails after it began on the rules file says
+  whether the rules file changed or staging failed, and whether rules of the block may
+  still be at the end of the rules file, which it tells from what the path names once the
+  take-back is done, so that a save by rename that kept them counts. Where they may, it
+  says to run the same command again to record them, and where the file they are left in
+  does not load, to fix or remove its end first.
+- **Replay.** A rule may be left at the end of the file without a record: by a kill, or
+  because the take-back left a save it sat behind. The same candidate file run again
+  records each rule the file holds equal, field for field as the engine reads it, appends
+  the rules it lacks in one block, and commits all the records at once. A run again after
+  a successful one is refused with exit 5: a saved offer of an accepted rule is not
+  replayed (re-acceptance is #243's). A record is never committed for a rule the final
+  check did not find in the file.
+- **Windows that stay open**, the same four chapter 14 §14.4 names. No planned mechanism
+  closes them: the writer lock of #38 binds Autobook only, and editors do not know it.
+  - W1: a save after the final check (by rename, after the path was asked; in place, after
+    the content was read) and before `COMMIT` is a later edit of a rule already accepted;
+    if it drops the rule, staging still records it.
+  - W2: a save in place after the take-back's last read and before its cut loses its bytes
+    beyond the bytes read.
+  - W3: a kill no handler sees after the write and before `COMMIT` or the take-back
+    (SIGKILL, power loss, or any signal the command does not catch, SIGQUIT say) leaves
+    the block, or the start of it after a short write, at the end of the file.
+  - W4: a save in place between the check before the write and the write puts the block,
+    or the start of it a short write got in, behind the save, where it is left.
+- **Repair by hand.** Where W3 or W4 leaves a file that does not load (the start of a rule
+  after a short write, or the block behind a save that does not load with it, one whose
+  last line is `rule = []` say), the user fixes or removes the end of the rules file and
+  runs the same command again, which then records or adds the rules; where the process
+  lives to tell it, its message says so. This is the standing repair, not a stopgap. The
+  key order makes a start of the block fail to load rather than load as a rule with a
+  field missing, `auto` fallen back to `true` above all.
 
 The backtest's method:
 
@@ -1840,6 +1965,15 @@ preimages(path PK,                        -- .autobook-preimage-<batch>-<ULID>: 
           kind,                           -- before | rejected (a failed batch exchanged back)
           sha256, kept_ts)                -- hash of the content at the path, so later saves to it are detected
 
+rule_acceptances(sequence PK,            -- the order of the acceptances
+          rule_id,                        -- mined-<candidate ID>
+          candidate_id,
+          held_out_coverage, held_out_correct,  -- the line's numbers at acceptance
+          min_precision, min_held_out,    -- the bars of the candidate file's header
+          mined_cutoff, accepted_ts)
+
+rule_rejections(candidate_id PK,         -- not offered again while these numbers hold
+          held_out_coverage, held_out_correct, rejected_ts)
 ```
 
 `line_key` is the bank-supplied line ID, or for sources whose IDs are
@@ -1867,7 +2001,7 @@ Amounts are integer cents. Document fields are IDs and counts, never content.
 
 **As built (#160, #31).** `staging.py` creates or opens SQLite at
 `$XDG_DATA_HOME/autobook/staging.sqlite3` (`~/.local/share/…` without it) with `PRAGMA
-user_version = 2`, and holds every table and column of the block above except the three
+user_version = 3`, and holds every table and column of the block above except the three
 document columns (`doc_id`, `doc_match`, `doc_candidates`), which come with proposal 0002's
 linking. `proposals` has the primary key `(source_account, line_key)`, so a line cannot be
 staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the line facts,
@@ -1875,7 +2009,8 @@ staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the
 standard library, `revision` 0 and `ts`; no disposition yet) and `correction_holds` (its
 `hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
 same row). `review-file` writes one `reviews` row per run, and `decide` writes the decision
-columns of the listed `proposals` (*Review file*, above).
+columns of the listed `proposals` (*Review file*, above). `rules accept` writes
+`rule_acceptances` and `rule_rejections` (version 3).
 `clearing_accounts`, `transfers_pending`, `operations` and `preimages` are created empty and
 nothing writes them yet, and no assertion is recorded.
 
@@ -1884,10 +2019,13 @@ completion, the bookmark directive and the removal of completed statements — a
 dropping of `released_entry` and of `match_source = rebound`, which the built store
 still has.
 
-**Upgrade.** A version 1 store (the four tables `propose` wrote first) is upgraded in place
-when it is opened: columns and tables are added in one transaction, and no row is dropped or
-changed. That upgrade is committed before the call judges any file, so it stands even if
-the call then fails. A new store has the same schema as an upgraded one.
+**Upgrade.** An older store (version 1, the four tables `propose` wrote first, or version 2)
+is upgraded in place: columns and tables are added in one transaction, and no row is dropped
+or changed. `propose` and `review-file` upgrade it as they open it, and that upgrade is
+committed before the call judges any file, so it stands even if the call then fails.
+`rules accept` upgrades it in the transaction that records, so a call that records nothing
+leaves its version as it was. `decide` and `trial mine` read a version 2 store as it is. A
+new store has the same schema as an upgraded one.
 
 **Queries.** `pending_queue(store)` is the pending review queue and `status_counts(store)`
 the number of proposals per status. Both leave out rows dispositioned `out_of_scope`
@@ -1901,7 +2039,7 @@ or others can reach, or whose schema version is unknown, is refused (exit 2). Th
 PostgreSQL URI below is not built yet.
 
 **One transaction per call (D4).** The writer lock, the journal and the pre-image checks are
-#38's. Until then a `propose`, `review-file` or `decide` call holds SQLite's `BEGIN IMMEDIATE` from before its first
+#38's. Until then a `propose`, `review-file`, `decide` or `rules accept` call holds SQLite's `BEGIN IMMEDIATE` from before its first
 staging read to one commit at the end, so a call that fails anywhere (a seam in staging that
 raises after the first file was written, a ledger that does not load) leaves every table as it
 was, and a second run waits, then is refused, instead of interleaving.
@@ -2076,7 +2214,8 @@ editor or another program (proposal 0005 §4.2).
 | `autobook trial linkage …` | Linkage backtest, proposal 0002 D2; reads paperless | none |
 | `autobook trial mine` | Mine rule candidates from history (proposal 0004) | read |
 | `autobook trial accept` | Record this trial's version tuple for production | none |
-| `autobook rules cluster` · `test RULE` · `accept RULE` | Cluster unresolved rows; score a candidate rule against history; add a scored rule to the rules file | read |
+| `autobook rules cluster` · `test RULE` | Cluster unresolved rows; score a candidate rule against history | read |
+| `autobook rules accept --from FILE --coa FILE [--rules FILE] [--check]` | Take back a saved candidate file of `trial mine`: append the accepted rules to the user rules file and record them and the rejected candidates, all or nothing (section 5.2) | none: reads a `coa` contract; writes staging and appends to the user rules file |
 
 Exit codes (proposal 0005 §4.3):
 
@@ -2087,7 +2226,7 @@ Exit codes (proposal 0005 §4.3):
 | 2 | Usage or configuration error | nothing |
 | 3 | The batch gate or the version gate refused | nothing, except the source holds a refused `propose` records (proposal 0005 §9.3) |
 | 4 | The ledger is not writable as expected: the owned file is not included, its root-name options differ from the main file's, a ledger file changed during the run, another Autobook run holds the writer lock — or a **conflict**: the owned file was saved, or its permissions changed, during the write | nothing, in a refusal. In a conflict, staging records nothing as applied, but the entries may still be in the ledger (a save that kept them, such as an edited narration, stays at the owned path): the user's saved version is at the owned path, every displaced version is kept as a file beside the journal, and `autobook status` names them; the driver reports a conflict for the user to resolve, not a clean refusal, and must not retry until `autobook status` shows it resolved |
-| 5 | The review file did not parse, or is not private (proposal 0005 §12); the line number or the reason is on standard error | nothing from the review file; for `apply`, a journal recovery that ran before the parse stands and is reported |
+| 5 | The review file, or the candidate file of `rules accept`, did not parse, or is not private (proposal 0005 §12); the line number or the reason is on standard error | nothing from the review file; for `apply`, a journal recovery that ran before the parse stands and is reported |
 | 6 | The read-back or an assertion failed; no row of the batch was committed | nothing of Autobook's remains: the owned file holds its previous content again. A change to another included file that caused the failure is someone else's edit and is left as it is. If the batch was exchanged in, the previous file was restored and the rejected batch is kept as a pre-image beside the owned file and recorded in staging; a matched-only batch wrote nothing, so there is nothing to restore and no pre-image |
 | 7 | A statement was rejected at admission; the reason is reported per file | no line staged from that statement; its rejection and any source hold it raises are recorded (proposal 0005 §5); the other statements of the call proceed (a periodless source's first call: all or none, its holds against a discarded statement discarded too, proposal 0005 §5) |
 

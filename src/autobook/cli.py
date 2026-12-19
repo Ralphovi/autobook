@@ -9,10 +9,12 @@ a saved review file is private (:mod:`autobook.pipeline.handback`), parses it an
 its decisions to staging (:mod:`autobook.pipeline.decide`),
 ``autobook trial backtest``, the rolling-origin backtest of an exported corpus
 (:mod:`autobook.pipeline.trial`), which reads two contract files and writes one report
-file, and ``autobook trial mine``, which writes the candidate file of the rules mined from
-such a corpus. ``export``, ``propose`` and ``decide`` reach the ledger only through
-:mod:`autobook.book.reader` and :mod:`autobook.contracts`, and only read it;
-``review-file`` and ``trial`` open no ledger.
+file, ``autobook trial mine``, which writes the candidate file of the rules mined from
+such a corpus, and ``autobook rules accept``, which takes that file back, appends the
+accepted rules to the user's rules file and records the decisions in staging
+(:mod:`autobook.pipeline.rule_accept`). ``export``, ``propose`` and ``decide`` reach the
+ledger only through :mod:`autobook.book.reader` and :mod:`autobook.contracts`, and only
+read it; ``review-file``, ``trial`` and ``rules`` open no ledger.
 
 Standard output carries what was asked for, ``export``'s contracts, ``propose``'s report
 or the review file, or nothing: every one is built before any is written; whatever else
@@ -30,6 +32,7 @@ import fcntl
 import json
 import os
 import re
+import signal
 import sqlite3
 import sys
 import textwrap
@@ -45,7 +48,9 @@ from autobook.contracts import (
     COA_NAME,
     CORPUS_NAME,
     CoaContract,
+    ContractError,
     CorpusContract,
+    coa_from_json,
     coa_to_json,
     corpus_to_json,
 )
@@ -68,7 +73,8 @@ _EXIT_USAGE: Final = 2
 _EXIT_GATE: Final = 3
 
 # "The review file did not parse" (section 4.3), or is not private (section 12): the line
-# number or the reason is on standard error, and nothing of the file is recorded.
+# number or the reason is on standard error, and nothing of the file is recorded. `rules
+# accept` refuses its candidate file with it in the same way.
 _EXIT_REVIEW_FILE: Final = 5
 
 # "A statement was rejected at admission" (section 4.3): the reason is reported per
@@ -78,6 +84,16 @@ _EXIT_REJECTED: Final = 7
 # Interrupted (Ctrl-C): 128 and the number of SIGINT, the status a shell gives a
 # command its interrupt ended.
 _EXIT_INTERRUPTED: Final = 130
+
+# `rules accept` handles SIGTERM and SIGHUP as Ctrl-C while its write is in flight: 128 and
+# the number of SIGTERM, and of SIGHUP, the status a shell gives a command each ended.
+_EXIT_TERMINATED: Final = 143
+_EXIT_HUNG_UP: Final = 129
+_EXIT_SIGNALLED: Final[dict[int, int]] = {
+    signal.SIGINT: _EXIT_INTERRUPTED,
+    signal.SIGTERM: _EXIT_TERMINATED,
+    signal.SIGHUP: _EXIT_HUNG_UP,
+}
 
 # In the order they are printed.
 _CONTRACTS: Final = (COA_NAME, CORPUS_NAME)
@@ -175,6 +191,35 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
         "--config",
         type=Path,
         help="the configuration file (default: $XDG_CONFIG_HOME/autobook)",
+    )
+    rules_command = commands.add_parser("rules", help="tooling over the rules file")
+    rules_commands = rules_command.add_subparsers(dest="rules_command", required=True)
+    accept = rules_commands.add_parser(
+        "accept",
+        help=(
+            "record the decisions of a candidate file: appends to the rules file and writes"
+            " staging, never the ledger"
+        ),
+    )
+    accept.add_argument(
+        "--from",
+        dest="candidate_file",
+        required=True,
+        type=Path,
+        metavar="FILE",
+        help="the saved candidate file of `trial mine`",
+    )
+    accept.add_argument(
+        "--coa", required=True, type=Path, metavar="FILE", help="a `coa` contract file"
+    )
+    accept.add_argument(
+        "--rules",
+        type=Path,
+        metavar="FILE",
+        help="the rules file (default: rules.toml in the user config directory)",
+    )
+    accept.add_argument(
+        "--check", action="store_true", help="validate only; write and record nothing"
     )
     trial_command = commands.add_parser(
         "trial", help="trial tooling over an exported corpus; writes only its --out file"
@@ -522,6 +567,49 @@ def _decided(data: bytes, coa: CoaContract, *, check: bool) -> list[str]:
         store.close()
 
 
+# --- rules accept ---------------------------------------------------------------------
+
+
+def _rules_accept(args: argparse.Namespace) -> int:  # noqa: PLR0911 - one per refusal
+    # The first step, as `decide`'s: a file that is refused opens nothing else.
+    try:
+        with handback.check(args.candidate_file) as handed:
+            data = handback.read(handed, review_parser.MAX_FILE_BYTES + 1)
+    except handback.RefusedError as exc:
+        return _fail(
+            f"the candidate file is refused: {exc.reason}; nothing was recorded",
+            _EXIT_REVIEW_FILE,
+        )
+    except FileNotFoundError as exc:  # nothing was handed back: a usage error
+        return _fail(f"cannot read the candidate file: {exc.strerror or 'an I/O error'}")
+    # They load numpy and scikit-learn: see `main`.
+    from autobook.pipeline import rule_accept, rule_candidates, rules  # noqa: PLC0415
+
+    try:
+        saved = rule_candidates.parse(data)
+        try:
+            text = args.coa.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _fail(f"cannot read the coa: {type(exc).__name__}")
+        path = rules.default_path() if args.rules is None else args.rules
+        rule_accept.accept(saved, coa=coa_from_json(text), rules_path=path, check=args.check)
+    except rule_accept.Interrupted as exc:  # what got in was taken back, as for Ctrl-C
+        return _fail("interrupted", _EXIT_SIGNALLED[exc.signum])
+    except rule_candidates.CandidateFileError as exc:
+        return _fail(str(exc), _EXIT_REVIEW_FILE)  # a line number and a fixed reason
+    except ContractError:  # its words quote the value it refuses
+        return _fail("the coa file is not a valid `coa` contract")
+    except (rule_accept.RulesFileError, staging.StoreError) as exc:
+        return _fail(str(exc))
+    except sqlite3.Error:
+        return _fail("the staging store failed; nothing was recorded")
+    except (TypeError, ValueError, KeyError):
+        # As `decide`'s: the exception's words may quote a token, an account or a rule ID,
+        # so they are not passed on.
+        return _fail("a record or a rule cannot be read; nothing was recorded")
+    return 0
+
+
 # --- shared ---------------------------------------------------------------------------
 
 
@@ -755,20 +843,23 @@ def _write_all(stream: BinaryIO, data: bytes) -> None:
         view = view[written:]
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 - one per command
     """Run the command line and return the exit code.
 
     0 on success, 1 when ``review-file`` finds no pending row, 2 on a usage,
     configuration, staging or ledger-load failure (for ``trial backtest`` and ``trial
-    mine``, a refusal, with no ``--out`` written), 3 when ``propose`` is refused for a
-    changed periodless setting or ``decide`` for a review file that is not of a current
-    review, 5 when ``decide`` cannot parse the review file or refuses it as not private,
-    7 when ``propose`` rejected a statement, 130 when interrupted (Ctrl-C,
-    :func:`_interrupted`).
+    mine``, a refusal, with no ``--out`` written; for ``rules accept``, also a rules file
+    that cannot be added to or that changed, and a store another run holds), 3 when
+    ``propose`` is refused for a changed periodless setting or ``decide`` for a review
+    file that is not of a current review, 5 when ``decide`` or ``rules accept`` cannot
+    take its file (it does not parse, is not private, or a line of it is refused), 7 when
+    ``propose`` rejected a statement, 130 when interrupted (Ctrl-C, :func:`_interrupted`),
+    and 143 and 129 when SIGTERM or SIGHUP stops ``rules accept`` while its write is in
+    flight.
     Arguments argparse refuses raise ``SystemExit(2)``. For ``export``, ``propose``,
     ``review-file`` and ``decide``, descriptor 1 is left pointing at standard error, or at
-    os.devnull if that is closed (:func:`_stdout_kept`); ``trial`` writes no standard
-    output.
+    os.devnull if that is closed (:func:`_stdout_kept`); ``trial`` and ``rules`` write no
+    standard output.
     """
     try:
         # The trial tooling loads numpy and scikit-learn. With standard error closed
@@ -783,6 +874,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _review_file()
         if args.command == "decide":
             return _decide(args)
+        if args.command == "rules":
+            return _rules_accept(args)
         if args.command == "trial":
             from autobook.pipeline import trial  # noqa: PLC0415 - see above
 

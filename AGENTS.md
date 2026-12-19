@@ -203,13 +203,16 @@ one does not produce an error — it produces a wrong ledger.
   updated. Without it, two runs can both pass the compare and the second
   overwrites the first. A run that cannot take the lock writes nothing.
   *Not yet built (2026-12-07, #160, D4):* the writer lock, the journal and the pre-image
-  checks are #38's. Until it lands, `propose`, `review-file` and `decide` are the only
-  commands that write, and they write staging only: each holds SQLite's `BEGIN IMMEDIATE`
-  from before its first staging read to one commit at the end, so a second run is refused
-  rather than interleaved and a failing call records nothing. `review-file` (#32) and
-  `decide` (#194) are scoped exceptions: they record the review a file's header names and
-  the saved file's decisions, which the review loop needs and which is built before the
-  writer. No other command may write before #38.
+  checks are #38's. Until it lands, `propose`, `review-file`, `decide` and `rules accept`
+  are the only commands that write. The first three write staging only; `rules accept`
+  writes staging and appends to the user's rules file, never to the ledger. Each holds
+  SQLite's `BEGIN IMMEDIATE` from before its first staging read to one commit at the end,
+  so a second run is refused rather than interleaved and a failing call records nothing;
+  `rules accept` makes its append inside that transaction. `review-file` (#32), `decide`
+  (#194) and `rules accept` (proposal 0004, R2) are scoped exceptions: they record the
+  review a file's header names, the saved file's decisions, and the user's decisions on
+  mined rules with the rules they accept, which are built before the writer. No other
+  command may write before #38.
 - **Read back, then report.** After the replace, load the ledger again. A row
   is reported applied — in `apply-out` and as `applied` in staging — only after
   the read-back and every assertion have passed. For a created row the
