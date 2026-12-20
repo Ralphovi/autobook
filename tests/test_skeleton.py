@@ -34,6 +34,7 @@ IMPLEMENTED = {
     "autobook.pipeline.rule_accept",
     "autobook.pipeline.rule_candidates",
     "autobook.pipeline.rule_pattern",
+    "autobook.pipeline.rule_staleness",
     "autobook.pipeline.rules",
     "autobook.pipeline.statement_source",
     "autobook.pipeline.trial",

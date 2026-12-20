@@ -9,11 +9,12 @@ that are not in the file yet, in the order of their lines, and one commit of eve
 **Order.** The rules file is checked through its path, then opened, checked again and read
 first, then the store as it is, and every refusal that needs no lock is made; ``--check``
 stops there. The rest runs in one staging transaction, the scoped exception ``decide``
-writes under (AGENTS.md): the acceptance records are read again under the lock and each
-``a`` line is decided from them, refused if its rule has a record, recorded only if the
-file holds its rule equal, appended otherwise; then a check that the rules path still names
-the file read and that it holds the bytes read, one ``O_APPEND`` write, the records, the
-final check and ``COMMIT``. The file is never re-serialised, renamed or replaced, and is
+writes under (AGENTS.md): the acceptance records and correction counts are read again
+under the lock and each ``a`` line is decided from them, refused if its rule has a record
+or a correction (an unflagged line), recorded only if the file holds its rule equal,
+appended otherwise; then a check that the rules path still names the file read and that
+it holds the bytes read, one ``O_APPEND`` write, the records, the final check and
+``COMMIT``. The file is never re-serialised, renamed or replaced, and is
 reached through the one descriptor it was read through (a symbolic link is followed, as
 :func:`rules.load` follows it). Nothing but the write moves that descriptor's offset: every
 read of it is a ``pread``.
@@ -64,9 +65,40 @@ the same command again; where the process lives to say so, its message says that
 are written so that no start of the block loads as a rule with a field missing:
 ``created-by = "mined"`` comes first, after the ID, and ``target`` last.
 
+**Accepting a stale rule again** (proposal 0004 section 4, "Rules go stale"). A line
+``trial mine`` flagged ``stale:N:C`` (:mod:`autobook.pipeline.rule_staleness`) is the
+offer of a mined rule review has corrected since its latest acceptance, or that has no
+acceptance record: an ``a`` on it records an acceptance, with the line's numbers, which
+count each correction that stands as a miss, and C as the correction count it saw. It
+appends nothing where the file holds the rule; where the file lacks it and it was never
+accepted (N is 0), it appends it as an unflagged line would, on those numbers. It lifts
+the rule's suspension only where those numbers meet both bars; where they miss, the
+acceptance is recorded and the rule stays suspended. It never raises a rule the file says
+is ``auto = false``: where the numbers meet both bars it says so on standard error, naming
+the rule's ID only, and leaves the file as it is. The whole file is refused (exit 5) for a
+flagged ``a`` line whose rule has been accepted since the offer was written, was accepted
+and is no longer in the file, has been corrected since, or is in the file changed in any
+field but ``auto``, ``held_out`` and ``mined_cutoff``, for one whose target was edited,
+and for one whose file has a bar below the one the rule's latest acceptance was held to:
+the bars are the user's to choose when mining, and lowered once a miss was seen they
+would lift a suspension on less than the rule was accepted on. An unflagged ``a`` line is
+refused for a rule review has corrected, whether the file holds it or not: its numbers do
+not count the corrections, so such a rule is accepted only from its flagged line.
+
+**A rule review corrected before any acceptance measured it.** The flagged line of a rule
+review corrected while it had no acceptance record (one never accepted, or one a killed
+run left in the file without its record) is flagged ``stale:0:C``, C above 0. Accepting it
+records the rule's first acceptance, on numbers that count each correction, and lifts
+nothing, nor does any later acceptance of the rule: a rule appended for it says ``auto =
+false``, and where the numbers meet both bars standard error says that the rule stays
+suspended, naming its ID only. Each acceptance is held to the bars of the one before, and
+those of this one were chosen with the corrections in view, the rule's own bars lost with
+its record or never set.
+
 Candidate lines, rules and accounts are personal data (ch.8 section 8.5): a refusal is a
 fixed reason, for the candidate file with its line number. A rule's ID is the user's own
-label, so no :class:`rules.RulesError` text is passed on.
+label, so no :class:`rules.RulesError` text is passed on. The only messages that name a
+rule are the two notes above, of a mined rule's ID, which shows a hash only.
 
 Pipeline module: must never import `beancount`.
 """
@@ -84,7 +116,7 @@ import stat
 import threading
 import unicodedata
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -159,6 +191,26 @@ STAGING_OVERTAKEN: Final = (
 )
 
 
+# A flagged line is refused (exit 5, with its line number) where it is not the offer of
+# the rule as it stands.
+ACCEPTED_SINCE: Final = "the rule has been accepted again since this line was written"
+DELETED: Final = "the rule this line offers again is not in the rules file"
+CORRECTED_AGAIN: Final = "review has corrected the rule again since this line was written"
+TARGET_CHANGED: Final = "the target of a rule offered again cannot be changed"
+RULE_CHANGED: Final = "the rules file holds this rule changed since it was mined"
+# A bar of the file below the one the rule's latest acceptance was held to: lowered once
+# the miss was seen, it would lift a suspension on numbers that missed the rule's own bar.
+BARS_LOWERED: Final = (
+    "a bar of this file is below the one the rule was last accepted with: mine again with"
+    " bars at least as strict"
+)
+# An unflagged line of a rule review has corrected, whether the rules file holds it or not.
+CORRECTED_SINCE: Final = (
+    "review has corrected this rule, and an unflagged line does not count that: mine again"
+    " for its flagged line"
+)
+
+
 class RulesFileError(Exception):
     """The rules file cannot be added to, or the call failed part way; the text is fixed
     and holds nothing of the file."""
@@ -184,17 +236,45 @@ class _UnwritableError(Exception):
 @dataclass(frozen=True)
 class _Plan:
     """What a call appends: ``added``, the rules the file lacks in the order of their
-    lines, and ``appended``, their IDs."""
+    lines, and ``appended``, their IDs; ``suspended``, the rules a stale rule's line
+    accepts that stay suspended whatever its numbers (:func:`_lifts`); and what to tell
+    the user once it is recorded."""
 
     added: bytes = b""
     appended: frozenset[str] = frozenset()
+    notes: tuple[str, ...] = ()
+    suspended: frozenset[str] = frozenset()
 
 
-def accept(saved: CandidateFile, *, coa: CoaContract, rules_path: Path, check: bool) -> None:
+@dataclass(frozen=True)
+class _Records:
+    """What staging holds of the mined rules: each accepted rule's acceptance count and
+    the bars its latest acceptance was held to, each corrected rule's correction count,
+    and the rules review corrected before their first acceptance."""
+
+    acceptances: dict[str, int] = field(default_factory=dict)
+    corrections: dict[str, int] = field(default_factory=dict)
+    bars: dict[str, tuple[str, int]] = field(default_factory=dict)
+    corrected_first: frozenset[str] = frozenset()
+
+    @classmethod
+    def read(cls, store: staging.Store) -> _Records:
+        records = store.rule_records()
+        acceptances = {rule: record.acceptances for rule, record in records.items()}
+        bars = {rule: record.bars for rule, record in records.items()}
+        first = frozenset(rule for rule, record in records.items() if record.first_baseline)
+        return cls(acceptances, store.rule_corrections(), bars, first)
+
+
+def accept(
+    saved: CandidateFile, *, coa: CoaContract, rules_path: Path, check: bool
+) -> list[str]:
     """Record the decisions of the candidate file ``saved``: append each ``a`` candidate
-    to the rules file at ``rules_path`` and record it, and each ``x`` one, in the staging
-    store at its default path. With ``check``, make every refusal only: nothing is made,
-    written or locked.
+    to the rules file at ``rules_path`` and record it, record each ``a`` on a stale rule's
+    line as its acceptance again (appending the rule only where the file lacks it and it
+    was never accepted), and each ``x`` one, in the staging store at its default path.
+    With ``check``, make every refusal only: nothing is made, written or locked. What to
+    tell the user once the records are committed.
 
     Raises :class:`CandidateFileError` for the file, :class:`RulesFileError` for the rules
     file and for a failure after the write, :class:`Interrupted` for a signal while the
@@ -207,12 +287,13 @@ def accept(saved: CandidateFile, *, coa: CoaContract, rules_path: Path, check: b
     # Opened before the store: a rules file that cannot be added to creates no store.
     with _RulesFile.opened(rules_path, writable=bool(accepted)) as target:
         if not (accepted or rejected):
-            return
+            return []
         # Every refusal that needs no lock, from the store as it is (`decide --check` reads
         # it so). It may refuse a line; one it lets through is decided again under the lock.
         _plan(saved, accepted, target, _recorded_as_is())
-        if not check:
-            _commit(saved, accepted, rejected, target)
+        if check:
+            return []
+        return list(_commit(saved, accepted, rejected, target))
 
 
 def _check_lines(saved: CandidateFile, coa: CoaContract, today: datetime.date) -> None:
@@ -231,6 +312,10 @@ def _check_lines(saved: CandidateFile, coa: CoaContract, today: datetime.date) -
     for line in saved.lines:
         if _own_id(line) != line.candidate:
             raise CandidateFileError("the ID does not match the line's rule", line.number)
+        # A stale rule's line is accepted as it was mined, never with another target: its
+        # numbers measured the mined one, and a rule of the file is never edited.
+        if line.stale is not None and line.status == "a" and line.target != line.mined:
+            raise CandidateFileError(TARGET_CHANGED, line.number)
         if line.target == line.mined and line.status != "a":
             continue
         if line.target == line.source:
@@ -254,39 +339,50 @@ def _own_id(line: CandidateLine) -> str:
     return candidate_id(measured)
 
 
-def _recorded_as_is() -> set[str]:
-    """The rule IDs with an acceptance record, the store read as it is, with no
+def _recorded_as_is() -> _Records:
+    """The acceptance and correction counts, the store read as it is, with no
     transaction, and nothing made or upgraded."""
     store = staging.open_current()
     if store is None:
-        return set()  # none, empty or version 1: it holds no record
+        return _Records()  # none, empty or version 1: it holds no record
     with contextlib.closing(store):
-        return store.accepted_rules()
+        return _Records.read(store)
 
 
 def _plan(
     saved: CandidateFile,
     accepted: Sequence[CandidateLine],
     target: _RulesFile,
-    recorded: set[str],
+    recorded: _Records,
 ) -> _Plan:
-    """Decide each of the ``accepted`` lines from the rule IDs ``recorded`` and the rules
-    file as read: refuse the file for a rule that has a record (a saved offer is not
-    replayed), or for one the file holds that differs in any field as :func:`rules.load`
-    reads it; record only a rule the file holds equal (an earlier call added it and did not
-    get as far as its record); append the others.
+    """Decide each of the ``accepted`` lines from the ``recorded`` counts and the rules
+    file as read: refuse the file for an unflagged line whose rule has a record (a saved
+    offer is not replayed) or a counted correction (its numbers do not count it), whether
+    the file holds the rule or not, or for one the file holds that differs in any field as
+    :func:`rules.load` reads it; record only a rule the file holds equal (an earlier call
+    added it and did not get as far as its record); append the others. A stale rule's line
+    is recorded where it is the offer of the rule as it stands (:func:`_check_offer`), and
+    appends the rule only where the file lacks it and it was never accepted; where its
+    acceptance cannot lift the suspension (:func:`_lifts`), with ``auto = false``.
 
     The records are looked at first, so that a rule accepted before and edited since is
     refused as accepted, not as another rule with its ID.
     """
     for line in accepted:
-        if rule_id(line.candidate) in recorded:
+        if line.stale is not None:
+            continue
+        if rule_id(line.candidate) in recorded.acceptances:
             raise CandidateFileError("the rule is already accepted", line.number)
+        if recorded.corrections.get(rule_id(line.candidate), 0):
+            raise CandidateFileError(CORRECTED_SINCE, line.number)
     existing = {rule.id: rule for rule in target.rules.rules}
     new: list[str] = []
     ids: set[str] = set()
+    notes: list[str] = []
+    lifting: dict[str, bool] = {}  # whether each rule's acceptance may lift (`_lifts`)
     for line in accepted:
-        text = _rule_text(line, saved.cutoff, saved.bars)
+        lifts = line.stale is None or _lifts(rule_id(line.candidate), line.stale, recorded)
+        text = _rule_text(line, saved.cutoff, saved.bars, lifts=lifts)
         try:
             (rule,) = rules.loads(f"version = {rules.FILE_VERSION}\n{text}".encode()).rules
         except rules.RulesError:
@@ -294,15 +390,20 @@ def _plan(
                 "the line does not make a valid rule", line.number
             ) from None
         found = existing.get(rule.id)
-        if found is None:
-            new.append(text)
-            ids.add(rule.id)
-        elif found != rule:
+        lifting[rule.id] = lifts
+        if line.stale is not None:
+            _check_offer(line, line.stale, found, rule, recorded, saved.bars)
+            notes.extend(_notes(line, found, rule.id, saved.bars, lifts=lifts))
+        elif found is not None and found != rule:
             raise CandidateFileError(
                 "the rules file holds another rule with this candidate's ID", line.number
             )
+        if found is None:
+            new.append(text)
+            ids.add(rule.id)
+    held = frozenset(rule for rule, lifts in lifting.items() if not lifts)
     if not new:
-        return _Plan()
+        return _Plan(notes=tuple(notes), suspended=held)
     before = target.before
     start = "\n" if before and not before.endswith(b"\n") else ""
     added = (start + "".join(new)).encode("utf-8")
@@ -310,7 +411,106 @@ def _plan(
         rules.loads(before + added)
     except rules.RulesError:
         raise RulesFileError(NO_ROOM) from None
-    return _Plan(added, frozenset(ids))
+    return _Plan(added, frozenset(ids), tuple(notes), held)
+
+
+def _notes(
+    line: CandidateLine, found: rules.Rule | None, rule: str, bars: Bars, *, lifts: bool
+) -> list[str]:
+    """What to tell the user of the acceptance of a stale rule's ``line`` whose numbers
+    meet both ``bars`` and that leaves the rule as it was: still suspended, where its
+    acceptance cannot lift that (``lifts``, :func:`_lifts`), or ``auto = false`` in the
+    rules file (``found``), which no acceptance raises. Each names the rule by its ID,
+    ``rule``, a mined rule's, which shows a hash only."""
+    if not _meets(line, bars):
+        return []
+    if not lifts:
+        return [
+            f"the rule {rule} meets both bars but stays suspended: review corrected it"
+            " before any acceptance measured it"
+        ]
+    if found is not None and not found.auto:
+        return [
+            f"the rule {rule} meets both bars again; its `auto = false` in the rules file"
+            " is left as it is, and may be set to true by hand"
+        ]
+    return []
+
+
+def _check_offer(
+    line: CandidateLine,
+    stale: tuple[int, int],
+    found: rules.Rule | None,
+    rule: rules.Rule,
+    recorded: _Records,
+    bars: Bars,
+) -> None:
+    """Refuse ``line``, flagged ``stale``, where it is not the offer of its rule as the
+    rule stands, ``found`` being the rule of the file with its ID (None where there is
+    none) and ``rule`` the one the line makes: where the rule was accepted and is no
+    longer in the file, has been accepted or corrected since the line was written, or
+    differs in the file from the mined one in any field but ``auto``, ``held_out`` and
+    ``mined_cutoff``, which an acceptance sets; and where one of the file's ``bars`` is
+    below the one the rule's latest acceptance was held to, so that a suspension is never
+    lifted on bars lowered once its miss was seen. Each acceptance is so held to bars at
+    least as strict as the one before it.
+
+    A line flagged ``stale:0:C`` has no acceptance whose bars it could be held to. Where C
+    is above 0, review corrected its rule before any acceptance measured it, and the bars
+    of the file were chosen with those corrections in view: its acceptance is recorded but
+    lifts no suspension, nor does any later one, held to its bars, and a rule the file
+    lacks is appended with ``auto = false`` (:func:`_lifts`). Where C is 0 no correction
+    was seen, and the file's bars are the rule's as a candidate's never offered before."""
+    acceptances, corrections = stale
+    if found is None and (acceptances or recorded.acceptances.get(rule.id, 0)):
+        raise CandidateFileError(DELETED, line.number)
+    if acceptances != recorded.acceptances.get(rule.id, 0):
+        raise CandidateFileError(ACCEPTED_SINCE, line.number)
+    if corrections != recorded.corrections.get(rule.id, 0):
+        raise CandidateFileError(CORRECTED_AGAIN, line.number)
+    if found is not None and _unmeasured(found) != _unmeasured(rule):
+        raise CandidateFileError(RULE_CHANGED, line.number)
+    latest = recorded.bars.get(rule.id)
+    if latest is not None and not _as_strict(bars, latest):
+        raise CandidateFileError(BARS_LOWERED, line.number)
+
+
+def _lifts(rule: str, stale: tuple[int, int], recorded: _Records) -> bool:
+    """Whether accepting a line flagged ``stale`` may lift the suspension of ``rule``:
+    never where review corrected the rule before its first acceptance, the line being that
+    acceptance (``stale:0:C``, C above 0) or a later one. Each acceptance is held to the
+    bars of the one before it (:func:`_check_offer`), and the first one's were chosen with
+    the corrections in view, the bars the rule was first measured on being lost with its
+    record (a killed run) or never set: lowered once the miss was seen, they would lift a
+    suspension on numbers that missed the rule's own."""
+    acceptances, corrections = stale
+    first = acceptances == 0 and corrections > 0
+    return not first and rule not in recorded.corrected_first
+
+
+def _as_strict(bars: Bars, latest: tuple[str, int]) -> bool:
+    """Whether ``bars`` are each at least as strict as ``latest``, the minimum precision
+    (as written) and held-out rows an acceptance recorded: compared as numbers, so that
+    ``0.90`` is ``0.9``.
+
+    Raises ``ValueError`` or ``TypeError`` for a recorded bar that is not one."""
+    precision, held_out = latest
+    return Fraction(bars.min_precision) >= Fraction(precision) and (
+        bars.min_held_out >= held_out
+    )
+
+
+def _unmeasured(rule: rules.Rule) -> rules.Rule:
+    """``rule`` without what an acceptance sets."""
+    return replace(rule, auto=True, held_out=None, mined_cutoff=None)
+
+
+def _meets(line: CandidateLine, bars: Bars) -> bool:
+    """Whether the line's held-out numbers meet both bars."""
+    return (
+        line.coverage >= bars.min_held_out
+        and line.correct >= Fraction(bars.min_precision) * line.coverage
+    )
 
 
 def _toml(text: str) -> str:
@@ -322,12 +522,15 @@ def _toml(text: str) -> str:
     )
 
 
-def _rule_text(line: CandidateLine, cutoff: datetime.date, bars: Bars) -> str:
+def _rule_text(
+    line: CandidateLine, cutoff: datetime.date, bars: Bars, *, lifts: bool = True
+) -> str:
     """The ``[[rule]]`` table of an accepted line.
 
-    ``auto`` is true where the line's held-out numbers meet both bars. They measured the
-    mined destination: a rule with another target has none, so it carries none and is
-    never pre-marked.
+    ``auto`` is true where the line's held-out numbers meet both bars and its acceptance
+    may make the rule pre-mark rows (``lifts``, :func:`_lifts`). They measured the mined
+    destination: a rule with another target has none, so it carries none and is never
+    pre-marked.
 
     The order of the keys is chosen for a write cut short: ``created-by = "mined"`` right
     after the ID makes ``source`` and ``sign`` required, and ``target``, required too,
@@ -335,11 +538,7 @@ def _rule_text(line: CandidateLine, cutoff: datetime.date, bars: Bars) -> str:
     none loads as one whose ``auto`` fell back to its default.
     """
     as_mined = line.target == line.mined
-    auto = (
-        as_mined
-        and line.coverage >= bars.min_held_out
-        and line.correct >= Fraction(bars.min_precision) * line.coverage
-    )
+    auto = lifts and as_mined and _meets(line, bars)
     match = "creditor_id" if line.tier == 1 else "pattern"
     text = [
         "",
@@ -365,9 +564,9 @@ def _commit(
     accepted: Sequence[CandidateLine],
     rejected: Sequence[CandidateLine],
     target: _RulesFile,
-) -> None:
+) -> tuple[str, ...]:
     """Decide the lines again under the lock, then the write and the records, in one
-    staging transaction."""
+    staging transaction; what to tell the user once it is committed."""
     store = staging.open_as_is()
     signals = _Signals(store)
     plan = _Plan()
@@ -375,7 +574,7 @@ def _commit(
         try:
             try:
                 with store.transaction():
-                    plan = _plan(saved, accepted, target, store.accepted_rules())
+                    plan = _plan(saved, accepted, target, _Records.read(store))
                     store.upgrade()
                     if accepted:
                         target.check(b"")  # still the bytes that were read
@@ -383,7 +582,7 @@ def _commit(
                         signals.catch()  # just before the write
                     try:
                         target.append(plan.added)
-                        _record(store, saved, accepted, rejected)
+                        _record(store, saved, accepted, rejected, plan.suspended)
                         if accepted:
                             target.check(plan.added)  # the last call before COMMIT
                     except BaseException:
@@ -413,6 +612,7 @@ def _commit(
                 raise
         finally:
             signals.restore()
+    return plan.notes
 
 
 def _record(
@@ -420,16 +620,31 @@ def _record(
     saved: CandidateFile,
     accepted: Sequence[CandidateLine],
     rejected: Sequence[CandidateLine],
+    held: frozenset[str],
 ) -> None:
+    """The records, each acceptance with the correction count it saw: a stale rule's
+    line's C, which :func:`_check_offer` found current, and none for any other, whose rule
+    :func:`_plan` refused where review had corrected it. A stale rule's suspension stands
+    where the rule is one of ``held``, which no acceptance lifts (:func:`_lifts`), or its
+    line's numbers miss a bar of the file, bars :func:`_check_offer` found at least as
+    strict as those of the rule's latest acceptance."""
     for line in rejected:
         store.record_rejection(line.candidate, line.coverage, line.correct)
     for line in accepted:
+        rule = rule_id(line.candidate)
+        if line.stale is None:
+            baseline, suspended = 0, False
+        else:
+            baseline = line.stale[1]
+            suspended = rule in held or not _meets(line, saved.bars)
         store.record_acceptance(
-            rule_id(line.candidate),
+            rule,
             line.candidate,
             held_out=(line.coverage, line.correct),
             bars=(saved.bars.min_precision, saved.bars.min_held_out),
             mined_cutoff=saved.cutoff,
+            baseline=baseline,
+            suspended=suspended,
         )
 
 

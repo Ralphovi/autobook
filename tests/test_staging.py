@@ -706,10 +706,13 @@ COLUMNS = {
     "reviews": "review_id version_tuple row_revisions ts gate_results baselines",
     "operations": "operation_id batch operation committed_ts",
     "preimages": "path batch operation kind sha256 kept_ts",
-    # Version 3: what `rules accept` records of the mined rules.
+    # Version 3: what `rules accept` records of the mined rules; version 4 adds the count
+    # of corrections against a rule, and the count each acceptance saw.
     "rule_acceptances": """sequence rule_id candidate_id held_out_coverage held_out_correct
-        min_precision min_held_out mined_cutoff accepted_ts""",
+        min_precision min_held_out mined_cutoff accepted_ts corrections_baseline
+        suspended""",
     "rule_rejections": "candidate_id held_out_coverage held_out_correct rejected_ts",
+    "rule_corrections": "rule_id corrections",
 }
 NOT_YET_WRITTEN = (
     "clearing_accounts",
@@ -719,6 +722,7 @@ NOT_YET_WRITTEN = (
     "preimages",
     "rule_acceptances",
     "rule_rejections",
+    "rule_corrections",
 )
 
 
@@ -731,8 +735,8 @@ def version(world: World) -> int:
     return int(row["user_version"])
 
 
-def assert_version_3(world: World) -> None:
-    assert version(world) == 3
+def assert_version_4(world: World) -> None:
+    assert version(world) == 4
     for table, names in COLUMNS.items():
         assert columns(world, table) == set(names.split()), table
     for table in NOT_YET_WRITTEN:
@@ -756,10 +760,10 @@ INSERT_PROPOSAL = (
 )
 
 
-def test_a_fresh_store_has_every_table_and_column_of_version_3(world: World) -> None:
+def test_a_fresh_store_has_every_table_and_column_of_version_4(world: World) -> None:
     admit(world, MARCH)
     assert world.store == world.root / "autobook" / "staging.sqlite3"
-    assert_version_3(world)
+    assert_version_4(world)
 
 
 def test_a_line_is_staged_once_by_the_primary_key(world: World) -> None:
@@ -849,7 +853,7 @@ def test_a_version_1_store_is_upgraded_in_place_with_every_row_kept(world: World
     result = world.propose(world.put(again))
     assert result.code == 0, result.err
 
-    assert_version_3(world)
+    assert_version_4(world)
     assert world.store.stat().st_ino == inode
     for table in VERSION_1_TABLES:
         assert set(before[table]) <= set(rows(world, table, names[table])), table
@@ -872,7 +876,7 @@ def test_a_failed_upgrade_leaves_the_version_1_store_as_it_was(world: World) -> 
     assert world.query("SELECT type, name, sql FROM sqlite_master ORDER BY name") == before
 
 
-@pytest.mark.parametrize("unknown", [4, 99])
+@pytest.mark.parametrize("unknown", [5, 99])
 def test_an_unknown_version_is_refused(world: World, unknown: int) -> None:
     admit(world, MARCH)
     write(world, f"PRAGMA user_version = {unknown}")

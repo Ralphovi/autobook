@@ -25,6 +25,19 @@ column, the ID included. It catches a slip of the editor; it is not a signature.
 Under each candidate, every held-out row it gets wrong is a comment with the row's date,
 account and token.
 
+**A stale rule** (proposal 0004 section 4, "Rules go stale"): an accepted mined rule review
+has corrected since its latest acceptance, one with no acceptance record, or one review
+corrected that the rules file does not hold and no acceptance measured, is offered again on
+a line with one more column before ``check``, ``stale:N:C``: N is the rule's acceptance
+count and C its correction count (:mod:`autobook.pipeline.rule_staleness`). The check value
+covers that column, whatever it holds, so a flag removed or edited, its prefix included,
+refuses the line as an edited one. A line with that column whose sign and check columns do
+not hold a sign and a check value has had its columns moved (one split in two, a word
+added at its end), and does not parse. Its numbers are the corpus's held-out result plus
+each row of staging the rule proposed whose saved correction still disagrees with it: one
+more covered row each, none correct, each listed as a ``disagrees`` comment, ``-`` for an
+account where it saved a split.
+
 The file holds tokens, creditor IDs and accounts, which are personal data (ch.8 section
 8.5): a refusal names a line number and a fixed reason, never a value.
 
@@ -38,7 +51,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Final, Literal
@@ -55,8 +68,11 @@ __all__ = [
     "CandidateFile",
     "CandidateFileError",
     "CandidateLine",
+    "Corrected",
+    "Stale",
     "Status",
     "candidate_id",
+    "is_rule_id",
     "parse",
     "parse_bars",
     "render",
@@ -79,6 +95,10 @@ _SHOWN_TOKEN: Final = 500
 # Columns are padded to their widest value up to this, so one long match cannot push
 # every line towards the line limit.
 _PADDED: Final = 40
+# The column a stale rule's line has before `check`.
+_STALE: Final = re.compile(r"stale:([0-9]{1,9}):([0-9]{1,9})")
+# A check value, and a candidate ID, as written.
+_HEX: Final = re.compile(rf"[0-9a-f]{{{_DIGITS}}}")
 
 _PRECISION: Final = re.compile(r"[0-9](\.[0-9]{1,12})?|\.[0-9]{1,12}")
 _COUNT: Final = re.compile(r"[0-9]{1,9}")
@@ -86,14 +106,27 @@ _DATE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _HEADER: Final = re.compile(
     rf"# {_FORMAT} {_VERSION} cutoff=(\S+) min-precision=(\S+) min-held-out=(\S+)"
 )
-# id status tier "match" target coverage precision correct source sign mined check
-_LINE: Final = re.compile(r'(\S+) +(\S+) +(\S+) +("(?:[^"\\]|\\.)*")' + r" +(\S+)" * 8 + " *")
+# id status tier "match" target coverage precision correct source sign mined [flag] check
+# The flag's column is taken as it is written, so that the check value judges an edit of it.
+_LINE: Final = re.compile(
+    r'(\S+) +(\S+) +(\S+) +("(?:[^"\\]|\\.)*")' + r" +(\S+)" * 7 + r"(?: +(\S+))? +(\S+) *"
+)
 
 _HELP: Final = (
     "# Status: a accepts a candidate, x rejects it, ? is undecided. Edit only the status\n"
     "# and the target: the other columns are checked. A `disagrees` line is a held-out\n"
     "# row the candidate would book wrong.\n"
     "# id status tier match target coverage precision correct source sign mined check\n"
+)
+# Added under `_HELP` where a line is a stale rule's.
+_STALE_HELP: Final = (
+    "# stale:N:C before the check marks a rule review corrected since it was accepted, or\n"
+    "# that has no acceptance, N times accepted and C times corrected; its numbers count\n"
+    "# each correction as a disagreeing row. Accepting it appends the rule only where the\n"
+    "# rules file lacks it and N is 0, and lifts its suspension only where they meet both\n"
+    "# bars; bars below those it was last accepted with refuse the file. A rule corrected\n"
+    "# before its first acceptance (stale:0:C, C not 0) is appended with auto = false, and\n"
+    "# no acceptance lifts its suspension.\n"
 )
 
 
@@ -138,6 +171,27 @@ class CandidateLine:
     source: _Account = field(repr=False)
     sign: Sign
     mined: _Account = field(repr=False)
+    stale: tuple[int, int] | None = None  # a stale rule's acceptances and corrections
+
+
+@dataclass(frozen=True)
+class Corrected:
+    """A row of staging a stale rule proposed and review corrected away from it: its date,
+    the account saved (None for a split, which has no one account) and its token."""
+
+    post_date: datetime.date
+    saved: _Account | None = field(repr=False)
+    token: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Stale:
+    """What makes a candidate's line a stale rule's: the rule's acceptance count, its
+    correction count, and the rows of staging that disagree with it now."""
+
+    acceptances: int
+    corrections: int
+    corrected: tuple[Corrected, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -178,6 +232,13 @@ def candidate_id(candidate: mining.Candidate) -> str:
 def rule_id(candidate: str) -> str:
     """The ID the rule of the candidate with ID ``candidate`` has in the rules file."""
     return f"mined-{candidate}"
+
+
+def is_rule_id(text: str) -> bool:
+    """Whether ``text`` has the form of an ID :func:`rule_id` gives, ``mined-`` and a
+    candidate ID: then it shows a hash only. Any other rule ID is the user's own label."""
+    prefix = rule_id("")
+    return text.startswith(prefix) and _HEX.fullmatch(text[len(prefix) :]) is not None
 
 
 # --- scoring ------------------------------------------------------------------------------
@@ -258,54 +319,81 @@ def _precision(coverage: int, correct: int) -> str:
 def _check(header: Sequence[str], columns: Sequence[str]) -> str:
     """The check value of a line: over the header's cutoff and bars and the line's ID,
     tier, match, coverage, precision, correct count, source, sign and mined destination,
-    each as written."""
+    and a stale rule's flag, each as written."""
     return _digest([_FORMAT, _VERSION, *header, *columns])
 
 
-def _row(candidate: mining.Candidate, header: Sequence[str]) -> list[str]:
-    """The columns of a candidate's line."""
+def _flag(stale: Stale | None) -> str:
+    return "" if stale is None else f"stale:{stale.acceptances}:{stale.corrections}"
+
+
+def _row(candidate: mining.Candidate, header: Sequence[str], stale: Stale | None) -> list[str]:
+    """The columns of a candidate's line, the flag empty where it is not a stale rule's."""
     cid, tier = candidate_id(candidate), str(candidate.tier)
     match = _quoted(candidate.key)
-    coverage, correct = str(candidate.held_out_coverage), str(candidate.held_out_correct)
-    precision = _precision(candidate.held_out_coverage, candidate.held_out_correct)
+    misses = 0 if stale is None else len(stale.corrected)
+    covered = candidate.held_out_coverage + misses
+    coverage, correct = str(covered), str(candidate.held_out_correct)
+    precision = _precision(covered, candidate.held_out_correct)
     source = _account_column(candidate.source_account)
     mined = _account_column(candidate.destination)
     sign = candidate.sign
-    check = _check(
-        header, (cid, tier, match, coverage, precision, correct, source, sign, mined)
-    )
+    flag = _flag(stale)
+    measured = (cid, tier, match, coverage, precision, correct, source, sign, mined)
+    check = _check(header, (*measured, flag) if flag else measured)
     return [
         *(cid, _UNDECIDED, tier, match, mined),
-        *(coverage, precision, correct, source, sign, mined, check),
+        *(coverage, precision, correct, source, sign, mined, flag, check),
     ]
 
 
+def _disagrees(day: datetime.date, account: _Account | None, token: str) -> str:
+    shown = "-" if account is None else _column(":".join(account))
+    return f"#     disagrees {day.isoformat()} {shown} {_quoted(token[:_SHOWN_TOKEN])}\n"
+
+
 def render(
-    candidates: Sequence[mining.Candidate], *, cutoff: datetime.date, bars: Bars
+    candidates: Sequence[mining.Candidate],
+    *,
+    cutoff: datetime.date,
+    bars: Bars,
+    stale: Mapping[str, Stale] | None = None,
 ) -> bytes:
     """The candidate file of ``candidates``, in their order, every status ``?``.
+
+    ``stale`` maps the candidate ID of each stale rule offered again to what flags it
+    (:class:`Stale`): its line carries the flag, and its numbers and ``disagrees`` rows
+    count the rows of staging that disagree with it as well as the corpus's.
 
     Each candidate is written whatever its numbers: the bars are only carried in the
     header. The result has been read back by :func:`parse`; raises
     :class:`CandidateError` if that refuses it.
     """
+    offers = {} if stale is None else stale
     header = (cutoff.isoformat(), bars.min_precision, str(bars.min_held_out))
-    table = [_row(candidate, header) for candidate in candidates]
+    found = [offers.get(candidate_id(candidate)) for candidate in candidates]
+    table = [_row(c, header, s) for c, s in zip(candidates, found, strict=True)]
+    flagged = any(s is not None for s in found)
+    if not flagged:  # the column of the flag is written only where a line has one
+        table = [[*columns[:-2], columns[-1]] for columns in table]
     widths = [min(max(map(len, column)), _PADDED) for column in zip(*table, strict=True)]
     lines = [
         f"# {_FORMAT} {_VERSION} cutoff={header[0]} min-precision={header[1]}"
         f" min-held-out={header[2]}\n",
         _HELP,
+        *([_STALE_HELP] if flagged else []),
     ]
-    for candidate, columns in zip(candidates, table, strict=True):
+    for candidate, offer, columns in zip(candidates, found, table, strict=True):
         padded = (value.ljust(width) for value, width in zip(columns, widths, strict=True))
         lines.append(" ".join(padded) + "\n")
         lines.extend(
-            f"#     disagrees {row.post_date.isoformat()}"
-            f" {_column(':'.join(row.destination_account))}"
-            f" {_quoted(row.token[:_SHOWN_TOKEN])}\n"
+            _disagrees(row.post_date, row.destination_account, row.token)
             for row in candidate.held_out_disagreeing
         )
+        if offer is not None:
+            lines.extend(
+                _disagrees(row.post_date, row.saved, row.token) for row in offer.corrected
+            )
     data = "".join(lines).encode("utf-8")
     try:
         parse(data)  # what is written can be read back: size and line limits included
@@ -356,7 +444,7 @@ def parse(data: bytes) -> CandidateFile:
 
 def _parse_line(line: str, number: int, header: Sequence[str]) -> CandidateLine:
     columns = _LINE.fullmatch(line)
-    if columns is None:
+    if columns is None or not _aligned(columns):
         raise CandidateFileError("not a candidate line: its columns do not parse", number)
     (
         cid,
@@ -370,20 +458,24 @@ def _parse_line(line: str, number: int, header: Sequence[str]) -> CandidateLine:
         source,
         sign,
         mined,
+        flag,
         check,
     ) = columns.groups()
     if status not in _STATUSES:
         raise CandidateFileError("unknown status", number)
     measured = (cid, tier, match, coverage, precision, correct, source, sign, mined)
-    if check != _check(header, measured):
+    if check != _check(header, measured if flag is None else (*measured, flag)):
         raise CandidateFileError(
             "a measured column, the ID, a bar or the cutoff was changed (only the status"
             " and the target may be edited)",
             number,
         )
     accounts = [tuple(text.split(":")) for text in (target, source, mined)]
+    stale = None if flag is None else _STALE.fullmatch(flag)
     try:
         if not all(part for account in accounts for part in account):
+            raise ValueError
+        if flag is not None and stale is None:
             raise ValueError
         key = json.loads(match)
         key.encode("utf-8")  # no lone surrogate
@@ -400,6 +492,18 @@ def _parse_line(line: str, number: int, header: Sequence[str]) -> CandidateLine:
             source=accounts[1],
             sign=_SIGNS[sign],
             mined=accounts[2],
+            stale=None if stale is None else (int(stale[1]), int(stale[2])),
         )
     except (ValueError, KeyError):
         raise CandidateFileError("a malformed column", number) from None
+
+
+def _aligned(columns: re.Match[str]) -> bool:
+    """Whether a line's columns stand where :func:`render` wrote them. A line with the
+    flag's column, one more, is a stale rule's only where its sign and check columns hold
+    a sign and a check value: a column split in two moves the source onto the sign, and a
+    word added at the end of a line moves the check value onto the flag's column. Any
+    other edit is left to the check value, an edit of the flag's included."""
+    if columns[12] is None:
+        return True
+    return columns[10] in _SIGNS and _HEX.fullmatch(columns[13]) is not None

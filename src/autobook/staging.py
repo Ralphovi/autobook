@@ -9,12 +9,15 @@ package's writer records there what it applied and what undo may remove (proposa
 section 10; designed only). **Standard library only, and never `beancount`.**
 
 What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
-(``~/.local/share/…`` without it), ``PRAGMA user_version = 3``, with every table and
-column of section 11 and the two records of the mined rules (version 3):
-``rule_acceptances`` and ``rule_rejections``, which ``rules accept`` writes and ``trial
-mine`` reads the rejections of. ``propose`` writes ``statements``, ``statement_lines``,
-``proposals`` and ``correction_holds``, ``review-file`` writes ``reviews``, and ``decide``
-writes a proposal's decision columns (:class:`DecisionColumns`);
+(``~/.local/share/…`` without it), ``PRAGMA user_version = 4``, with every table and
+column of section 11 and the records of the mined rules: ``rule_acceptances`` and
+``rule_rejections`` (version 3), which ``rules accept`` writes and ``trial mine`` reads,
+and ``rule_corrections`` with the two columns version 4 adds to ``rule_acceptances``: how
+many corrections review recorded against each rule, and how many each acceptance saw
+(proposal 0004 section 4, "Rules go stale"). ``propose`` writes ``statements``,
+``statement_lines``, ``proposals`` and ``correction_holds``, ``review-file`` writes
+``reviews``, and ``decide`` writes a proposal's decision columns (:class:`DecisionColumns`)
+and, in the same transaction, counts each correction against a rule;
 ``clearing_accounts``, ``transfers_pending``, ``operations`` and ``preimages`` are created
 empty and nothing writes them yet. An older store is upgraded in place: columns and tables
 are added, and no row is dropped or changed. :func:`open_store` upgrades as it opens.
@@ -22,7 +25,9 @@ are added, and no row is dropped or changed. :func:`open_store` upgrades as it o
 (:meth:`Store.upgrade`), so that a call that records nothing leaves the store at the
 version it had. ``decide`` and ``trial mine`` open with :func:`open_current`, which creates
 and upgrades nothing: version 2 holds everything of a review, and a version 1 store holds
-no review to decide and no rejection. The directory is mode 0700 and the file 0600; a
+no review to decide and no rejection. ``decide`` refuses, on a store older than version 4,
+a decision that would record a correction against a rule, which it could not count
+(:attr:`Store.counts_corrections`). The directory is mode 0700 and the file 0600; a
 store with group or other permissions, another owner, or an unknown schema version is
 refused (:class:`StoreError`). The PostgreSQL URI is not built.
 
@@ -45,7 +50,7 @@ import secrets
 import sqlite3
 import stat
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import astuple, dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -57,6 +62,7 @@ __all__ = [
     "PendingProposal",
     "ProposalRecord",
     "ReviewRecord",
+    "RuleRecord",
     "StatementRow",
     "Store",
     "StoreError",
@@ -72,7 +78,7 @@ __all__ = [
     "status_counts",
 ]
 
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 
 # Version 1. A new store is made as version 1 and then upgraded, so a new store and an
 # upgraded one have the same schema.
@@ -224,6 +230,20 @@ CREATE TABLE rule_rejections (
 );
 """
 
+# Version 4: how often review corrected each rule, and how often each acceptance saw it
+# (proposal 0004 section 4, "Rules go stale"). Additive only: an acceptance version 3
+# recorded saw none, for nothing could count one before this version.
+# `corrections` only grows: a correction withdrawn is still counted.
+_SCHEMA_4: Final = """
+CREATE TABLE rule_corrections (
+    rule_id TEXT NOT NULL PRIMARY KEY,
+    corrections INTEGER NOT NULL
+);
+ALTER TABLE rule_acceptances ADD COLUMN corrections_baseline INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE rule_acceptances ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0
+    CHECK (suspended IN (0, 1));
+"""
+
 _SELECT: Final = (
     "SELECT checksum, source_account, status, reason, period_start, period_end,"
     " coverage_start, closing_balance, balance_currency, closing_balance_date,"
@@ -238,7 +258,9 @@ _ADMITTED_OF: Final = (
 _CROCKFORD: Final = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _ULID_RANDOM_BITS: Final = 80
 _BUSY_SECONDS: Final = 5.0
+_REVIEW_VERSION: Final = 2  # the first version that holds a review
 _RULE_RECORDS_VERSION: Final = 3  # the version that added the two tables
+_RULE_CORRECTIONS_VERSION: Final = 4  # the version that counts corrections against a rule
 
 
 class StoreError(Exception):
@@ -340,6 +362,21 @@ class ProposalRecord:
     proposed_account: str | None
     proposed_splits: str | None
     columns: DecisionColumns
+    rule_id: str | None = None  # the rule that proposed it, where its method is `rule`
+
+
+@dataclass(frozen=True)
+class RuleRecord:
+    """What the acceptance records of one rule say: how many there are; the count of
+    corrections against the rule the first of them saw; and, as the latest recorded them,
+    the count it saw, whether the rule's suspension stands and the bars it was held to.
+    """
+
+    acceptances: int
+    baseline: int  # the rule's correction count at its latest acceptance
+    suspended: bool  # the latest left the rule suspended (`rules accept` tells why)
+    bars: tuple[str, int]  # the latest's: minimum precision (as written), held-out rows
+    first_baseline: int  # the rule's correction count at its first acceptance
 
 
 @dataclass(frozen=True)
@@ -447,8 +484,8 @@ def _cannot_open(exc: OSError) -> StoreError:
 
 def open_current(path: Path | None = None) -> Store | None:
     """Open the store at ``path`` (the default location if None) as it is, at version 2
-    or 3: None where there is none, or it is empty or at version 1, so that it holds no
-    review and no rejection. Unlike :func:`open_store` it creates, upgrades and writes
+    or later: None where there is none, or it is empty or at version 1, so that it holds
+    no review and no rejection. Unlike :func:`open_store` it creates, upgrades and writes
     nothing, so a command that refuses leaves the store byte-identical.
 
     Raises :class:`StoreError` for a store that is not private, is another user's, or
@@ -472,7 +509,7 @@ def open_current(path: Path | None = None) -> Store | None:
     except BaseException:
         connection.close()
         raise
-    if version in (2, SCHEMA_VERSION):
+    if _REVIEW_VERSION <= version <= SCHEMA_VERSION:
         return Store(connection)
     connection.close()
     if _known(version, tables):
@@ -540,7 +577,9 @@ def _upgrade(connection: sqlite3.Connection) -> None:
         _run(connection, _SCHEMA_1)
     if version <= 1:
         _run(connection, _SCHEMA_2)
-    _run(connection, _SCHEMA_3)
+    if version < _RULE_RECORDS_VERSION:
+        _run(connection, _SCHEMA_3)
+    _run(connection, _SCHEMA_4)
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -586,6 +625,12 @@ class Store:
         """Bring the schema to :data:`SCHEMA_VERSION` inside the transaction already
         begun, so that it is committed, or rolled back, with what the caller records."""
         _upgrade(self._db)
+
+    @property
+    def counts_corrections(self) -> bool:
+        """Whether the store can count a correction against a rule (version 4): an older
+        one, which ``decide`` opens as it is, cannot."""
+        return _schema(self._db)[0] >= _RULE_CORRECTIONS_VERSION
 
     # --- reads ---------------------------------------------------------------------
 
@@ -689,7 +734,8 @@ class Store:
             r = self._db.execute(
                 "SELECT source_account, post_date, amount, currency, proposed_account,"
                 " proposed_splits, status, revision, approved_account, approved_splits,"
-                " human_correction, matched_entry, match_source, applied_entry"
+                " human_correction, matched_entry, match_source, applied_entry,"
+                " CASE WHEN method = 'rule' THEN rule_id END"
                 " FROM proposals WHERE proposal_id = ?",
                 (proposal_id,),
             ).fetchone()
@@ -702,7 +748,8 @@ class Store:
                     r[3],
                     r[4],
                     r[5],
-                    DecisionColumns(*r[6:]),
+                    DecisionColumns(*r[6:14]),
+                    rule_id=r[14],
                 )
         return found
 
@@ -755,6 +802,53 @@ class Store:
             "SELECT candidate_id, held_out_coverage, held_out_correct FROM rule_rejections"
         )
         return {r[0]: (r[1], r[2]) for r in rows}
+
+    def rule_records(self) -> dict[str, RuleRecord]:
+        """For each rule with an acceptance record, how many it has, the correction count
+        the first saw and what the latest recorded. None in a store older than version 3;
+        an acceptance version 3 recorded saw no correction and lifted nothing."""
+        version = _schema(self._db)[0]
+        if version < _RULE_RECORDS_VERSION:
+            return {}
+        counted = version >= _RULE_CORRECTIONS_VERSION
+        rows = self._db.execute(
+            "SELECT rule_id, corrections_baseline, suspended, min_precision, min_held_out"
+            " FROM rule_acceptances ORDER BY sequence"
+            if counted
+            else "SELECT rule_id, 0, 0, min_precision, min_held_out FROM rule_acceptances"
+            " ORDER BY sequence"
+        )
+        found: dict[str, RuleRecord] = {}
+        for rule_id, baseline, suspended, precision, held_out in rows:
+            held = found.get(rule_id)
+            acceptances = 1 if held is None else held.acceptances + 1
+            first = int(baseline) if held is None else held.first_baseline
+            found[rule_id] = RuleRecord(
+                acceptances, int(baseline), bool(suspended), (precision, held_out), first
+            )
+        return found
+
+    def rule_corrections(self) -> dict[str, int]:
+        """For each rule review has corrected, how many corrections were recorded against
+        it, withdrawn ones included. None in a store older than version 4, which counted
+        none."""
+        if _schema(self._db)[0] < _RULE_CORRECTIONS_VERSION:
+            return {}
+        rows = self._db.execute("SELECT rule_id, corrections FROM rule_corrections")
+        return {r[0]: int(r[1]) for r in rows}
+
+    def rule_corrected(self, rule_id: str) -> list[tuple[str, str, int, str, datetime.date]]:
+        """The rows the rule proposed that hold a ``human_correction``, whatever their
+        status or date: raw memo, source account, amount in cents, the correction as
+        stored and date. The caller tells which of them still disagree with the rule."""
+        rows = self._db.execute(
+            "SELECT raw_memo, source_account, amount, human_correction, post_date"
+            " FROM proposals WHERE method = 'rule' AND rule_id = ?"
+            " AND human_correction IS NOT NULL"
+            " ORDER BY post_date, proposal_id",
+            (rule_id,),
+        )
+        return [(r[0], r[1], r[2], r[3], datetime.date.fromisoformat(r[4])) for r in rows]
 
     def _statements(self, query: str, args: tuple[object, ...]) -> list[StatementRow]:
         rows = self._db.execute(query, args)
@@ -970,17 +1064,40 @@ class Store:
         held_out: tuple[int, int],  # coverage, correct
         bars: tuple[str, int],  # minimum precision (as written), minimum held-out rows
         mined_cutoff: datetime.date,
+        baseline: int,  # the rule's correction count this acceptance saw
+        suspended: bool = False,
     ) -> None:
-        """Record that a mined rule was accepted; ``sequence`` counts the acceptances in
-        order. An earlier rejection of its candidate no longer counts. The caller refuses
-        a rule that has a record already."""
+        """Record that a mined rule was accepted, or accepted again; ``sequence`` counts
+        the acceptances in order. An earlier rejection of its candidate no longer counts.
+        The caller refuses a rule that has a record already, unless the line is a re-offer
+        of it; it has upgraded the store to version 4 first."""
         self._db.execute(
             "INSERT INTO rule_acceptances (rule_id, candidate_id, held_out_coverage,"
-            " held_out_correct, min_precision, min_held_out, mined_cutoff, accepted_ts)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (rule_id, candidate_id, *held_out, *bars, mined_cutoff.isoformat(), _now()),
+            " held_out_correct, min_precision, min_held_out, mined_cutoff, accepted_ts,"
+            " corrections_baseline, suspended) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                rule_id,
+                candidate_id,
+                *held_out,
+                *bars,
+                mined_cutoff.isoformat(),
+                _now(),
+                baseline,
+                int(suspended),
+            ),
         )
         self._db.execute("DELETE FROM rule_rejections WHERE candidate_id = ?", (candidate_id,))
+
+    def count_corrections(self, counted: Mapping[str, int]) -> None:
+        """Add ``counted``, the corrections a decision records against each rule, to the
+        rules' counts, in the transaction that records the decision. A count only grows."""
+        for rule_id, corrections in counted.items():
+            self._db.execute(
+                "INSERT INTO rule_corrections (rule_id, corrections) VALUES (?, ?)"
+                " ON CONFLICT (rule_id)"
+                " DO UPDATE SET corrections = corrections + excluded.corrections",
+                (rule_id, corrections),
+            )
 
     def record_rejection(self, candidate_id: str, coverage: int, correct: int) -> None:
         """Record that a candidate was rejected at these held-out numbers, replacing an

@@ -195,12 +195,15 @@ _COLUMN = re.compile(r'"(?:[^"\\]|\\.)*"|[^ ]+')
 
 
 def _lines(text: str) -> list[tuple[int, dict[str, str]]]:
-    """Every candidate line: its line number and its columns."""
-    return [
-        (number, dict(zip(_NAMES, _COLUMN.findall(line), strict=True)))
-        for number, line in enumerate(text.split("\n"), 1)
-        if line and not line.startswith("#")
-    ]
+    """Every candidate line: its line number and its columns, a stale rule's flag (#243)
+    under ``stale``."""
+    found = []
+    for number, line in enumerate(text.split("\n"), 1):
+        if line and not line.startswith("#"):
+            values = _COLUMN.findall(line)
+            names = _NAMES if len(values) == len(_NAMES) else (*_NAMES[:-1], "stale", "check")
+            found.append((number, dict(zip(names, values, strict=True))))
+    return found
 
 
 def _find(text: str, word: str) -> tuple[int, dict[str, str]]:
@@ -503,7 +506,7 @@ def test_an_accepted_line_becomes_one_rule_that_fires(world: World, named: bool)
         ("Expenses", "Power"),
     )
     assert world.records() == ([(rule_id, candidate, 3, 3, "0.9", 3, "2025-01-01")], [])
-    assert world.version() == 3
+    assert world.version() == staging.SCHEMA_VERSION
 
     decided = _classify(world, POWER_MEMO)
     assert (decided.method, decided.rule_id, decided.pre_markable) == ("rule", rule_id, True)
@@ -742,7 +745,7 @@ def test_a_file_of_rejections_alone_is_recorded_again_each_time_and_writes_no_ru
     assert writes == []
     assert world.records() == ([], rejections)
     assert world.rules.read_bytes() == RULES
-    assert world.version() == 3
+    assert world.version() == staging.SCHEMA_VERSION
 
 
 # --- A2b: an accepted candidate is not offered again -----------------------------------------
@@ -848,7 +851,7 @@ def test_one_bad_line_refuses_the_whole_file(world: World, case: str, store: str
 
     world.save(good)
     world.accepted()
-    assert world.version() == 3
+    assert world.version() == staging.SCHEMA_VERSION
     assert len(world.recorded()) == 3
 
 
@@ -878,7 +881,7 @@ def test_a_rule_id_the_file_holds_otherwise_refuses(world: World, store: str) ->
 
     world.write_rules(RULES)
     world.accepted()
-    assert world.version() == 3
+    assert world.version() == staging.SCHEMA_VERSION
 
 
 @pytest.mark.parametrize("store", ["no-store", "version-2"])
@@ -896,7 +899,7 @@ def test_a_candidate_file_that_is_not_private_is_refused(world: World, store: st
 
     world.saved.chmod(0o600)
     world.accepted()
-    assert world.version() == 3
+    assert world.version() == staging.SCHEMA_VERSION
 
 
 # A5b: what is wrong with the candidate file or the coa, and the reason, in the order they
@@ -962,7 +965,7 @@ def test_an_unforeseen_error_is_told_without_its_words(
         raise error(f"ZETA MARKT {PRIVATE_RULE}")
 
     with monkeypatch.context() as patched:
-        patched.setattr(staging.Store, "accepted_rules", failing, raising=False)
+        patched.setattr(staging.Store, "rule_records", failing, raising=False)
         world.refused(2, "error: a record or a rule cannot be read; nothing was recorded\n")
 
     world.accepted()
@@ -1126,7 +1129,7 @@ def test_a_rules_file_that_cannot_be_taken_is_refused_without_its_words(  # noqa
         world.rules.unlink(missing_ok=True)
     world.write_rules(RULES)
     world.accepted()
-    assert world.version() == 3
+    assert world.version() == staging.SCHEMA_VERSION
 
 
 @pytest.mark.parametrize("via", ["named", "a-link"])
@@ -1168,7 +1171,7 @@ def test_a_file_of_another_user_is_refused_as_not_private(
     own.unlink()
     world.write_rules(RULES)
     world.accepted()  # the user's own file
-    assert world.version() == 3
+    assert world.version() == staging.SCHEMA_VERSION
 
 
 def test_a_missing_default_rules_file_is_not_made(world: World) -> None:
@@ -2716,13 +2719,14 @@ def test_the_same_file_run_again_records_a_rule_a_kill_left(
     mine = b"\n[[rule]]\nid = 'later'\nmatch = { pattern = '^L' }\ntarget = 'Expenses:Fun'\n"
     content = world.rules.read_bytes() + mine
     world.write_rules(content)
-    assert _word(word) not in _offered(world.mine())
+    # With no record the rule is stale, so it is offered again only flagged (#243).
+    assert _find(world.mine(), _word(word))[1]["stale"] == "stale:0:0"
 
     world.accepted()
 
     assert world.rules.read_bytes() == content
     assert world.recorded() == [_rule_id(text, word)]
-    assert world.version() == 3
+    assert world.version() == staging.SCHEMA_VERSION
     rule = _load(world.rules)[_rule_id(text, word)]
     creditor, pattern, target, auto, held_out = _MEANT[word]
     assert (rule.id, rule.source, rule.sign) == (
@@ -2960,7 +2964,7 @@ def test_check_and_a_refusal_leave_the_store_as_it_is(world: World, store: str) 
 
     world.save(good)
     world.accepted()
-    assert world.version() == 3
+    assert world.version() == staging.SCHEMA_VERSION
     assert (len(world.records()[0]), len(world.records()[1])) == (3, 1)
     assert stat.S_IMODE(world.store.stat().st_mode) == 0o600
     assert stat.S_IMODE(world.store.parent.stat().st_mode) == 0o700
@@ -2982,7 +2986,7 @@ def test_a_store_that_cannot_be_taken_is_refused_by_check_and_run(
         )
     else:
         world.query("PRAGMA user_version = 9")
-        message = "error: the staging store has schema version 9; Autobook uses 3\n"
+        message = "error: the staging store has schema version 9; Autobook uses 4\n"
 
     world.refused(2, message)
 
@@ -2999,7 +3003,7 @@ def test_a_file_that_accepts_nothing_leaves_the_rules_file(
 
     assert world.rules.read_bytes() == RULES
     if marks:
-        assert world.version() == 3
+        assert world.version() == staging.SCHEMA_VERSION
     else:
         assert world.store.read_bytes() == store
 
@@ -3042,7 +3046,7 @@ def test_trial_mine_refuses_a_store_it_cannot_read(
         )
     elif fault == "version-9":
         world.query("PRAGMA user_version = 9")
-        message = "error: the staging store has schema version 9; Autobook uses 3\n"
+        message = "error: the staging store has schema version 9; Autobook uses 4\n"
     else:
 
         def failing(store: staging.Store) -> Any:
@@ -3073,7 +3077,7 @@ def test_an_accept_makes_a_missing_store_privately_and_nothing_else_does(
 
     assert stat.S_IMODE(world.store.parent.stat().st_mode) == 0o700
     assert stat.S_IMODE(world.store.stat().st_mode) == 0o600
-    assert world.version() == 3
+    assert world.version() == staging.SCHEMA_VERSION
     assert len(world.recorded()) == 3
 
 
@@ -3090,7 +3094,7 @@ def test_decide_takes_a_version_2_store_as_it_is(
     world = test_decide.World(root, capsys)
     proposal = world.stage(proposed_account=test_decide.FOOD)
     text = world.review()
-    for table in ("rule_acceptances", "rule_rejections"):
+    for table in ("rule_acceptances", "rule_rejections", "rule_corrections"):
         world.sql(f"DROP TABLE IF EXISTS {table}")
     world.sql("PRAGMA user_version = 2")
     before = world.digest()
@@ -3125,6 +3129,7 @@ def test_propose_upgrades_a_version_2_store(
     with contextlib.closing(sqlite3.connect(world.store)) as db:
         db.executescript(
             "DROP TABLE IF EXISTS rule_acceptances; DROP TABLE IF EXISTS rule_rejections;"
+            " DROP TABLE IF EXISTS rule_corrections;"
             " PRAGMA user_version = 2;"
         )
 
