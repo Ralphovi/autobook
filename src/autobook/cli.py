@@ -592,7 +592,9 @@ def _rules_accept(args: argparse.Namespace) -> int:  # noqa: PLR0911 - one per r
         except (OSError, UnicodeDecodeError) as exc:
             return _fail(f"cannot read the coa: {type(exc).__name__}")
         path = rules.default_path() if args.rules is None else args.rules
-        rule_accept.accept(saved, coa=coa_from_json(text), rules_path=path, check=args.check)
+        notes = rule_accept.accept(
+            saved, coa=coa_from_json(text), rules_path=path, check=args.check
+        )
     except rule_accept.Interrupted as exc:  # what got in was taken back, as for Ctrl-C
         return _fail("interrupted", _EXIT_SIGNALLED[exc.signum])
     except rule_candidates.CandidateFileError as exc:
@@ -607,6 +609,8 @@ def _rules_accept(args: argparse.Namespace) -> int:  # noqa: PLR0911 - one per r
         # As `decide`'s: the exception's words may quote a token, an account or a rule ID,
         # so they are not passed on.
         return _fail("a record or a rule cannot be read; nothing was recorded")
+    for note in notes:  # each names a mined rule's ID, which shows a hash only
+        _say(f"note: {note}\n", sys.stderr)
     return 0
 
 
@@ -855,7 +859,8 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 - one per c
     take its file (it does not parse, is not private, or a line of it is refused), 7 when
     ``propose`` rejected a statement, 130 when interrupted (Ctrl-C, :func:`_interrupted`),
     and 143 and 129 when SIGTERM or SIGHUP stops ``rules accept`` while its write is in
-    flight.
+    flight. ``decide`` exits 2, too, where it would record a correction against a rule in a
+    store older than version 4, which cannot count it.
     Arguments argparse refuses raise ``SystemExit(2)``. For ``export``, ``propose``,
     ``review-file`` and ``decide``, descriptor 1 is left pointing at standard error, or at
     os.devnull if that is closed (:func:`_stdout_kept`); ``trial`` and ``rules`` write no

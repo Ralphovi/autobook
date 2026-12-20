@@ -48,17 +48,22 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   stages from an admitted statement to an approved row. It stages proposals in SQLite
   (or PostgreSQL; proposal 0005 §11).
   - The **staging store** (`src/autobook/staging.py`) is built in part (#160, #31):
-    SQLite at schema version 3, with every table and column of proposal 0005 §11 and the
-    two records of the mined rules, written by `rules accept`. Of the section 11 tables only
+    SQLite at schema version 4, with every table and column of proposal 0005 §11 and the
+    records of the mined rules: the acceptances and rejections `rules accept` writes, and
+    the count of corrections review recorded against each rule, which `decide` writes in
+    the transaction of the decision (version 4). Of the section 11 tables only
     `statements`, `statement_lines`, `proposals` and `correction_holds` are written, by
     admission (a proposal is staged `pending`, with the line's facts and an `AB-` ULID);
     `reviews`, by `review-file`; and the decision columns of `proposals` (`status`,
     `approved_account`, `approved_splits`, `human_correction`, `revision`,
     `matched_entry`, `match_source`, `applied_entry`), by `decide` (#194, *Review file*,
-    below); the others are empty. A version 1 store is upgraded in place, additively, in
-    one transaction when `propose` or `review-file` opens it; `decide` opens the store
+    below); the others are empty. An older store (version 1 to 3) is upgraded in place,
+    additively, in one transaction when `propose` or `review-file` opens it, or by `rules
+    accept` in the transaction of its records; `decide` opens the store
     as it is and never creates or upgrades one, so a refused file leaves it
-    byte-identical. It is private (directory 0700, file 0600; a store
+    byte-identical. On a store older than version 4 it refuses (exit 2, `--check` too) a
+    decision that would record a correction against a rule, which it could not count. It
+    is private (directory 0700, file 0600; a store
     with wider permissions, another owner or an unknown schema version is refused), and
     one `propose` call is one `BEGIN IMMEDIATE` transaction, committed once or not at
     all (*Statement admission*, below); a `review-file` or `decide` call is one too.
@@ -365,28 +370,67 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   one line each with its held-out numbers and the rows it gets wrong. `autobook rules
   accept` takes it back (below).
   - It holds tokens, creditor IDs and accounts. It is a new file, mode `0600`, moved over
-    `--out`; the command prints nothing, and a refused rules file is named by the kind of
-    error only, since a rule ID is the user's own label.
-  - Counterparty memo text reaches it as the match column and in comments. Both are JSON
-    strings with control, format and line-separator characters escaped, so a memo cannot
-    add a line, a column or a candidate.
+    `--out`; the command prints nothing but a note on standard error for each rule it does
+    not offer that it would have offered flagged (a stale rule mining no longer finds, or
+    a rule offered only flagged whose line the user rejected at the same held-out numbers:
+    a stale rule's, or the `stale:0:C` line of a rule the rules file lacks), and a refused
+    rules file is named by the kind of error only, since a rule ID is the user's own label.
+    The note names a rule only by an ID of the form of a mined rule's, `mined-` and a hash
+    of its candidate, which shows no token, creditor ID or account; a stale rule with any
+    other ID (a rule of the user's marked mined, or a mined rule renamed) is counted, never
+    named. A rejected line's rule always has such an ID: mining gave it.
+  - Counterparty memo text reaches it as the match column and in comments: from the
+    corpus export, and, under a stale rule's line, from the raw memo of each staging row
+    review corrected away from that rule. Both are JSON strings with control, format and
+    line-separator characters escaped, so a memo cannot add a line, a column or a
+    candidate.
   - `--out` is refused when it leads to the same file (device and inode) as the rules
     file, the default rules file or the staging store. The command reads the rules file and
-    never writes it, and it reads staging's rejections and acceptances and writes nothing
-    there: a candidate whose rule has an acceptance record is not offered again.
-  - A check value per line binds the measured columns, the candidate ID and the header's
-    cutoff and bars. It catches an editor's slip; it is not a signature.
+    never writes it, and it reads staging's rejections, acceptances and correction counts
+    and writes nothing there: a candidate whose rule has an acceptance record is not offered
+    again unless the rule is stale (proposal 0004 §4: a mined rule of the rules file review
+    has corrected since its latest acceptance, one its latest acceptance left suspended,
+    or one with no acceptance record). A stale rule is offered again on a line flagged
+    `stale:N:C`, its acceptance and correction counts, on numbers that count as a miss
+    each row of staging it proposed whose correction still disagrees with it; so is a rule
+    the rules file lacks that review corrected and that has no acceptance record
+    (`stale:0:C`).
+  - A check value per line binds the measured columns, the candidate ID, a stale rule's
+    flag and the header's cutoff and bars, so a flag removed, added or edited in place is
+    refused as an edited line. It catches an editor's slip; it is not a signature.
 - **Rule acceptance** (`pipeline/rule_accept`, built; `autobook rules accept --from FILE
   --coa FILE`): the only route of a mined rule into the user's rules file.
   - The candidate file is checked as the review file handed back is (`pipeline/handback`),
-    and any bad line refuses it whole (exit 5). Messages hold a line number and a fixed
-    reason, never a token, creditor ID, account or rule ID.
+    and any bad line refuses it whole (exit 5). Refusals hold a line number and a fixed
+    reason, never a token, creditor ID, account or rule ID. The only messages that name a
+    rule are two notes on standard error, by its mined rule ID, `mined-` and a hash of its
+    candidate: that a rule the rules file says is `auto = false` meets both bars again,
+    and that a rule review corrected before any acceptance measured it meets both bars but
+    stays suspended.
   - It appends one block, a `[[rule]]` per accepted line, with one `O_APPEND` write (one
     call, never a second for the rest) inside one staging transaction, checking the
     file's path and bytes before the write and before the commit (the path first, the
     content read last, in one `pread`). Each line is decided from the acceptance records
-    read under the transaction's lock. Staging records the accepted rules and the rejected
-    candidates in the same transaction.
+    and correction counts read under the transaction's lock. Staging records the accepted
+    rules and the rejected candidates in the same transaction.
+  - A flagged (`stale:N:C`) line records an acceptance with its numbers and C as the
+    baseline, and lifts the rule's suspension only where those numbers meet both bars; it
+    appends nothing where the rules file holds the rule, appends it only where the file
+    lacks it and it was never accepted, and never raises a written `auto = false`. It is
+    refused where the rule has been accepted or corrected since the line was written, was
+    accepted and is no longer in the file, or is in the file changed in any field but
+    `auto`, `held_out` and `mined_cutoff`, where its target was edited, and where a bar in
+    the file's header is below the one the rule's latest acceptance was held to (compared
+    as numbers). The bars are the user's to choose when mining, so without that a user who
+    saw the miss could mine again at lower bars and lift the suspension on them; with it,
+    no acceptance of a rule holds lower bars than the one before it. An unflagged line of a
+    rule review has corrected is refused whether or not the file holds the rule, so no
+    acceptance puts a rule in force on numbers that never saw a correction. Such a rule's
+    flagged line is `stale:0:C`, C above 0: with no acceptance record there were no bars
+    to hold it to, and its own bars, chosen with the corrections in view, would be the ones
+    each later acceptance is held to. So no acceptance of it lifts its suspension, and one
+    appended from that line is `auto = false`: bars lowered once a miss was seen cannot
+    lift it in one step, or in two.
   - A save before the final check is caught: the call exits 2 and records nothing. A call
     that does not commit takes its write back only where the path still names the file it
     wrote to and that file holds exactly the bytes read and the part of the block the
@@ -487,7 +531,10 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   or a row not in that review or re-proposed since exits 3. The framing and header are
   checked before staging is opened; the rest, and every decision, run in one `BEGIN
   IMMEDIATE` transaction begun before the first staging read, so the file is recorded
-  whole or not at all, and `--check` records nothing. No message quotes the file. Not
+  whole or not at all, and `--check` records nothing. A correction a decision records on
+  a row a rule proposed (a saved account other than the one the row held) is counted
+  against that rule in the same transaction; a count only grows, and a store too old to
+  hold one refuses the decision. No message quotes the file. Not
   built: the version gate (§9.3), the checks of claims and entries against the loaded
   ledger, and the refusal while a batch journal exists (#38). `decide` refuses any
   candidate line (exit 5): no review written from staging shows one before correlation.
@@ -566,12 +613,14 @@ Treat all of the following as attacker-controlled or plain wrong:
 
 1. **OFX file contents**, handed over by the driver. Memos, payee names, references and
    IBANs are arbitrary text written by a counterparty. They reach the normaliser, the
-   staging store, the review file, the rule candidate file (through a corpus export) and
-   (redacted) the model adapter. The converter is
-   trusted code that Autobook cannot inspect, so a misparse can change an amount, a date
-   or a FITID, and Autobook checks a statement for consistency, not for how it was
-   produced (chapter 14 §14.2). The memo must arrive unmodified; Autobook cannot verify
-   that.
+   staging store, the review file, the rule candidate file and (redacted) the model
+   adapter. A memo reaches the candidate file through a corpus export, and also straight
+   from staging: the raw memo of a row that a rule offered on a flagged (`stale:N:C`) line
+   proposed and review corrected is normalised and shown, as a token, in that rule's
+   `disagrees` comments. The converter is trusted code that Autobook cannot inspect, so a
+   misparse can change an amount, a date or a FITID, and Autobook checks a statement for
+   consistency, not for how it was produced (chapter 14 §14.2). The memo must arrive
+   unmodified; Autobook cannot verify that.
 2. **The producer string and the original checksum.** The driver states them and Autobook
    cannot verify them. The checksum is compared only for equality and is used only to
    reject a file, never to admit or skip one (proposal 0005 §4.1).

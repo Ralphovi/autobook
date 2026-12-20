@@ -1548,8 +1548,9 @@ Built so far: the backtest, with rule mining (`autobook.pipeline.mining`, build 
 2g, R1), the linkage backtest, with their command lines (`autobook trial backtest`,
 `python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6), and the rule
 miner's candidate file with `autobook trial mine` and `autobook rules accept`, which takes
-that file back (below). `rules cluster` and `rules test`, the flagging and re-acceptance of
-stale mined rules (#243) and LLM-drafted candidates (#45) are not built.
+that file back, and the stale mined rules with their re-acceptance (#243; below).
+`rules cluster` and `rules test`, the stale set's use by `propose` (#232) and LLM-drafted
+candidates (#45) are not built.
 
 **Rule mining** (`mining.mine`, proposal 0004 §2 and §3 as amended by proposal 0005).
 A library function: it reads rows and writes nothing, and it never imports `gnucash` or
@@ -1608,18 +1609,63 @@ no inner cutoff and no unproven filter.
 and `--min-held-out` (a whole number, at least 1); the two bars have no default. It calls
 `mine` with the default cutoff, with the flags of the command line **and** of the rules
 file, and writes the candidate file to `--out`, mode `0600`. It opens no ledger, reads
-staging for what `rules accept` recorded and writes nothing to it, writes nothing else and
-prints nothing; a refusal exits 2 with no `--out`.
+staging for what `rules accept` and `decide` recorded and writes nothing to it, writes
+nothing else and prints nothing but a note on each stale rule it does not offer (below);
+a refusal exits 2 with no `--out`.
 
 - **Rejected candidates.** A candidate `rules accept` recorded as rejected is not offered
-  while its held-out coverage and correct count equal those of its latest rejection.
+  while its held-out coverage and correct count equal those of its latest rejection (a
+  stale rule's: those its line shows, below).
 - **Accepted candidates.** A candidate whose rule has an acceptance record is not
-  offered, whatever its numbers and whether or not the rules file still holds the rule:
-  offering it again is re-acceptance (#243).
-- **The store** may be missing, empty or older than version 3: it then holds no record,
-  and it is not upgraded. One that cannot be read (not private, an unknown version)
-  refuses the run with its fixed reason, for going on would offer rejected candidates
-  again without saying so.
+  offered, whatever its numbers and whether or not the rules file still holds the rule,
+  unless the rules file holds that rule and it is stale (below).
+- **The store** may be missing, empty or at version 1: it then holds no record. Version 2
+  holds no acceptance or rejection record either, version 3 holds both and no correction
+  count, and version 4 holds the counts as well. It is read as it is and never upgraded.
+  One that cannot be read (not private, an unknown version) refuses the run with its fixed
+  reason, for going on would offer rejected candidates again without saying so.
+- **Stale rules** (`autobook.pipeline.rule_staleness`, proposal 0004 §4, "Rules go
+  stale"). `decide` counts each correction review records against a rule, in the
+  transaction that records it: on a row the rule proposed (`method = 'rule'`), a
+  `human_correction` whose `saved` account is not the one the row held before. A rebind,
+  a reject that only replaces a match and a correction saved again unchanged are none; a
+  correction withdrawn and made again is one more, and withdrawing never lowers the
+  count. A rule of the rules file is **stale** where its count is above the count its
+  latest acceptance recorded (the baseline), where that acceptance left it suspended (a
+  re-acceptance whose numbers missed a bar, or any acceptance of a rule review corrected
+  before its first one), or where it is `created-by = "mined"` and has no acceptance
+  record (on a store of version 2 or older, every mined rule). One correction suspends.
+  No baseline takes in a correction its acceptance did not measure, one counted before
+  the rule's first acceptance included: `rules accept` refuses the unflagged line of a
+  rule with a counted correction, whether or not the rules file holds the rule, and no
+  acceptance of its flagged line lifts its suspension (below). The library function
+  `stale_rules` returns the set, for `classify(..., not_auto=…)`: the rule still decides
+  the row, which is never pre-marked, and the rules file is not touched. No production
+  caller passes it until `propose` does (#232).
+- **A stale rule is offered again**, its line flagged `stale:N:C` (N its acceptance
+  count, C its correction count, the count that only grows), also where its rules-file
+  entry no longer matches the mined candidate, so that `rules accept` refuses it rather
+  than it being dropped. So is a rule the rules file does not hold that review has
+  corrected and that has no acceptance record, flagged `stale:0:C`: its unflagged line
+  would be refused, and this one is how it is accepted, on numbers that count the
+  corrections, though no acceptance lifts its suspension (below). Its numbers are the
+  corpus's held-out result plus each row of staging the rule proposed whose
+  `human_correction` still saves another account than the mined target, whatever the
+  row's status or date: each adds one to coverage and nothing to correct, and is listed
+  as a `disagrees` comment (`-` for the account of a saved split). A correction
+  withdrawn, or saved back to the target, is no miss, and another rule's correction does
+  not count. A rejection of the line is keyed on these numbers. A
+  row the user books into the ledger by hand and exports again is counted twice, once
+  from staging and once from the corpus; that only keeps a rule suspended longer, and only
+  more correct corpus rows lift it. A stale rule mining no longer finds gets no line, stays
+  suspended, and is told on standard error, and the run exits 0. So is a rule offered only
+  flagged whose line the user rejected (`x`), a stale rule's or the `stale:0:C` line of a
+  rule the rules file does not hold, while its numbers are those of the rejection: it is
+  hidden as any rejected candidate is, and offered again once they change. The note names
+  a rule by its rule ID only where that is a mined rule's, `mined-` and a candidate ID,
+  which shows a hash, as a rejected line's rule always is, for mining gave it; stale rules
+  whose IDs are the user's own labels (a rule of theirs marked `mined`, or a mined rule
+  renamed), which mining never finds, are counted, never named.
 
 - **The rules file** is loaded as the engine loads it. A candidate whose rule ID,
   `mined-<candidate ID>`, a rule of it already has is not offered. Only the default file
@@ -1653,7 +1699,12 @@ unproven ones included:
   and mined destination, so it is stable while only held-out numbers change, shows none of
   them, and is a valid part of a rule ID. The target is not part of it.
 - The **check value** covers the header's cutoff and bars and every column but `status`,
-  `target` and itself: the ID too. It catches an editor's slip; it is not a signature.
+  `target` and itself: the ID too, and a stale rule's `stale:N:C`, the one more column its
+  line has before `check`. That column is read as it is written, so a flag removed, added
+  or edited in any way, its prefix too, refuses the line as edited. A line with that
+  column whose sign and check columns do not hold a sign and a check value has had its
+  columns moved (one split in two, a word added at its end) and does not parse. It
+  catches an editor's slip; it is not a signature.
 - **Parsing is strict.** The framing limits are the review file's. A changed checked
   column, bar or cutoff, an unknown status, an ID twice or a line that does not parse
   refuses the whole file, with the line number and a fixed reason. A line starting with
@@ -1663,7 +1714,8 @@ unproven ones included:
 **`autobook rules accept --from FILE --coa FILE [--rules FILE] [--check]`**
 (`autobook.pipeline.rule_accept`) is the only route of a mined rule into the rules file.
 `--rules` defaults to the file the engine loads. It opens no ledger and prints nothing on
-success.
+success but the notes on a stale rule's line that meets both bars and leaves the rule as
+it was: written `auto = false`, or kept suspended (below).
 
 - **The candidate file** is taken back as `decide` takes the review file
   (`pipeline/handback`, proposal 0005 §12) and read by the parser above.
@@ -1679,34 +1731,74 @@ success.
   and stays a link.
 - **`auto`** is true where the line's held-out numbers, those of its rule alone, meet both
   bars of the header. No other line affects it. A rule with an edited target carries no
-  `held_out`, since the numbers measured another target, and has `auto = false`. Nothing
-  raises a written `auto = false`.
+  `held_out`, since the numbers measured another target, and has `auto = false`, and so
+  does a rule appended from the `stale:0:C` line of a rule review corrected before any
+  acceptance measured it (below). Nothing raises a written `auto = false`.
 - **All or nothing.** A line refused refuses the whole file with exit 5, its line number
   and a fixed reason: the parser's reasons; an ID that is not the one its tier, source,
   sign, match and mined target give (the check value does not show this: anyone can
   compute it again); a target; a rule of the file with the same ID that differs in any
-  field; a rule that already has an acceptance record. The record is looked at before the
-  rules are compared, so a rule accepted before and edited by the user since is refused
-  as accepted. A candidate file that is not private is refused with exit 5 and the
-  reason. A rules file that is missing, not a private file of the user, unreadable or
-  unwritable, not valid, or that would not load with the block added, exits 2 with a
-  fixed reason. No message quotes a token, a memo, a creditor ID, an account or a rule
-  ID, so no `RulesError` text is passed on.
+  field; a rule that already has an acceptance record, or, on an unflagged line, a counted
+  correction (below). The records are looked at before the rules are compared, so a rule
+  accepted before and edited by the user since is refused as accepted. A candidate file
+  that is not private is refused with exit 5 and the reason. A rules file that is missing,
+  not a private file of the user, unreadable or unwritable, not valid, or that would not
+  load with the block added, exits 2 with a fixed reason. No refusal quotes a token, a
+  memo, a creditor ID, an account or a rule ID, so no `RulesError` text is passed on; the
+  only messages that name a rule are the two notes on a stale rule's line (below), by a
+  mined rule's ID, a hash.
 - **`--check`** makes every refusal the call makes before it writes, with the same exit
   code and message, and takes no staging transaction: it reads the store as `decide
   --check` does, and makes, locks and writes nothing.
-- **Staging** (version 3) records, in one transaction, each accepted rule (rule ID,
-  candidate ID, held-out numbers, bars, `mined_cutoff`, sequence and time) and each
-  rejected candidate (candidate ID, coverage, correct count). Accepting a candidate drops
-  its rejection. A store that is missing, empty or at version 1 or 2 holds no record; it
-  is made, privately, or upgraded only by a call that records, in the transaction of its
-  records.
+- **A stale rule accepted again.** An `a` on a line flagged `stale:N:C` records an
+  acceptance with the line's numbers and C as its baseline. It appends nothing where the
+  rules file holds the rule; where the file lacks it and it was never accepted (N is 0),
+  it appends it as an unflagged line would, `auto` where those numbers meet both bars and
+  the acceptance may lift (below). It lifts the suspension where those numbers meet both
+  bars of the header, and keeps it where they miss. It never raises a rule the rules file
+  says is `auto = false`: where its numbers meet both bars, standard error says that
+  `auto` may now be set by hand, naming the rule's ID only. The whole file is refused
+  (exit 5) for a flagged `a` line whose rule has been accepted since the line was written
+  (N is not its acceptance count), was accepted and is no longer in the rules file, has
+  been corrected since (C is not its count; a withdrawal is no correction), or is in the
+  file changed in any field but `auto`, `held_out` and `mined_cutoff`, for one whose
+  target was edited, and for one whose file has a bar below the one the rule's latest
+  acceptance recorded (the minimum precision compared as a number, so `0.90` is `0.9`).
+  The bars are the user's to choose when mining: lowered once the miss showed, they would
+  lift the suspension on less than the rule was accepted on. So each acceptance of a rule
+  is held to bars at least as strict as the one before it. A rule with no acceptance
+  record that review has not corrected (`stale:0:0`: a store of version 2 or older, or a
+  rule a kill left) has none to be held to, as a candidate never offered before.
+- **A corrected rule is accepted only from its flagged line.** An unflagged `a` on an
+  accepted rule is still refused as accepted. One on a rule review has corrected, which
+  has no acceptance record, is refused (exit 5) whether or not the rules file holds the
+  rule: the replay that would record a rule a kill left without its record, and the one
+  that would append it again once the user took it out of the file, would put it in force
+  on numbers that never saw the correction. Mined again, the rule is offered flagged
+  `stale:0:C` on numbers that count it (above). Where review has not corrected it, the
+  replay records a rule a kill left, and appends nothing for it.
+- **A rule review corrected before any acceptance measured it is never lifted.** Its
+  `stale:0:C` line (C above 0) has no acceptance whose bars it could be held to: the
+  rule's own were lost with the record a kill did not make, or never set, and the file's
+  were chosen with the corrections in view. So its acceptance is recorded, with its
+  numbers and C as its baseline, but keeps the rule suspended whatever the numbers, and a
+  rule the file lacks is appended with `auto = false`. No later acceptance lifts it
+  either: each is held to the bars of the one before, back to these. Where the numbers
+  meet both bars, standard error says that the rule stays suspended, naming its ID only.
+- **Staging** (version 4) records, in one transaction, each accepted rule (rule ID,
+  candidate ID, held-out numbers, bars, `mined_cutoff`, the rule's correction count it saw,
+  whether it keeps a suspension, sequence and time) and each rejected candidate (candidate
+  ID, coverage, correct count). Accepting a candidate drops its rejection. A store that is
+  missing, empty or at version 1 or 2 holds no record; one at version 3 holds the records
+  and no correction count. It is made, privately, or upgraded only by a call that records,
+  in the transaction of its records.
 - **Order.** The rules file is read first, then the store as it is, and every refusal
   that needs no lock is made from those reads; `--check` stops there, and no refusal up
   to there makes anything. Then, in one `BEGIN IMMEDIATE` transaction: the acceptance
-  records again, under the lock, and each `a` line decided from them, refused where its
-  rule has a record, recorded only where the file holds its rule equal field for field,
-  appended otherwise (the read before the lock may refuse a line, never let one through);
+  records and correction counts again, under the lock, and each `a` line decided from
+  them, an unflagged one refused where its rule has a record or a correction, recorded
+  only where the file holds its rule equal field for field, appended otherwise (the read
+  before the lock may refuse a line, never let one through);
   a check that the path still names the file read and that it holds the bytes read; one
   `O_APPEND` write and `fsync`; the records; the final check; `COMMIT`. The write is one
   call: one that gets only part of the block in fails, and no second write follows for
@@ -1751,8 +1843,8 @@ success.
   records each rule the file holds equal, field for field as the engine reads it, appends
   the rules it lacks in one block, and commits all the records at once. A run again after
   a successful one is refused with exit 5: a saved offer of an accepted rule is not
-  replayed (re-acceptance is #243's). A record is never committed for a rule the final
-  check did not find in the file.
+  replayed (re-acceptance takes a stale rule's flagged line, above). A record is never
+  committed for a rule the final check did not find in the file.
 - **Windows that stay open**, the same four chapter 14 §14.4 names. No planned mechanism
   closes them: the writer lock of #38 binds Autobook only, and editors do not know it.
   - W1: a save after the final check (by rename, after the path was asked; in place, after
@@ -1974,6 +2066,11 @@ rule_acceptances(sequence PK,            -- the order of the acceptances
 
 rule_rejections(candidate_id PK,         -- not offered again while these numbers hold
           held_out_coverage, held_out_correct, rejected_ts)
+
+rule_corrections(rule_id PK,             -- version 4: the corrections review recorded
+          corrections)                    -- against the rule; never lowered
+                                          -- rule_acceptances gains corrections_baseline
+                                          -- (the count it saw) and suspended (0 | 1)
 ```
 
 `line_key` is the bank-supplied line ID, or for sources whose IDs are
@@ -2001,7 +2098,7 @@ Amounts are integer cents. Document fields are IDs and counts, never content.
 
 **As built (#160, #31).** `staging.py` creates or opens SQLite at
 `$XDG_DATA_HOME/autobook/staging.sqlite3` (`~/.local/share/…` without it) with `PRAGMA
-user_version = 3`, and holds every table and column of the block above except the three
+user_version = 4`, and holds every table and column of the block above except the three
 document columns (`doc_id`, `doc_match`, `doc_candidates`), which come with proposal 0002's
 linking. `proposals` has the primary key `(source_account, line_key)`, so a line cannot be
 staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the line facts,
@@ -2009,8 +2106,9 @@ staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the
 standard library, `revision` 0 and `ts`; no disposition yet) and `correction_holds` (its
 `hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
 same row). `review-file` writes one `reviews` row per run, and `decide` writes the decision
-columns of the listed `proposals` (*Review file*, above). `rules accept` writes
-`rule_acceptances` and `rule_rejections` (version 3).
+columns of the listed `proposals` (*Review file*, above), and counts in `rule_corrections`
+each correction against a rule in the same transaction (version 4). `rules accept` writes
+`rule_acceptances` and `rule_rejections` (version 3, with version 4's two columns).
 `clearing_accounts`, `transfers_pending`, `operations` and `preimages` are created empty and
 nothing writes them yet, and no assertion is recorded.
 
@@ -2019,13 +2117,15 @@ completion, the bookmark directive and the removal of completed statements — a
 dropping of `released_entry` and of `match_source = rebound`, which the built store
 still has.
 
-**Upgrade.** An older store (version 1, the four tables `propose` wrote first, or version 2)
-is upgraded in place: columns and tables are added in one transaction, and no row is dropped
+**Upgrade.** An older store (version 1, the four tables `propose` wrote first, version 2 or
+version 3) is upgraded in place: columns and tables are added in one transaction, and no row is dropped
 or changed. `propose` and `review-file` upgrade it as they open it, and that upgrade is
 committed before the call judges any file, so it stands even if the call then fails.
 `rules accept` upgrades it in the transaction that records, so a call that records nothing
-leaves its version as it was. `decide` and `trial mine` read a version 2 store as it is. A
-new store has the same schema as an upgraded one.
+leaves its version as it was. `decide` and `trial mine` read a version 2 or 3 store as it
+is; `decide` refuses on one, with exit 2 and the store unchanged (`--check` too), a decision
+that would record a correction against a rule, which it could not count, and decides any
+other as before. A new store has the same schema as an upgraded one.
 
 **Queries.** `pending_queue(store)` is the pending review queue and `status_counts(store)`
 the number of proposals per status. Both leave out rows dispositioned `out_of_scope`

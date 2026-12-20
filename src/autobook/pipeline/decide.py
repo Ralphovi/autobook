@@ -14,6 +14,14 @@ error leaves the store as it was. Nothing here reads or writes a ledger.
 :func:`record` is the second half, over typed decisions. It records what no review
 written from staging can show yet (a match, a rebind), which :func:`decide` refuses.
 
+**Corrections against a rule** (proposal 0004 section 4, "Rules go stale"). Both count,
+in the transaction that writes them, each correction a decision records on a row a rule
+proposed (``method = 'rule'``): a ``human_correction`` whose ``saved`` account is not the
+one the row held, as :func:`load_facts` read it. A rebind, a reject that only replaces a
+match and a correction saved again unchanged are none; a correction withdrawn and made
+again is one more. A store older than version 4 cannot count one, so a decision that
+would record one there is refused, ``check`` or not (:class:`staging.StoreError`).
+
 Not built: the version gate (no ``version_tuple`` is recorded while there is none), the
 checks that need the loaded ledger's entries (whether a claim is orphaned, a matched
 entry's identity and predicate, the rows an ``unverified`` rejection takes with it), and
@@ -103,6 +111,7 @@ def _staged(record: staging.ProposalRecord, clearing: set[tuple[str, str, str]])
         match_source=columns.match_source,
         applied_entry=columns.applied_entry,
         human_correction=columns.human_correction,
+        rule_id=record.rule_id,
     )
 
 
@@ -548,7 +557,44 @@ def _plan(
     return planned, notices
 
 
-def _write(store: staging.Store, planned: Mapping[str, Mapping[str, Any]]) -> None:
+def _saved(correction: object) -> tuple[bool, object]:
+    """Whether a ``human_correction`` holds a saved destination, and which."""
+    if isinstance(correction, dict) and "saved" in correction:
+        return True, correction["saved"]
+    return False, None
+
+
+def _counted(
+    store: staging.Store, facts: ReviewFacts, planned: Mapping[str, Mapping[str, Any]]
+) -> dict[str, int]:
+    """For each rule, how many corrections against it the ``planned`` changes record: a
+    row it proposed whose new ``human_correction`` saves a destination other than the one
+    the row held as ``facts`` read it (none held counts as other).
+
+    :raises staging.StoreError: there is one, and the store cannot count it.
+    """
+    counted: dict[str, int] = {}
+    for proposal, changes in planned.items():
+        row = facts.staged[proposal]
+        if row.rule_id is None or "human_correction" not in changes:
+            continue
+        saves, saved = _saved(changes["human_correction"])
+        held, before = _saved(_current(row, "human_correction"))
+        if saves and not (held and before == saved):
+            counted[row.rule_id] = counted.get(row.rule_id, 0) + 1
+    if counted and not store.counts_corrections:
+        raise staging.StoreError(
+            "a correction against a rule needs the staging store at version 4, which"
+            " `autobook review-file` upgrades it to; nothing was recorded"
+        )
+    return counted
+
+
+def _write(
+    store: staging.Store,
+    planned: Mapping[str, Mapping[str, Any]],
+    counted: Mapping[str, int],
+) -> None:
     records = store.proposals(planned)
     for proposal, changes in planned.items():
         columns = replace(
@@ -556,6 +602,7 @@ def _write(store: staging.Store, planned: Mapping[str, Mapping[str, Any]]) -> No
             **{column: _stored(column, value) for column, value in changes.items()},
         )
         store.decide_row(proposal, columns)
+    store.count_corrections(counted)
 
 
 def record(
@@ -566,9 +613,11 @@ def record(
     transaction, the one the facts were read in.
 
     :raises ReviewFileError: the decide table (R4) or a claim refuses a decision.
+    :raises staging.StoreError: a correction against a rule, on a store older than
+        version 4.
     """
     planned, notices = _plan(facts, decisions)
-    _write(store, planned)
+    _write(store, planned, _counted(store, facts, planned))
     return notices
 
 
@@ -580,6 +629,8 @@ def decide(
 
     :raises ReviewFileError: the file does not parse, or a decision is refused (exit 5).
     :raises StaleReviewError: the file is not of a current review (exit 3).
+    :raises staging.StoreError: a correction against a rule, on a store older than
+        version 4 (exit 2), with ``check`` too.
     """
     # deferred: #46 - the version gate compares `reviews.version_tuple` here
     facts = load_facts(store, read_review_id(data), coa)
@@ -594,8 +645,9 @@ def decide(
                 facts.listed[decision.proposal_id].row_id,
             )
     planned, notices = _plan(facts, decisions)
+    counted = _counted(store, facts, planned)
     if not check:
-        _write(store, planned)
+        _write(store, planned, counted)
     return notices
 
 

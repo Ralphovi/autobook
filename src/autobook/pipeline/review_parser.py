@@ -149,6 +149,7 @@ class StagedRow:
     applied_entry: str | None = None
     human_correction: str | None = None
     orphaned: bool = False  # its claim is orphaned (proposal 0005 section 8.2)
+    rule_id: str | None = None  # the rule that proposed it, where its method is `rule`
 
 
 @dataclass(frozen=True)

@@ -18,9 +18,15 @@ from the whole corpus, with the cutoff :func:`autobook.pipeline.mining.default_c
 gives, and writes them to ``--out`` as the candidate file of
 :mod:`autobook.pipeline.rule_candidates`, leaving out those the rules file already holds,
 those ``autobook rules accept`` recorded as accepted, and those it recorded as rejected at
-the same held-out coverage and correct count. It writes ``--out`` alone: it reads staging
-and writes nothing to it, and a store it cannot read refuses the run, since the decisions
-would go unseen.
+the same held-out coverage and correct count. A stale rule of the rules file
+(:mod:`autobook.pipeline.rule_staleness`) is offered again all the same, flagged, on numbers
+that count the rows of staging review corrected it on, and so is a rule review corrected
+that the rules file lacks and no acceptance measured; a stale rule mining no longer finds
+is named on standard error by its rule ID where that is a mined rule's, which shows a hash
+only, and counted where it is not, and a rule offered only flagged whose line a rejection
+at the same numbers hides is named there too, by the mined rule ID mining gave it. It
+writes ``--out`` alone: it reads staging and writes nothing to it, and a store it cannot
+read refuses the run, since the decisions would go unseen.
 
 For every calendar month m after the first, the rows dated before the first day of m
 are the history, and month m is the test set. Nothing dated in m or later enters m's
@@ -84,7 +90,7 @@ from autobook.contracts import (
     coa_from_json,
     corpus_from_json,
 )
-from autobook.pipeline import mining, paperless, rule_candidates
+from autobook.pipeline import mining, paperless, rule_candidates, rule_staleness
 from autobook.pipeline import rules as rules_file
 from autobook.pipeline.bill_matcher import (
     BankRow,
@@ -101,6 +107,7 @@ from autobook.pipeline.classifier import (
 )
 from autobook.pipeline.normaliser import Normaliser, NormaliserError
 from autobook.pipeline.normaliser import load as load_normaliser
+from autobook.pipeline.rule_pattern import compile_flags
 
 __all__ = [
     "BANDS",
@@ -1178,29 +1185,51 @@ def _check_not_guarded(out: Path, rules_path: Path | None) -> None:
                 raise _GuardedOutError
 
 
-def _held_by_rules(path: Path | None) -> tuple[frozenset[str], tuple[str, ...]]:
-    """The rule IDs and the ambiguity flags of the rules file. The default file may be
-    missing, and then holds none; a file named with ``--rules`` must load."""
+def _held_by_rules(path: Path | None) -> rules_file.Rules:
+    """The rules file. The default file may be missing, and then holds no rule and no
+    flag; a file named with ``--rules`` must load."""
     if path is None:
         try:
             os.lstat(rules_file.default_path())
         except FileNotFoundError:
-            return frozenset(), ()
+            return rules_file.Rules((), compile_flags(()))
         except OSError:
             pass  # there, or it cannot be told: `load` refuses it
-    loaded = rules_file.load(path)
-    return frozenset(rule.id for rule in loaded.rules), loaded.flag_words
+    return rules_file.load(path)
 
 
-def _decisions() -> tuple[dict[str, tuple[int, int]], frozenset[str]]:
-    """The rejected candidates and the accepted rules ``rules accept`` recorded in the
-    staging store, which is read as it is: nothing is created or upgraded, and a store
-    older than version 3 holds neither."""
+@dataclass(frozen=True)
+class _Decisions:
+    """What ``rules accept`` and ``decide`` recorded in the staging store: the rejected
+    candidates, the accepted rules, the stale rules of the rules file, and for each rule
+    offered only flagged (:func:`rule_staleness.flagged`) its acceptance and correction
+    counts and the rows it proposed that hold a correction."""
+
+    rejected: dict[str, tuple[int, int]]
+    accepted: frozenset[str]
+    stale: frozenset[str]
+    flagged: dict[str, tuple[int, int]]
+    corrected: dict[str, list[tuple[str, str, int, str, datetime.date]]]
+
+
+def _decisions(held: rules_file.Rules) -> _Decisions:
+    """:class:`_Decisions`, from the staging store read as it is: nothing is created or
+    upgraded. A store older than version 3 holds no acceptance and no rejection, so each
+    mined rule of ``held`` is stale; one older than version 4 counts no correction."""
     store = staging.open_current()
     if store is None:
-        return {}, frozenset()
+        stale = rule_staleness.stale_from(held, {}, {})
+        return _Decisions({}, frozenset(), stale, dict.fromkeys(stale, (0, 0)), {})
     with contextlib.closing(store):
-        return store.rule_rejections(), frozenset(store.accepted_rules())
+        records, corrections = store.rule_records(), store.rule_corrections()
+        flagged = rule_staleness.flagged(held, records, corrections)
+        return _Decisions(
+            store.rule_rejections(),
+            frozenset(store.accepted_rules()),
+            rule_staleness.stale_from(held, records, corrections),
+            flagged,
+            {rule_id: store.rule_corrected(rule_id) for rule_id in flagged},
+        )
 
 
 def _run_mine(
@@ -1208,17 +1237,21 @@ def _run_mine(
     corpus: CorpusContract,
     normaliser: Normaliser,
     report_file: _ReportFile,
+    notes: list[str],
 ) -> bytes:
     """The candidate file of ``trial mine``. The settings and ``--out`` are checked before
-    anything is mined."""
+    anything is mined. What to say of the stale rules it does not offer, those mining no
+    longer finds, and of the rules offered only flagged whose lines a rejection hides, is
+    added to ``notes`` (:func:`_not_offered`, :func:`_rejected`)."""
     bars = rule_candidates.parse_bars(args.min_precision, args.min_held_out)
     max_distance = _number(float, args.max_distance, KnnError, "max_distance")
     min_margin = _number(float, args.min_margin, KnnError, "min_margin")
     coa = _read_coa(args.coa)
     _check_not_guarded(args.out, args.rules)
     _check_out(args.out, report_file)
-    held_ids, held_flags = _held_by_rules(args.rules)
-    rejected, accepted = _decisions()
+    held = _held_by_rules(args.rules)
+    held_ids, held_flags = frozenset(rule.id for rule in held.rules), held.flag_words
+    decisions = _decisions(held)
 
     rows = mining.mining_rows(corpus, normaliser)
     cutoff = mining.default_cutoff(rows)
@@ -1236,27 +1269,92 @@ def _run_mine(
         imported_accounts=imported,
     )
     # An accepted rule is not offered again, whatever its numbers, also where the rules
-    # file no longer holds it: re-accepting one is #243's.
-    known = held_ids | accepted
-    offered = [
-        candidate
-        for candidate in mined
-        if rule_candidates.rule_id(rule_candidates.candidate_id(candidate)) not in known
-    ]
+    # file no longer holds it; a stale rule of the rules file is, flagged, to be accepted
+    # again (proposal 0004 section 4).
+    known = (held_ids | decisions.accepted) - decisions.stale
+    found = {_rule_of(candidate) for candidate in mined}
+    offered = [candidate for candidate in mined if _rule_of(candidate) not in known]
     scored = rule_candidates.standalone(
         offered,
         rows,
         cutoff=cutoff,
         exclusions=mining.Exclusions(coa, clearing, flags, imported),
     )
-    # A rejection stands while the numbers it was made on do.
+    # A flagged rule's numbers count the rows of staging review corrected it on, too: a
+    # stale rule's, and those of a rule the rules file lacks that review corrected and no
+    # acceptance measured, whose unflagged line `rules accept` refuses.
+    offers: dict[str, rule_candidates.Stale] = {}
+    for candidate in scored:
+        rule_id = _rule_of(candidate)
+        if rule_id in decisions.flagged:
+            disagreeing = rule_staleness.corrected(
+                decisions.corrected.get(rule_id, []), candidate.destination, normaliser
+            )
+            offers[rule_candidates.candidate_id(candidate)] = rule_candidates.Stale(
+                *decisions.flagged[rule_id], disagreeing
+            )
+    # A rejection stands while the numbers it was made on do: a stale rule's, those its
+    # line shows.
     kept = [
         candidate
         for candidate in scored
-        if rejected.get(rule_candidates.candidate_id(candidate))
-        != (candidate.held_out_coverage, candidate.held_out_correct)
+        if decisions.rejected.get(cid := rule_candidates.candidate_id(candidate))
+        != _shown(candidate, offers.get(cid))
     ]
-    return rule_candidates.render(kept, cutoff=cutoff, bars=bars)
+    # Never dropped silently: a stale rule mining no longer finds stays suspended, and
+    # standard error says so; so it does of a rule offered only flagged whose line a
+    # rejection hides, the recovery offer of a rule the rules file lacks included.
+    hidden = {_rule_of(candidate) for candidate in scored} - {_rule_of(c) for c in kept}
+    notes.extend(_not_offered(decisions.stale - found))
+    notes.extend(_rejected(decisions.flagged.keys() & hidden))
+    return rule_candidates.render(kept, cutoff=cutoff, bars=bars, stale=offers)
+
+
+def _rejected(stale: Iterable[str]) -> list[str]:
+    """What to say of the rules ``stale``, offered only flagged, whose lines a rejection
+    at the numbers they show hides, which stay suspended: each by its ID, which mining gave
+    it, so a mined rule's, which shows a hash only."""
+    return [
+        f"the stale rule {rule_id} is not offered: its line was rejected at the same"
+        " held-out numbers; it stays suspended, and is offered again once they change"
+        for rule_id in sorted(stale)
+    ]
+
+
+def _not_offered(stale: Iterable[str]) -> list[str]:
+    """What to say of the stale rules ``stale`` that mining no longer finds, which stay
+    suspended: each one with a mined rule's ID, which shows a hash only, by that ID, and
+    the others, whose IDs are the user's own labels (a mined rule renamed, or a rule of
+    the user's marked mined), by their count alone. Mining never finds those."""
+    rule_ids = sorted(stale)
+    named = [rule_id for rule_id in rule_ids if rule_candidates.is_rule_id(rule_id)]
+    notes = [
+        f"the stale rule {rule_id} is not offered: mining no longer finds its candidate,"
+        " so it cannot be measured again, and it stays suspended"
+        for rule_id in named
+    ]
+    unnamed = len(rule_ids) - len(named)
+    if unnamed == 1:
+        notes.append(
+            "1 stale rule whose ID is not a mined rule's is not offered: mining cannot"
+            " measure it again, and it stays suspended"
+        )
+    elif unnamed:
+        notes.append(
+            f"{unnamed} stale rules whose IDs are not mined rules' are not offered: mining"
+            " cannot measure them again, and they stay suspended"
+        )
+    return notes
+
+
+def _rule_of(candidate: mining.Candidate) -> str:
+    return rule_candidates.rule_id(rule_candidates.candidate_id(candidate))
+
+
+def _shown(candidate: mining.Candidate, offer: rule_candidates.Stale | None) -> tuple[int, int]:
+    """The coverage and correct count the candidate's line shows."""
+    misses = 0 if offer is None else len(offer.corrected)
+    return candidate.held_out_coverage + misses, candidate.held_out_correct
 
 
 def _run_linkage(
@@ -1317,13 +1415,14 @@ def run(args: argparse.Namespace) -> int:
 
 def _run(args: argparse.Namespace, report_file: _ReportFile) -> int:  # noqa: PLR0911, PLR0912 - one per refusal
     report: dict[str, Any] | bytes
+    notes: list[str] = []  # of `trial mine`: the stale rules it does not offer
     try:
         corpus = corpus_from_json(args.corpus.read_text(encoding="utf-8"))
         normaliser = load_normaliser(args.normaliser_dir)
         if args.command == "linkage":
             report = _run_linkage(args, corpus, normaliser, report_file)
         elif getattr(args, "trial_command", None) == "mine":  # `autobook trial mine`
-            report = _run_mine(args, corpus, normaliser, report_file)
+            report = _run_mine(args, corpus, normaliser, report_file, notes)
         else:
             report = _run_backtest(args, corpus, normaliser)
     except _CoaFileError as exc:
@@ -1371,7 +1470,14 @@ def _run(args: argparse.Namespace, report_file: _ReportFile) -> int:  # noqa: PL
         report_file.write(report)
     except OSError as exc:
         return _fail(f"cannot write the report: {type(exc).__name__}")
+    for note in notes:  # a rule ID only where it is a mined rule's, a hash
+        _note(note)
     return 0
+
+
+def _note(message: str) -> None:
+    with contextlib.suppress(AttributeError, OSError, ValueError):  # as `_fail`
+        sys.stderr.write(f"note: {message}\n")
 
 
 if __name__ == "__main__":
