@@ -460,8 +460,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   duty (chapter 14 §14.5).
 - **Ledger package** (`book/`; the only code that imports `beancount`): two parts.
   - The **reader** (`book/reader`, built; `autobook export` in `cli.py`, built) loads
-    the ledger and never writes: it emits the chart of accounts and the corpus, and
-    hashes every file it loaded. It calls Beancount's uncached loader, so no pickle
+    the ledger and never writes: it emits the chart of accounts, the corpus and
+    `existing`, which carries ledger payee and narration to the pipeline, in process,
+    and hashes every file it loaded. It calls Beancount's uncached loader, so no pickle
     cache is read, written or removed. Before the load it reads every file the load will
     parse, once, and refuses an encrypted file, anything but a regular file, and
     `insert_pythonpath` outside the main file; Beancount parses the bytes it read.
