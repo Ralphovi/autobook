@@ -359,6 +359,21 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   - The report holds counts, rates, versions, thresholds and months only: no memo,
     token, merchant, creditor ID, account, amount or day. It is written to a new file
     beside `--out` and moved over it, as the linkage backtest's is.
+- **Rule candidate file** (`pipeline/rule_candidates`, built; written by
+  `autobook trial mine`): the rules mined from a corpus export, for the user to decide on,
+  one line each with its held-out numbers and the rows it gets wrong. Nothing reads it
+  back yet but the command's own check; `rules accept` is designed only.
+  - It holds tokens, creditor IDs and accounts. It is a new file, mode `0600`, moved over
+    `--out`; the command prints nothing, and a refused rules file is named by the kind of
+    error only, since a rule ID is the user's own label.
+  - Counterparty memo text reaches it as the match column and in comments. Both are JSON
+    strings with control, format and line-separator characters escaped, so a memo cannot
+    add a line, a column or a candidate.
+  - `--out` is refused when it leads to the same file (device and inode) as the rules
+    file, the default rules file or the staging store. The command reads the rules file,
+    never writes it, and does not open staging.
+  - A check value per line binds the measured columns, the candidate ID and the header's
+    cutoff and bars. It catches an editor's slip; it is not a signature.
 - **Linkage backtest** (`pipeline/trial`, `python -m autobook.pipeline.trial linkage`;
   proposal 0002 D2): run by hand over a corpus export, it matches the corpus's rows
   against paperless's bills month by month and writes a report the user decides
@@ -518,7 +533,8 @@ Treat all of the following as attacker-controlled or plain wrong:
 
 1. **OFX file contents**, handed over by the driver. Memos, payee names, references and
    IBANs are arbitrary text written by a counterparty. They reach the normaliser, the
-   staging store, the review file and (redacted) the model adapter. The converter is
+   staging store, the review file, the rule candidate file (through a corpus export) and
+   (redacted) the model adapter. The converter is
    trusted code that Autobook cannot inspect, so a misparse can change an amount, a date
    or a FITID, and Autobook checks a statement for consistency, not for how it was
    produced (chapter 14 §14.2). The memo must arrive unmodified; Autobook cannot verify

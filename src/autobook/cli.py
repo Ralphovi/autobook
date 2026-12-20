@@ -7,9 +7,10 @@ review-file``, which writes the review file of the pending queue and records the
 in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which checks that
 a saved review file is private (:mod:`autobook.pipeline.handback`), parses it and records
 its decisions to staging (:mod:`autobook.pipeline.decide`),
-and ``autobook trial backtest``, the rolling-origin backtest of an exported corpus
+``autobook trial backtest``, the rolling-origin backtest of an exported corpus
 (:mod:`autobook.pipeline.trial`), which reads two contract files and writes one report
-file. ``export``, ``propose`` and ``decide`` reach the ledger only through
+file, and ``autobook trial mine``, which writes the candidate file of the rules mined from
+such a corpus. ``export``, ``propose`` and ``decide`` reach the ledger only through
 :mod:`autobook.book.reader` and :mod:`autobook.contracts`, and only read it;
 ``review-file`` and ``trial`` open no ledger.
 
@@ -99,8 +100,9 @@ _LOCATION: Final = re.compile(r'File ".*", line \d+')
 
 
 def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
-    """The command line. ``trial_options`` adds the options of ``trial backtest``, which
-    :func:`main` asks for only when the call is a ``trial`` one: see there."""
+    """The command line. ``trial_options`` adds the options of ``trial backtest`` and
+    ``trial mine``, which :func:`main` asks for only when the call is a ``trial`` one: see
+    there."""
     parser = argparse.ArgumentParser(
         prog="autobook",
         description="Books OFX bank statements into a Beancount ledger.",
@@ -175,17 +177,22 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
         help="the configuration file (default: $XDG_CONFIG_HOME/autobook)",
     )
     trial_command = commands.add_parser(
-        "trial", help="trial tooling over an exported corpus; writes only its report file"
+        "trial", help="trial tooling over an exported corpus; writes only its --out file"
     )
     trial_commands = trial_command.add_subparsers(dest="trial_command", required=True)
     backtest = trial_commands.add_parser(
         "backtest",
         help="rolling-origin backtest with rule mining; writes a counts-only JSON report",
     )
+    mine = trial_commands.add_parser(
+        "mine",
+        help="mine rule candidates from an exported corpus; writes a private candidate file",
+    )
     if trial_options:
         from autobook.pipeline import trial  # noqa: PLC0415 - see `main`
 
         trial.add_backtest_arguments(backtest)
+        trial.add_mine_arguments(mine)
     return parser
 
 
@@ -752,8 +759,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line and return the exit code.
 
     0 on success, 1 when ``review-file`` finds no pending row, 2 on a usage,
-    configuration, staging or ledger-load failure (for ``trial backtest``, a refusal,
-    with no report written), 3 when ``propose`` is refused for a
+    configuration, staging or ledger-load failure (for ``trial backtest`` and ``trial
+    mine``, a refusal, with no ``--out`` written), 3 when ``propose`` is refused for a
     changed periodless setting or ``decide`` for a review file that is not of a current
     review, 5 when ``decide`` cannot parse the review file or refuses it as not private,
     7 when ``propose`` rejected a statement, 130 when interrupted (Ctrl-C,
