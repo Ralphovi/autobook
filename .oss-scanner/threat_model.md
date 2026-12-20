@@ -48,7 +48,8 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   stages from an admitted statement to an approved row. It stages proposals in SQLite
   (or PostgreSQL; proposal 0005 §11).
   - The **staging store** (`src/autobook/staging.py`) is built in part (#160, #31):
-    SQLite at schema version 2, with every table and column of proposal 0005 §11. Only
+    SQLite at schema version 3, with every table and column of proposal 0005 §11 and the
+    two records of the mined rules, written by `rules accept`. Of the section 11 tables only
     `statements`, `statement_lines`, `proposals` and `correction_holds` are written, by
     admission (a proposal is staged `pending`, with the line's facts and an `AB-` ULID);
     `reviews`, by `review-file`; and the decision columns of `proposals` (`status`,
@@ -361,8 +362,8 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     beside `--out` and moved over it, as the linkage backtest's is.
 - **Rule candidate file** (`pipeline/rule_candidates`, built; written by
   `autobook trial mine`): the rules mined from a corpus export, for the user to decide on,
-  one line each with its held-out numbers and the rows it gets wrong. Nothing reads it
-  back yet but the command's own check; `rules accept` is designed only.
+  one line each with its held-out numbers and the rows it gets wrong. `autobook rules
+  accept` takes it back (below).
   - It holds tokens, creditor IDs and accounts. It is a new file, mode `0600`, moved over
     `--out`; the command prints nothing, and a refused rules file is named by the kind of
     error only, since a rule ID is the user's own label.
@@ -370,10 +371,42 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     strings with control, format and line-separator characters escaped, so a memo cannot
     add a line, a column or a candidate.
   - `--out` is refused when it leads to the same file (device and inode) as the rules
-    file, the default rules file or the staging store. The command reads the rules file,
-    never writes it, and does not open staging.
+    file, the default rules file or the staging store. The command reads the rules file and
+    never writes it, and it reads staging's rejections and acceptances and writes nothing
+    there: a candidate whose rule has an acceptance record is not offered again.
   - A check value per line binds the measured columns, the candidate ID and the header's
     cutoff and bars. It catches an editor's slip; it is not a signature.
+- **Rule acceptance** (`pipeline/rule_accept`, built; `autobook rules accept --from FILE
+  --coa FILE`): the only route of a mined rule into the user's rules file.
+  - The candidate file is checked as the review file handed back is (`pipeline/handback`),
+    and any bad line refuses it whole (exit 5). Messages hold a line number and a fixed
+    reason, never a token, creditor ID, account or rule ID.
+  - It appends one block, a `[[rule]]` per accepted line, with one `O_APPEND` write (one
+    call, never a second for the rest) inside one staging transaction, checking the
+    file's path and bytes before the write and before the commit (the path first, the
+    content read last, in one `pread`). Each line is decided from the acceptance records
+    read under the transaction's lock. Staging records the accepted rules and the rejected
+    candidates in the same transaction.
+  - A save before the final check is caught: the call exits 2 and records nothing. A call
+    that does not commit takes its write back only where the path still names the file it
+    wrote to and that file holds exactly the bytes read and the part of the block the
+    descriptor's offset says got in, and only under the staging lock, taken again where an
+    error such as a full disk ended the transaction, so that no rule another run recorded
+    meanwhile is cut. Anything else is left: a save made after the write is never cut,
+    and where the bytes are ambiguous the save wins. SIGTERM and SIGHUP are handled as
+    Ctrl-C while the write is in flight (exit 143 and 129). A rule may be left at the end
+    of the file without a record, which the same candidate file records when run again
+    (chapter 14 §14.3).
+  - Four windows stay open, and no planned mechanism closes them: the writer lock of #38
+    binds Autobook only, and editors do not know it (chapter 14 §14.4). W1, a save after
+    the final check, is a later edit of a rule already accepted. W2, a save after the
+    take-back's last read and before its cut, loses its bytes beyond the bytes read. W3, a
+    kill no handler sees after the write and before the commit or the take-back (SIGKILL,
+    power loss, or any signal the command does not catch), leaves the block, or the start
+    of it, at the end of the file. W4, a save between the check before the write and the
+    write, puts the block behind the save, where it is left. Where W3 or W4 leaves a file
+    that does not load, the user fixes or removes its end and runs the same command again;
+    where the process lives to tell it, its message says so.
 - **Linkage backtest** (`pipeline/trial`, `python -m autobook.pipeline.trial linkage`;
   proposal 0002 D2): run by hand over a corpus export, it matches the corpus's rows
   against paperless's bills month by month and writes a report the user decides
