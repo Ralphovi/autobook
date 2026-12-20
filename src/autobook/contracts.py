@@ -14,7 +14,7 @@ integer ``version``; a reader accepts only a name and version it knows::
 
     {"contract": "corpus", "version": 1, "rows": [...]}
     {"contract": "coa", "version": 2, "accounts": [...]}
-    {"contract": "existing", "version": 1, "root_names": {...}, "files": [...], ...}
+    {"contract": "existing", "version": 2, "root_names": {...}, "files": [...], ...}
 
 Three rules hold for every contract. ``parse_*`` rejects a document that breaks
 one with :class:`ContractError`, and so does building a contract object directly,
@@ -81,6 +81,8 @@ __all__ = [
     "ScreenSign",
     "ScreenWindow",
     "SearchResult",
+    "SettlementResult",
+    "SettlementWindow",
     "Sign",
     "coa_from_json",
     "coa_to_json",
@@ -104,7 +106,8 @@ COA_NAME: Final = "coa"
 # with what a Beancount ledger declares (proposal 0005 section 4.4).
 COA_VERSION: Final = 2
 EXISTING_NAME: Final = "existing"
-EXISTING_VERSION: Final = 1
+# Version 2 added each candidate's trade_evidence flag and the settlement section.
+EXISTING_VERSION: Final = 2
 
 # An ``autobook-id`` of this form is Autobook's; any other value belongs to the
 # user. Match it with ``fullmatch``.
@@ -283,13 +286,44 @@ class ScreenWindow:
 
 
 @dataclass(frozen=True)
+class SettlementWindow:
+    """Which entries move the settlement ``account`` between these dates?
+
+    Both dates are inclusive; any amount, currency and sign.
+    """
+
+    account: tuple[str, ...]
+    date_from: datetime.date
+    date_to: datetime.date
+
+    def __post_init__(self) -> None:
+        _account(self.account, "account")
+        _window(self.date_from, self.date_to)
+
+
+@dataclass(frozen=True)
 class ExistingRequest:
+    """What the pipeline asks, and what the reader needs to flag trade evidence.
+
+    No field has a default: an account left out by accident would flag fewer
+    trades, so less would be checked.
+    """
+
     searches: tuple[ExistingSearch, ...]
     screen_windows: tuple[ScreenWindow, ...]
+    # Every configured clearing account, active and retired.
+    clearing_accounts: tuple[tuple[str, ...], ...]
+    settlement_accounts: tuple[tuple[str, ...], ...]
+    known_currencies: tuple[str, ...]
+    settlement_windows: tuple[SettlementWindow, ...]
 
     def __post_init__(self) -> None:
         _items(self.searches, "searches", ExistingSearch)
         _items(self.screen_windows, "screen_windows", ScreenWindow)
+        _accounts(self.clearing_accounts, "clearing_accounts")
+        _accounts(self.settlement_accounts, "settlement_accounts")
+        _currencies(self.known_currencies, "known_currencies")
+        _items(self.settlement_windows, "settlement_windows", SettlementWindow)
 
 
 # --- existing: the answer (reader -> pipeline) -------------------------------------
@@ -432,7 +466,10 @@ class ExistingId:
 
 @dataclass(frozen=True)
 class Candidate:
-    """An entry that matches a search. Claim-blind: the pipeline applies claims."""
+    """An entry that matches a search, or that moves a settlement account in a window.
+
+    Claim-blind: the pipeline applies claims.
+    """
 
     # The entry's ``autobook-id`` if it has one, otherwise its content hash.
     claim_key: str
@@ -442,6 +479,9 @@ class Candidate:
     entry: ExistingEntry
     # Every account and currency the entry has a posting in.
     net_movements: tuple[NetMovement, ...]
+    # Whether a cash line may not take the entry (proposal 0005 section 18.1). The
+    # reader decides it from the request's inputs, which the entry does not carry.
+    trade_evidence: bool
 
     def __post_init__(self) -> None:
         _digest(self.content_hash, "content_hash")
@@ -455,6 +495,7 @@ class Candidate:
         keys = [(movement.account, movement.currency) for movement in self.net_movements]
         if len(set(keys)) != len(keys):
             _fail("net_movements", "an account and currency is listed twice")
+        _flag(self.trade_evidence, "trade_evidence")
 
 
 @dataclass(frozen=True)
@@ -503,6 +544,23 @@ class ScreenResult:
 
 
 @dataclass(frozen=True)
+class SettlementResult:
+    """Every entry that moves the window's account in it, trade evidence or not."""
+
+    window: SettlementWindow
+    entries: tuple[Candidate, ...]
+
+    def __post_init__(self) -> None:
+        _instance(self.window, "window", SettlementWindow)
+        _items(self.entries, "entries", Candidate)
+        for i, found in enumerate(self.entries):
+            if not self.window.date_from <= found.entry.date <= self.window.date_to:
+                _fail(f"entries[{i}]", "is dated outside the window")
+            if not found.entry.moves(self.window.account):
+                _fail(f"entries[{i}]", "does not move the window's account")
+
+
+@dataclass(frozen=True)
 class ExistingRootNames:
     """What the main file names the five root categories."""
 
@@ -535,9 +593,10 @@ class ExistingContract:
     files: tuple[ExistingFile, ...]
     errors: tuple[str, ...]
     ids: tuple[ExistingId, ...]
-    # One per search and one per screen window, in the request's order.
+    # One per search, screen window and settlement window, in the request's order.
     candidates: tuple[SearchResult, ...]
     screen: tuple[ScreenResult, ...]
+    settlement: tuple[SettlementResult, ...]
 
     def __post_init__(self) -> None:
         _instance(self.root_names, "root_names", ExistingRootNames)
@@ -550,6 +609,7 @@ class ExistingContract:
         _items(self.ids, "ids", ExistingId)
         _items(self.candidates, "candidates", SearchResult)
         _items(self.screen, "screen", ScreenResult)
+        _items(self.settlement, "settlement", SettlementResult)
         counts = Counter(found.autobook_id for found in self.ids)
         for i, found in enumerate(self.ids):
             if found.count != counts[found.autobook_id]:
@@ -558,14 +618,19 @@ class ExistingContract:
         # be an entry ids lists under that ID; otherwise a hand-written entry could
         # be given an ID it does not carry.
         listed = {(found.autobook_id, found.entry) for found in self.ids}
-        for i, searched in enumerate(self.candidates):
-            for j, candidate in enumerate(searched.candidates):
-                key = candidate.claim_key
-                if key != candidate.content_hash and (key, candidate.entry) not in listed:
-                    _fail(
-                        f"candidates[{i}].candidates[{j}].claim_key",
-                        "is not the ID of an entry listed in ids",
-                    )
+        carried = [
+            (f"candidates[{i}].candidates[{j}]", candidate)
+            for i, searched in enumerate(self.candidates)
+            for j, candidate in enumerate(searched.candidates)
+        ] + [
+            (f"settlement[{i}].entries[{j}]", candidate)
+            for i, moved in enumerate(self.settlement)
+            for j, candidate in enumerate(moved.entries)
+        ]
+        for where, candidate in carried:
+            key = candidate.claim_key
+            if key != candidate.content_hash and (key, candidate.entry) not in listed:
+                _fail(f"{where}.claim_key", "is not the ID of an entry listed in ids")
         for i, result in enumerate(self.screen):
             for j, seen in enumerate(result.occurrences):
                 if seen.count != counts[seen.autobook_id]:
@@ -654,6 +719,20 @@ def _account(value: tuple[str, ...], where: str) -> None:
 def _currency(value: object, where: str) -> None:
     if not _CURRENCY.fullmatch(_text(value, where)):
         _fail(where, f"not a currency name: {value!r}")
+
+
+def _accounts(value: object, where: str) -> None:
+    if not isinstance(value, tuple):
+        _fail(where, f"expected a tuple, got {type(value).__name__}")
+    for i, account in enumerate(value):
+        _account(account, f"{where}[{i}]")
+
+
+def _currencies(value: object, where: str) -> None:
+    if not isinstance(value, tuple):
+        _fail(where, f"expected a tuple, got {type(value).__name__}")
+    for i, currency in enumerate(value):
+        _currency(currency, f"{where}[{i}]")
 
 
 def _optional_text(value: object, where: str) -> None:
@@ -882,7 +961,15 @@ def coa_from_json(text: str) -> CoaContract:
 
 # --- existing ---------------------------------------------------------------------
 
-_EXISTING_KEYS: Final = ("root_names", "files", "errors", "ids", "candidates", "screen")
+_EXISTING_KEYS: Final = (
+    "root_names",
+    "files",
+    "errors",
+    "ids",
+    "candidates",
+    "screen",
+    "settlement",
+)
 _FILE_KEYS: Final = ("path", "sha256")
 _ID_KEYS: Final = ("autobook_id", "file", "line", "count", "entry")
 _ENTRY_KEYS: Final = ("date", "flag", "payee", "narration", "tags", "links", "postings")
@@ -896,10 +983,12 @@ _CANDIDATE_KEYS: Final = (
     "review_fingerprint",
     "entry",
     "net_movements",
+    "trade_evidence",
 )
 _SEARCH_KEYS: Final = ("account", "currency", "amount_cents", "date_from", "date_to")
 _WINDOW_KEYS: Final = ("account", "currency", "sign", "date_from", "date_to")
 _OCCURRENCE_KEYS: Final = ("autobook_id", "review_fingerprint", "count")
+_SETTLEMENT_WINDOW_KEYS: Final = ("account", "date_from", "date_to")
 
 
 def parse_existing(document: object) -> ExistingContract:
@@ -916,6 +1005,7 @@ def parse_existing(document: object) -> ExistingContract:
         ids=_each(body["ids"], f"{where}.ids", _parse_id),
         candidates=_each(body["candidates"], f"{where}.candidates", _parse_search_result),
         screen=_each(body["screen"], f"{where}.screen", _parse_screen_result),
+        settlement=_each(body["settlement"], f"{where}.settlement", _parse_settlement_result),
     )
 
 
@@ -990,6 +1080,7 @@ def _parse_candidate(raw: object, where: str) -> Candidate:
         net_movements=_each(
             candidate["net_movements"], f"{where}.net_movements", _parse_movement
         ),
+        trade_evidence=candidate["trade_evidence"],
     )
 
 
@@ -1035,6 +1126,24 @@ def _parse_screen_result(raw: object, where: str) -> ScreenResult:
 
 def _parse_occurrence(raw: object, where: str) -> Occurrence:
     return _build(where, Occurrence, **_mapping(raw, where, _OCCURRENCE_KEYS))
+
+
+def _parse_settlement_result(raw: object, where: str) -> SettlementResult:
+    result = _mapping(raw, where, ("window", "entries"))
+    at = f"{where}.window"
+    window = _mapping(result["window"], at, _SETTLEMENT_WINDOW_KEYS)
+    return _build(
+        where,
+        SettlementResult,
+        window=_build(
+            at,
+            SettlementWindow,
+            account=_components(window["account"], f"{at}.account"),
+            date_from=_date(window["date_from"], f"{at}.date_from"),
+            date_to=_date(window["date_to"], f"{at}.date_to"),
+        ),
+        entries=_each(result["entries"], f"{where}.entries", _parse_candidate),
+    )
 
 
 def serialise_existing(existing: ExistingContract) -> dict[str, Any]:
@@ -1089,6 +1198,17 @@ def serialise_existing(existing: ExistingContract) -> dict[str, Any]:
             }
             for result in existing.screen
         ],
+        "settlement": [
+            {
+                "window": {
+                    "account": list(result.window.account),
+                    "date_from": result.window.date_from.isoformat(),
+                    "date_to": result.window.date_to.isoformat(),
+                },
+                "entries": [_candidate_document(found) for found in result.entries],
+            }
+            for result in existing.settlement
+        ],
     }
 
 
@@ -1106,6 +1226,7 @@ def _candidate_document(candidate: Candidate) -> dict[str, Any]:
             }
             for movement in candidate.net_movements
         ],
+        "trade_evidence": candidate.trade_evidence,
     }
 
 
