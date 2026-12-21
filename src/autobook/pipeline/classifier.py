@@ -193,7 +193,7 @@ class _Partition:
         self._position: Final[dict[IndexRow, int]] = {}
         for position, row in enumerate(self.rows):
             self._position.setdefault(row, position)
-        tokens = [row.token for row in rows]
+        tokens = [_distinct_words(row.token) for row in rows]
         self._matrix: Any = None
         self._analyse: Any = None
         self._vocabulary: dict[str, int] = {}
@@ -242,8 +242,11 @@ class _Partition:
     def _distances(self, token: str, exclude: IndexRow | None) -> Any:
         """The distance from ``token`` to every row, measured over all of its n-grams.
 
-        A query n-gram counted ``c`` times weighs ``(1 + ln c) * idf``, with
-        scikit-learn's smooth idf on this partition's counts,
+        A word repeated within the token counts once, in the query as in the fitted
+        rows: repeating a word must not move the query closer to history. A query
+        n-gram counted ``c`` times over its distinct words (a repeat inside one word,
+        or one shared by two words) weighs ``(1 + ln c) * idf``, with scikit-learn's
+        smooth idf on this partition's counts,
         ``idf = ln((1 + n) / (1 + df)) + 1`` for ``n`` rows of which ``df`` contain the
         n-gram. One that no row contains (``df = 0``) gets the weight of a term no row
         contains: it matches no row, but it counts in the query's L2 norm, so it moves
@@ -251,8 +254,9 @@ class _Partition:
         distance to a row is ``1 - (query . row)``, with the row's fitted vector.
 
         With ``exclude``, ``n`` and the ``df`` of each of its n-grams are one lower, as
-        if it were not in history. The other rows' vectors keep the idf they were
-        fitted with.
+        if it were not in history. Its n-grams are a set, as ``df`` counts them, so a
+        repeated word in it already counts once. The other rows' vectors keep the idf
+        they were fitted with.
         """
         n = len(self.rows)
         dropped: set[str] = set()
@@ -261,7 +265,7 @@ class _Partition:
             dropped = set(self._analyse(exclude.token))
         query = np.zeros(len(self._vocabulary))
         squared = 0.0
-        for gram, count in Counter(self._analyse(token)).items():
+        for gram, count in Counter(self._analyse(_distinct_words(token))).items():
             column = self._vocabulary.get(gram)
             df = 0 if column is None else int(self._document_frequency[column])
             if gram in dropped:
@@ -272,6 +276,17 @@ class _Partition:
                 query[column] = weight
         # A non-blank token has at least one n-gram, and every weight is at least 1.
         return _clamp(1.0 - (self._matrix @ query) / math.sqrt(squared))
+
+
+def _distinct_words(text: str) -> str:
+    """``text`` with each repeated word kept once, at its first position.
+
+    A word is a whitespace-separated token after lowercasing, as ``char_wb`` sees it
+    (it never builds an n-gram across two words). Text with no repeated word comes
+    back as the same words, so it is measured as before. Applied to the fitted rows
+    and the query alike, an identical token stays at distance 0.
+    """
+    return " ".join(dict.fromkeys(text.lower().split()))
 
 
 def _clamp(distances: Any) -> Any:
