@@ -271,10 +271,14 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     carrying it, this one included); a pair with an uncovered day between them is
     compared when a later admission covers it. A periodless source has only the
     same-day comparison. A pair that fails rejects the statement and holds the source,
-    as a failing recheck does. The pair the balance check itself compares (this
-    statement's opening and closing balance) is that check. It runs first: its failure
-    rejects the statement with no hold of its own, and no other pair and no recheck is
-    evaluated, but the scan for holds below still runs and can hold the source.
+    as a failing recheck does. For a statement the call rejects, the pairs held are
+    those that judging it again against the statements the call finally admits finds
+    failing (none where an earlier rule would then reject it), and the rejection names
+    their statements, none where there are none. The pair the balance check itself
+    compares (this statement's opening and closing balance) is that check. It runs
+    first: its failure rejects the statement with no hold of its own, and no other pair
+    and no recheck is evaluated, but the scan for holds below still runs and can hold
+    the source.
     - **Every rejection still scans for holds** (proposal 0005 §5). Whatever the reason
       a file is rejected (a failed balance check, an unresolved overlap, an
       original-checksum match or more than one statement in the file, for example),
@@ -284,12 +288,17 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
       balances that conflict with an admitted one, and their holds are recorded before
       it stops; no line is staged. The rejection keeps the reason it was rejected for,
       and the hold is recorded with it. A rejected statement's valid end-of-day closing
-      balance is compared with each admitted one of the source and currency: on the
-      same day, and on a different date by the pair rule above where admitted
-      statements alone cover every day between them in that currency (for a periodless
-      source, the same day only). The scan resolves the file's identity against the
-      identities staged with admitted statements as well as against the configuration,
-      so a source the configuration no longer maps is still held. The other balance
+      balance is compared with the admitted ones of the source and currency: with each
+      one dated on its day, and, where none is, by the pair rule above, with the nearest
+      one on either side where admitted statements alone cover every day between them
+      in that currency, the earlier first (for a periodless source, the same day only).
+      The nearest suffices, since the admitted balances covered between agree among
+      themselves. The holds of both, and the pair rule's, are those of comparing the
+      statement with what its call finally admits, after the retry and a periodless
+      source's all-or-none first call, so they do not depend on where it sorts in the
+      call. The scan resolves the file's identity against the identities staged with
+      admitted statements as well as against the configuration, so a source the
+      configuration no longer maps is still held. The other balance
       must be an admitted statement's: a hold raised only against a statement that a
       periodless source's first call then discards is discarded with it.
   - A **periodless source** (proposal 0005 §4.5, §5) is chained statement to statement,
@@ -301,7 +310,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
       as not possible (no predecessor), as for any source's first statement. A source
       with no admitted statement starts its chain only from a call in which all its
       files are admitted: one rejected file, for any reason, rejects them all, and a call
-      holding a file not attributed to exactly one source starts no periodless chain.
+      holding a file not attributed to exactly one source starts no periodless chain. A
+      file of several statements that would not parse if it held one, whichever of them
+      is misshapen, is attributed to none.
     - Every later statement is admitted only onto the chain's latest statement, its
       predecessor. One whose closing date is not after the predecessor's ("periodless
       statement out of order"), or that has a line dated on or before it, is rejected.

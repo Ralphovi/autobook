@@ -41,7 +41,9 @@ not all upper case, where an aggregate of the profile is written as a leaf
 is a syntax error), and where a ``CURRENCY`` names no currency (no ``CURSYM``, or an
 empty one): the parser never picks one of two values, never drops a record, and never
 takes ``CURDEF`` for a currency the file left unsaid. A statement inside another counts
-as a second statement.
+as a second statement. A file of several statements is refused for holding them, and is
+told to be malformed besides where any of its statements is misshapen as above, so that
+it would not parse even if it held one.
 
 :func:`read_statements` returns the one statement a file holds, or raises
 :class:`Refused` with a fixed, value-free reason (the file does not parse, is OFX 2.x,
@@ -463,15 +465,27 @@ class Statement:
 class Refused(Exception):
     """The file is refused whole. ``reason`` is fixed text; ``scanned`` is what the
     readable statements yield for the hold scan. ``investment`` says the file also holds
-    an investment statement, which ``scanned`` does not list and no source maps."""
+    an investment statement, which ``scanned`` does not list and no source maps.
+    ``malformed`` says a file refused for holding several statements would not parse
+    even if it held one (an element repeated, out of place, not in upper case or an
+    aggregate written empty, or a ``CURRENCY`` that names none, in any of them): its
+    contents cannot all be read as statements. An investment statement's ``CURDEF`` and
+    ``DTASOF`` are out of the places the profile gives them, so a file holding one is
+    malformed too."""
 
     def __init__(
-        self, reason: str, scanned: tuple[Scanned, ...] = (), *, investment: bool = False
+        self,
+        reason: str,
+        scanned: tuple[Scanned, ...] = (),
+        *,
+        investment: bool = False,
+        malformed: bool = False,
     ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.scanned = scanned
         self.investment = investment
+        self.malformed = malformed
 
 
 # --- the tree -------------------------------------------------------------------------
@@ -591,6 +605,7 @@ class _Open:
         "collect",
         "found",
         "keep",
+        "named",
         "node",
         "once",
         "owns",
@@ -609,6 +624,8 @@ class _Open:
         node.children = self.children
         self.once = _ONCE.get(node.tag, frozenset())
         self.seen: set[str] | None = None  # the once-only elements seen in it
+        # A CURRENCY's first CURSYM names a currency, kept or not (`_Parse.leaf`).
+        self.named = False
         self.keep = False  # what is read in it is kept (in the reader's tree, or for the scan)
         self.attached = False  # it is kept in its parent
         self.collect = False  # the scan reads what is in it (an account, a balance)
@@ -664,7 +681,9 @@ class _Parse:
         # A syntax error: stray text or closing tag, markup that is no tag, an unended
         # element, nesting past the depth limit, a byte that is not in the file's encoding.
         self.broken = False
-        self.misshapen = False  # an element repeated, out of place, or not in upper case
+        # An element repeated, out of place, or not in upper case, an aggregate written
+        # empty, or a CURRENCY that names none: anywhere in the file, kept or not.
+        self.misshapen = False
         self.tops = 0  # elements at the top level
         self.top: str | None = None  # the first one's name
         self.cash = 0  # cash statements, at any depth
@@ -931,7 +950,10 @@ class _Parse:
         reader or the scan reads it, else only checked for its place. One of a level let
         go of past the depth limit is not read: its value is no value of the level below;
         but for the first ``ORG`` and ``FID`` directly in the body's sign-on ``FI``, its
-        issuer, which are read where the body nests them, kept or not."""
+        issuer, which are read where the body nests them, kept or not. A ``CURRENCY``'s
+        first ``CURSYM`` is read kept or not too, for whether it names a currency: so one
+        that names none refuses the file in every statement of it, not only in the one
+        the reader may return (:meth:`_ended`)."""
         parent = self.stack[-1]
         if (
             name in _ISSUER
@@ -948,6 +970,9 @@ class _Parse:
         if name == "CURDEF" and parent.owns and first and parent.found is not None:
             value = self._value(start, end)
             parent.found.curdef = value.strip() or None if value is not None else None
+        if name == "CURSYM" and parent.tag == "CURRENCY" and first:
+            value = self._value(start, end)
+            parent.named = value is not None and bool(value.strip())
         if first and parent.keep and name in parent.once:
             parent.children.append(_Node(name, self._value(start, end), closed=True))
 
@@ -1184,7 +1209,7 @@ class _Parse:
         tag, or not; or one let go of past the depth limit, ended as if closed there."""
         node, tag, found = done.node, done.tag, done.found
         node.closed = closed
-        if tag == "CURRENCY" and done.keep and node.text("CURSYM") is None:
+        if tag == "CURRENCY" and not done.named:
             self.misshape()  # a currency that names none is never read as CURDEF
         if tag == "STMTTRN":
             if closed and done.record is not None and done.record.marked:  # intact, marked
@@ -1604,7 +1629,9 @@ def read_statements(data: bytes) -> Statement:
     out of its place, an aggregate written as a leaf, a ``CURRENCY`` that names none, or
     a tag name not in upper case, included), holds several statements (one nested in
     another included), or holds an investment statement. The refusal carries what the
-    readable statements yield for the hold scan, behind a refused header too.
+    readable statements yield for the hold scan, behind a refused header too, and, for
+    several statements, whether the file would not parse even if it held one
+    (:attr:`Refused.malformed`): what is misshapen is found in every statement.
     """
     body, decoded, header = _body(data)
     parse = _Parse(body)
@@ -1618,7 +1645,7 @@ def read_statements(data: bytes) -> Statement:
     if parse.broken or parse.tops != 1 or parse.top != "OFX":
         raise Refused(NOT_OFX, scanned)
     if parse.cash + parse.invest > 1:
-        raise Refused(MULTIPLE, scanned, investment=parse.invest > 0)
+        raise Refused(MULTIPLE, scanned, investment=parse.invest > 0, malformed=parse.misshapen)
     if parse.invest:
         raise Refused(INVESTMENT, scanned)
     if parse.statement is None or parse.misshapen:

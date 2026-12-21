@@ -12,7 +12,9 @@ it. A file already **admitted** is skipped on its checksum; a file **rejected** 
 judged again from the start. Every file that is not skipped is also scanned, whatever
 else rejects it, for cash correction markers and conflicting closing balances, and the
 holds they raise are recorded (section 5, "One statement per file"). A file rejected as
-a missing statement is tried again after the others, until a pass admits none.
+a missing statement is tried again after the others, until a pass admits none. The
+balance holds of a file the call rejects are those of comparing it with what the call
+finally admits, so they do not depend on where the file sorts in it.
 
 The balance chain of section 5:
 
@@ -23,8 +25,8 @@ The balance chain of section 5:
 * **the pair rule:** any two end-of-day closing balances of the source and currency
   with every day between them covered must agree with the lines on those days, or the
   statement that would complete them is rejected and the source held. A rejected file
-  has its closing balances compared with the admitted ones the same way, over admitted
-  coverage alone;
+  has its closing balances compared the same way with the nearest admitted one on
+  either side, over admitted coverage alone;
 * a **periodless** source's statements chain one after another instead, each from its
   predecessor's closing balance; its first call admits all its files or none. A source's
   periodless setting cannot change once it has an admitted statement
@@ -162,10 +164,16 @@ class GateRefused(Exception):
 
 
 class _Reject(Exception):
-    def __init__(self, reason: str, detail: str | None = None) -> None:
+    """A file's rejection. ``pairs`` are the balance pairs the pair rule found failing
+    (:func:`_chain`), whose holds :func:`_scan_rejected` records."""
+
+    def __init__(
+        self, reason: str, detail: str | None = None, pairs: tuple[tuple[str, str], ...] = ()
+    ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.detail = detail
+        self.pairs = pairs
 
 
 @dataclass
@@ -216,6 +224,7 @@ def admit_statements(
         decided[group.checksum] = _judge(store, config, coa, group)
     _retry(store, config, coa, ordered, decided)
     _all_or_none(store, config, ordered, decided, starting)
+    _scan_rejected(store, config, coa, ordered, decided)
 
     outcomes = []
     for group in groups.values():
@@ -306,7 +315,8 @@ def _all_or_none(
     """A periodless source with no admitted statement starts its chain only from a call
     in which all its files are admitted (section 5). A rejected file attributed to no
     single source could be any of theirs, so it starts none. What is withdrawn takes
-    with it the holds raised only against it; a rejected file keeps its own reason."""
+    with it the holds raised only against it; a rejected file keeps its own reason. (A
+    file withdrawn here is scanned as a rejected one, by :func:`_scan_rejected`.)"""
     failed = {
         _attributed(config, group)
         for group in ordered
@@ -321,18 +331,73 @@ def _all_or_none(
         if _name(source) in discarded:
             store.withdraw(group.checksum)
             _record_rejection(store, group, _Known(source, statement), MISSING_STATEMENT)
-            _scan_covered(store, config, _scanned(group), group.checksum)
             decided[group.checksum] = Outcome(0, group.checksum, "rejected", MISSING_STATEMENT)
+
+
+def _scan_rejected(
+    store: Store,
+    config: Config,
+    coa: CoaContract,
+    ordered: list[_Group],
+    decided: dict[str, Outcome],
+) -> None:
+    """Record the balance holds of each file the call rejects against the statements it
+    finally admits, once :func:`_retry` and :func:`_all_or_none` have fixed them (section
+    5, *Conflicting balances*): those of the scan, the same-date comparison and the one
+    over covered days, and those of the pair rule. So they are the holds the file would
+    record handed over in a later call, wherever it sorts in this one.
+
+    The comparison over covered days and the pair rule compare with the balances nearest
+    the file's, and which are nearest at judging can change once a file admitted later
+    covers the days between: their holds are recorded here only. The same-date comparison
+    compares with every balance of the day, and ran at judging too, where its result
+    decides the rejection; what it held there stands against what is still admitted (a
+    withdrawn statement takes its holds with it), and :meth:`Store.hold` writes a hold
+    once, so running it again adds only those against statements admitted since. The
+    pair rule's holds are those of judging the file again against what is admitted now:
+    none where a rule before the pair rule now rejects it, or where it would now pass.
+
+    The reason given at judging stays. A pair-rule rejection names the statements of the
+    pairs held here, and none where the pair rule now holds none: never a statement the
+    pair rule does not hold the file against."""
+    for group in ordered:
+        outcome = decided[group.checksum]
+        if outcome.status != "rejected":
+            continue
+        scanned = _scanned(group)
+        conflict = _scan(store, config, scanned, group.checksum)
+        _scan_covered(store, config, scanned, group.checksum)
+        pairs: tuple[tuple[str, str], ...] = ()
+        detail = None
+        try:
+            _merged(group)
+            if group.refused is None:
+                _statement(store, config, coa, group, _Known(), conflict)
+        except _Reject as exc:
+            pairs, detail = exc.pairs, exc.detail
+        if pairs:
+            identity = _parsed(group).identity.text()
+            for pair in pairs:
+                store.hold("balance_conflict", group.checksum, identity, pair)
+        if outcome.reason == DOES_NOT_RECONCILE:
+            decided[group.checksum] = replace(outcome, detail=detail if pairs else None)
 
 
 def _attributed(config: Config, group: _Group) -> str | None:
     """The one source a file belongs to, or None: a file that does not parse, whose
     identity is not configured (or is configured twice), or that holds statements of
     several. An investment statement belongs to no source, so a file holding one is
-    attributed to none, whatever cash statements it also holds."""
+    attributed to none, whatever cash statements it also holds; and a file of several
+    statements that would not parse even if it held one (:attr:`ofx.Refused.malformed`)
+    is attributed to none, as one that does not parse: its contents cannot all be read
+    as statements."""
     if group.refused is None:
         identities: list[ofx.Identity | None] = [_parsed(group).identity]
-    elif group.refused.reason == ofx.MULTIPLE and not group.refused.investment:
+    elif (
+        group.refused.reason == ofx.MULTIPLE
+        and not group.refused.investment
+        and not group.refused.malformed
+    ):
         identities = [item.identity for item in group.refused.scanned]
     else:
         return None
@@ -359,7 +424,6 @@ def _judge(store: Store, config: Config, coa: CoaContract, group: _Group) -> Out
         admitted, lines, rechecks = _statement(store, config, coa, group, known, conflict)
     except _Reject as exc:
         _record_rejection(store, group, known, exc.reason)
-        _scan_covered(store, config, scanned, group.checksum)
         detail = exc.detail or _detail(group, exc.reason)
         return Outcome(0, group.checksum, "rejected", exc.reason, detail)
     store.admit(admitted, lines)
@@ -489,7 +553,9 @@ def _scan_covered(
     """The rest of the scan of a rejected file: each of its end-of-day closing balances
     against the admitted ones dated on other days, where admitted statements alone cover
     every day between them, by the pair rule (section 5, *Conflicting balances*). Not for
-    a periodless source, whose chained days are inferred.
+    a periodless source, whose chained days are inferred. Run once the call's admissions
+    are fixed (:func:`_scan_rejected`): the balance it is compared with is the nearest
+    covered one (:meth:`_View.contradicting`), which a later admission can change.
 
     As :func:`_scan`, it reads staging a bounded number of times however many statements
     the file holds, makes one view of a source per currency its balances are in, and
@@ -717,7 +783,8 @@ def _statement(
     conflict: bool,
 ) -> tuple[AdmittedStatement, list[StagedLine], list[tuple[str, BalanceCheck]]]:
     """The statement to stage, its lines, and the records of the admitted statements it
-    changes; or :class:`_Reject`."""
+    changes; or :class:`_Reject`. It only reads staging, so the file can be judged again
+    against what the call finally admits (:func:`_scan_rejected`)."""
     statement = _parsed(group)
     known.statement = statement
     source = _source(config, statement)
@@ -762,7 +829,7 @@ def _statement(
         _overlap(source, handed.producer, new, admitted, old)
         _missing(statement, old, start)
         covers_from = start
-        recorded, rechecks = _chain(store, statement, new, admitted, old)
+        recorded, rechecks = _chain(new, admitted, old)
     balance = _closing(statement)
     row = AdmittedStatement(
         checksum=group.checksum,
@@ -1164,15 +1231,14 @@ def _missing(statement: ofx.Statement, old: list[_Part], start: datetime.date) -
 
 
 def _chain(
-    store: Store,
-    statement: ofx.Statement,
     new: _Part,
     admitted: list[staging.StatementRow],
     old: list[_Part],
 ) -> tuple[BalanceCheck, list[tuple[str, BalanceCheck]]]:
     """The balance check, the pair rule and the rechecks (section 5) of a statement of a
     source that is not periodless: its record, and the changed records of the admitted
-    statements. Raises :class:`_Reject`, having recorded the holds of the pair rule."""
+    statements. Raises :class:`_Reject`, with the failing pairs of the pair rule, whose
+    holds :func:`_scan_rejected` records once the call's admissions are fixed."""
     checksum = new.checksum
     views = _views([*old, new])
 
@@ -1195,12 +1261,9 @@ def _chain(
         for part in old:
             if _check(part, views) is None:
                 failed[(_anchor_of(part, views).checksum, part.checksum)] = None
-        identity = statement.identity.text()
-        for pair in failed:
-            store.hold("balance_conflict", checksum, identity, pair)
         named = sorted({c for pair in failed for c in pair} - {checksum})
         noun = "statement" if len(named) == 1 else "statements"
-        raise _Reject(DOES_NOT_RECONCILE, f"{noun} {', '.join(named)}")
+        raise _Reject(DOES_NOT_RECONCILE, f"{noun} {', '.join(named)}", tuple(failed))
     rechecks = []
     for row, part in zip(admitted, old, strict=True):  # in date order
         again = _check(part, views)
