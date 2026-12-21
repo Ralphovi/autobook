@@ -24,10 +24,22 @@ It only reads. Two properties of Beancount's loader matter for that:
     starts no other program (AGENTS.md). Decryption during the load is refused
     too (:class:`EncryptedLedgerError`);
   - something other than a regular file, such as a FIFO an include pattern
-    matches, which would block the load;
+    matches, which would block the load, or a device node. It is refused from a
+    ``stat`` before it is opened (opening a device can itself have effects); the
+    check on the opened descriptor stays the authoritative one;
+  - a file reached under two names, such as a symlink or hard link to an included
+    file that an include pattern also matches, whose entries would be counted
+    twice. The refusal names both paths. When either name no longer holds that
+    file by the time the two are compared, a save moved the tree, and the load is
+    retaken as for any other save;
   - ``insert_pythonpath`` in an included file. Beancount puts that file's
     directory first on the import path before it imports the ledger's plugins, so
-    an included directory could supply the code of a plugin the main file names.
+    an included directory could supply the code of a plugin the main file names;
+  - ``insert_pythonpath`` in a main file named through a symlink, when the
+    directory it is named in is not the directory that really holds it (a symlinked
+    *directory* that resolves to the real one is fine). Beancount puts the main
+    path's directory as named first on the import path, so a plugin could be
+    supplied from a shared directory that only holds the link.
 
   To do this the reader swaps Beancount's functions, and ``glob.glob``, for
   the length of a load or of its parse, so loads run one at a time.
@@ -38,7 +50,10 @@ It only reads. Two properties of Beancount's loader matter for that:
   configuration of their ledger, in this process; the reader adds none.
 * The main file is loaded by its absolute path, not with symlinks resolved, as
   Beancount's own loader does: relative includes are found from the directory the
-  user named, not from wherever a symlink points.
+  user named, not from wherever a symlink points. (Hence the refusal of
+  ``insert_pythonpath`` above.)
+* A reading's ``repr`` shows no contract: the chart of accounts and the corpus
+  memos stay out of log lines and tracebacks.
 
 Diagnostics are Beancount's own, with paths and amounts: they are for the user,
 and a caller decides where they go.
@@ -48,6 +63,7 @@ from __future__ import annotations
 
 import contextlib
 import decimal
+import errno
 import glob
 import hashlib
 import io
@@ -142,7 +158,11 @@ class RefusedLedgerError(Exception):
 
 
 class _SnapshotMoved(Exception):
-    """The load asked for a ledger file the snapshot does not hold; retake it."""
+    """The ledger's files changed under the snapshot or the load; retake it.
+
+    The load asked for a file the snapshot does not hold, or the snapshot found two
+    names for one file number when one of them no longer holds that file.
+    """
 
 
 class EncryptedLedgerError(RefusedLedgerError):
@@ -202,8 +222,8 @@ class Reading:
     errors: tuple[str, ...]
     # Built only from a clean load: entries Beancount reported errors for may not
     # satisfy the contracts at all (an account closed before it opens).
-    _coa: CoaContract | None
-    _corpus: CorpusContract | None
+    _coa: CoaContract | None = field(repr=False)
+    _corpus: CorpusContract | None = field(repr=False)
     # The files that were loaded, by normalised absolute path.
     _loaded: dict[str, _Read] = field(default_factory=dict, repr=False, compare=False)
     # The loaded entries, for ``existing``; like ``coa``, only from a clean load.
@@ -356,8 +376,8 @@ def _load(
     with _LOADING, decimal.localcontext(_LOAD_CONTEXT):
         for _ in range(_ATTEMPTS):
             # A refusal of the ledger itself (an encrypted file, say) is final.
-            snapshot = _snapshot(path)
             try:
+                snapshot = _snapshot(path)
                 with _from_snapshot(snapshot):
                     entries, errors, options = loader._load([(path, True)], None, None, None)
             except _SnapshotMoved:
@@ -370,7 +390,7 @@ def _load(
                 unchanged = (
                     set(options["include"]) == set(snapshot) and _snapshot(path) == snapshot
                 )
-            except RefusedLedgerError:
+            except (RefusedLedgerError, _SnapshotMoved):
                 unchanged = False
             if unchanged:
                 return entries, list(errors), options, snapshot
@@ -418,12 +438,24 @@ def _snapshot(main: str) -> _Snapshot:
     it. An include that matches nothing is left for the load to report.
     """
     snapshot = _Snapshot()
+    # The name each file was first read under, by (st_dev, st_ino): a second name for
+    # one inode would be parsed and counted twice.
+    names: dict[tuple[int, int], str] = {}
     pending = [main]
     while pending:
         filename = os.path.normpath(pending.pop(0))
         if filename in snapshot or not os.path.lexists(filename):
             continue
         read = _read_regular(filename)
+        first = names.setdefault(read.identity, filename)
+        if first != filename:
+            if not (_names(first, read.identity) and _names(filename, read.identity)):
+                # A save since the reads moved the tree, it is not one file twice:
+                # the first name's file was replaced and its freed number given to
+                # the second (ext4 and xfs reuse them), or the second name now holds
+                # a file of its own.
+                raise _SnapshotMoved(filename)
+            raise RefusedLedgerError(f"{filename} and {first} are the same file; name it once")
         content = read.content
         if _is_encrypted(filename, content):
             raise EncryptedLedgerError(
@@ -431,10 +463,20 @@ def _snapshot(main: str) -> _Snapshot:
             )
         snapshot[filename] = read
         _, _, options = _PARSE_FILE(io.BytesIO(content), report_filename=filename)
-        if filename != main and options.get("insert_pythonpath"):
-            raise RefusedLedgerError(
-                f"{filename} sets insert_pythonpath; only the main file may"
-            )
+        if options.get("insert_pythonpath"):
+            if filename != main:
+                raise RefusedLedgerError(
+                    f"{filename} sets insert_pythonpath; only the main file may"
+                )
+            if os.path.realpath(os.path.dirname(main)) != os.path.dirname(
+                os.path.realpath(main)
+            ):
+                # Beancount puts the directory of the path as named on the import
+                # path, which is not where the file is.
+                raise RefusedLedgerError(
+                    f"{main} sets insert_pythonpath but is named through a symbolic "
+                    "link; name the file in the directory that holds it"
+                )
         directory = os.path.dirname(filename)
         for pattern in options["include"]:
             search = pattern if os.path.isabs(pattern) else os.path.join(directory, pattern)
@@ -447,9 +489,26 @@ def _snapshot(main: str) -> _Snapshot:
     return snapshot
 
 
+def _names(filename: str, identity: tuple[int, int]) -> bool:
+    """Whether ``filename`` names the file ``identity`` now, found without opening it."""
+    try:
+        status = os.stat(filename)
+    except OSError:
+        return False
+    return (status.st_dev, status.st_ino) == identity
+
+
 def _read_regular(filename: str) -> _Read:
-    # O_NONBLOCK, then fstat: a FIFO is refused without waiting for a writer, even
-    # if it replaced a regular file a moment ago.
+    # stat first, which follows a link and opens nothing: opening a device node can
+    # itself have effects, so a file that is not regular is refused unopened.
+    try:
+        listed = os.stat(filename)
+    except OSError as error:
+        raise RefusedLedgerError(f"{filename} cannot be read: {error.strerror}") from None
+    if not stat.S_ISREG(listed.st_mode):
+        raise RefusedLedgerError(f"{filename} is not a regular file")
+    # O_NONBLOCK, then fstat, which stays the authoritative check: a regular file
+    # replaced by a FIFO since the stat is refused without waiting for a writer.
     try:
         fd = os.open(filename, os.O_RDONLY | os.O_NONBLOCK)
     except OSError as error:
@@ -590,6 +649,61 @@ def _declared_roots(filename: str, content: bytes) -> RootNames:
     return RootNames.from_options(options)
 
 
+class _NotOwnable(Exception):
+    """Why a path cannot be the owned file; the message is the problem."""
+
+
+def _owned_status(owned: Path) -> os.stat_result:
+    """The status of the owned file as opened; :class:`_NotOwnable` if it cannot be one."""
+    try:
+        listed = os.lstat(owned)
+    except FileNotFoundError:
+        raise _NotOwnable(f"{owned} does not exist") from None
+    if stat.S_ISLNK(listed.st_mode):
+        # Autobook replaces the owned file; through a link it would replace the link.
+        raise _NotOwnable(f"{owned} is a symbolic link; name the file itself")
+    if not stat.S_ISREG(listed.st_mode):
+        raise _NotOwnable(f"{owned} is not a regular file")
+    # Open the file once, never following a link in its last component, and take
+    # every later fact about the file from that descriptor: a path swapped after the
+    # lstat above cannot change what is judged.
+    try:
+        fd = os.open(owned, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise _NotOwnable(f"{owned} is a symbolic link; name the file itself") from None
+        if error.errno == errno.ENOENT:
+            raise _NotOwnable(f"{owned} does not exist") from None
+        raise _NotOwnable(f"{owned} cannot be read: {error.strerror}") from None
+    try:
+        status = os.fstat(fd)
+    finally:
+        os.close(fd)
+    if (status.st_dev, status.st_ino) != (listed.st_dev, listed.st_ino):
+        raise _NotOwnable(f"{owned} changed while it was being checked")
+    if not stat.S_ISREG(status.st_mode):
+        raise _NotOwnable(f"{owned} is not a regular file")
+    return status
+
+
+def _is_main(reading: Reading, owned: Path, identity: tuple[int, int], entry: str) -> bool:
+    """Whether the owned file, as it was opened, is the main file.
+
+    It is if it is named by the main path the reading holds, if it is reached through
+    the directory entry the main file was loaded through, or if it is the file loaded
+    as the main file, under another name (a hard link). Saved by rename since the
+    load, the main file has a new number but the same path and entry. Nothing here
+    looks at the main file again: a look after the open could find a file saved since
+    then, not the one that was opened.
+    """
+    # Compared as named, without collapsing "..": the main path is absolute and holds
+    # none, so a spelling with one is judged by its entry, resolved as the kernel does.
+    if owned.absolute() == reading.main:
+        return True
+    loaded = reading._loaded.get(str(reading.main))
+    return loaded is not None and (loaded.realpath == entry or loaded.identity == identity)
+
+
 def owned_file_problems(reading: Reading, owned: Path) -> tuple[str, ...]:
     """Why the owned file cannot take Autobook's entries, if it cannot.
 
@@ -599,41 +713,39 @@ def owned_file_problems(reading: Reading, owned: Path) -> tuple[str, ...]:
     the main file's.
     """
     try:
-        mode = os.lstat(owned).st_mode
-    except FileNotFoundError:
-        return (f"{owned} does not exist",)
-    if stat.S_ISLNK(mode):
-        # Autobook replaces the owned file; through a link it would replace the link.
-        return (f"{owned} is a symbolic link; name the file itself",)
-    if not stat.S_ISREG(mode):
-        return (f"{owned} is not a regular file",)
-    owned = owned.resolve(strict=True)
-    if os.path.samefile(owned, reading.main):
+        status = _owned_status(owned)
+    except _NotOwnable as problem:
+        return (str(problem),)
+    identity = (status.st_dev, status.st_ino)
+    # The directory entry the file is reached through: its directory as named, then
+    # resolved (a ".." after a symlink goes up from where the link points), and the
+    # name as given. Nothing follows the name itself by path.
+    entry = os.path.join(os.path.realpath(owned.parent), owned.name)
+    if _is_main(reading, owned, identity, entry):
         # The main file is among the loaded files and agrees with itself, so the
         # other checks would pass.
-        return (f"{owned} is the main file; the owned file must be a file it includes",)
+        return (f"{entry} is the main file; the owned file must be a file it includes",)
     # By the file that was opened, not by path: an include that is a symlink may
     # name another file by now.
     # And through the same directory entry: a hard link to an included file is a
     # name the ledger does not read, so replacing it would change nothing loaded.
-    status = os.stat(owned)
     content = next(
         (
             read.content
             for read in reading._loaded.values()
-            if read.identity == (status.st_dev, status.st_ino) and read.realpath == str(owned)
+            if read.identity == identity and read.realpath == entry
         ),
         None,
     )
     if content is None:
-        return (f"{owned} is not included by {reading.main}",)
+        return (f"{entry} is not included by {reading.main}",)
     problems = []
-    declared = _declared_roots(str(owned), content)
+    declared = _declared_roots(entry, content)
     for root, option in _ROOT_OPTIONS:
         theirs, ours = getattr(reading.root_names, root), getattr(declared, root)
         if theirs != ours:
             problems.append(
-                f"{owned}: option {option!r} is {ours!r}, the main file's is {theirs!r}"
+                f"{entry}: option {option!r} is {ours!r}, the main file's is {theirs!r}"
             )
     return tuple(problems)
 

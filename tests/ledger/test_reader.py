@@ -9,6 +9,7 @@ written to a temporary directory, apart from `tests/fixtures/synthetic/ledger.be
 
 from __future__ import annotations
 
+import dataclasses
 import decimal
 import glob
 import hashlib
@@ -657,3 +658,333 @@ def test_default_roots_on_both_sides_need_no_options(tmp_path: Path) -> None:
     reading = reader.read(main, ())
     assert reading.errors == ()
     assert reader.owned_file_problems(reading, owned) == ()
+
+
+# --- load hardening: aliases, a symlinked main file, devices, swaps, repr ---------------
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hard link"])
+def test_an_include_pattern_that_matches_a_file_and_an_alias_of_it_is_refused(
+    tmp_path: Path, kind: str
+) -> None:
+    # One inode under two names would be parsed twice and every entry counted twice.
+    books = tmp_path / "books"
+    books.mkdir()
+    first = write(books, "a.beancount", ROOT_OPTIONS + ENTRY)
+    alias = books / "b.beancount"
+    if kind == "symlink":
+        alias.symlink_to(first)
+    else:
+        alias.hardlink_to(first)
+    main = write(
+        tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "books/*.beancount"\n'
+    )
+    with pytest.raises(reader.RefusedLedgerError) as refused:
+        reader.read(main, SOURCES)
+    assert str(first) in str(refused.value)
+    assert str(alias) in str(refused.value)
+
+
+def test_a_file_number_a_save_frees_and_another_save_reuses_is_retaken_not_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # During the walk an editor saves a.beancount, then c.beancount, each by rename,
+    # and the new c is given the number the old a had (ext4 and xfs reuse them; the
+    # test's file system may not). So c carries that number everywhere it is looked at
+    # during that walk: in its read and in a stat of its path. Only a.beancount, which
+    # no longer holds the number, tells a moved tree from one file under two names.
+    a = write(tmp_path, "a.beancount", ROOT_OPTIONS + ENTRY)
+    c = write(tmp_path, "c.beancount", ROOT_OPTIONS)
+    main = write(
+        tmp_path,
+        "main.beancount",
+        ROOT_OPTIONS + OPENS + 'include "a.beancount"\ninclude "c.beancount"\n',
+    )
+    read_regular, real_stat = reader._read_regular, os.stat
+    reads: dict[str, Any] = {}
+    recycled: list[tuple[int, int]] = []
+
+    def saving_and_reusing(filename: str) -> Any:
+        if filename == str(main):
+            recycled.clear()  # a new walk: the files are as they are
+        read = read_regular(filename)
+        if filename == str(c) and "saved" not in reads:
+            reads["saved"] = True
+            saved = write(tmp_path, ".a.saving", ROOT_OPTIONS + ENTRY + ENTRY)
+            os.replace(saved, a)
+            recycled.append(reads[str(a)].identity)
+            return dataclasses.replace(read, identity=recycled[0])
+        reads.setdefault(filename, read)
+        return read
+
+    def stat_with_reuse(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        status = real_stat(path, *args, **kwargs)
+        if not (recycled and os.fspath(path) == str(c)):
+            return status
+        fields = list(status)
+        fields[1], fields[2] = recycled[0][1], recycled[0][0]  # st_ino, st_dev
+        shown = {"st_mode", "st_ino", "st_dev", "st_nlink", "st_uid", "st_gid", "st_size"}
+        rest = {n: getattr(status, n) for n in dir(status) if n.startswith("st_")}
+        return os.stat_result(fields, {n: v for n, v in rest.items() if n not in shown})
+
+    monkeypatch.setattr(reader, "_read_regular", saving_and_reusing)
+    monkeypatch.setattr(os, "stat", stat_with_reuse)
+    reading = reader.read(main, SOURCES)
+    assert reads["saved"]
+    assert len(reading.corpus().rows) == 2
+
+
+def test_the_main_file_matched_by_its_own_pattern_is_not_an_alias(tmp_path: Path) -> None:
+    write(tmp_path, "owned.beancount", ROOT_OPTIONS + ENTRY)
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "*.beancount"\n')
+    # Not refused as an alias: it is skipped by name, as before. Beancount itself
+    # reports the repeated file, which is its diagnostic and not the reader's refusal.
+    reading = reader.read(main, SOURCES)
+    assert [error for error in reading.errors if "Duplicate filename" not in error] == []
+    assert sorted(f.path.name for f in reading.files) == ["main.beancount", "owned.beancount"]
+
+
+def evil_plugin(directory: Path) -> Path:
+    marker = directory / "ran"
+    code = f"from pathlib import Path\nPath({str(marker)!r}).touch()\n"
+    write(directory, "evilplugin.py", code)
+    return marker
+
+
+def test_a_symlinked_main_file_may_not_set_insert_pythonpath(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Beancount puts the directory of the main path as named first on the import path,
+    # so a shared directory holding only the link could supply the plugin.
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delitem(sys.modules, "evilplugin", raising=False)
+    real, shared = tmp_path / "real", tmp_path / "shared"
+    real.mkdir()
+    shared.mkdir()
+    target = write(
+        real,
+        "main.beancount",
+        'option "insert_pythonpath" "TRUE"\nplugin "evilplugin"\n' + ROOT_OPTIONS,
+    )
+    marker = evil_plugin(shared)
+    link = shared / "main.beancount"
+    link.symlink_to(target)
+    try:
+        with pytest.raises(
+            reader.RefusedLedgerError, match="insert_pythonpath but is named through a symbolic"
+        ):
+            reader.read(link, SOURCES)
+    finally:
+        sys.modules.pop("evilplugin", None)
+    assert not marker.exists()
+
+
+def test_a_main_file_in_a_symlinked_directory_may_set_insert_pythonpath(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The named directory is the directory that really holds the file.
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    real = tmp_path / "real"
+    real.mkdir()
+    write(real, "main.beancount", 'option "insert_pythonpath" "TRUE"\n' + ROOT_OPTIONS)
+    (tmp_path / "linked").symlink_to(real, target_is_directory=True)
+    reading = reader.read(tmp_path / "linked" / "main.beancount", SOURCES)
+    assert reading.errors == ()
+
+
+@pytest.mark.parametrize("through", ["absolute", "symlink"])
+def test_a_device_include_is_refused_without_being_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, through: str
+) -> None:
+    named = "/dev/null"
+    if through == "symlink":
+        (tmp_path / "null.beancount").symlink_to("/dev/null")
+        named = str(tmp_path / "null.beancount")
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + f'include "{named}"\n')
+    opened: list[str] = []
+    real_open = os.open
+
+    def recording_open(path: Any, *args: Any, **kwargs: Any) -> int:
+        opened.append(os.fspath(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    with pytest.raises(reader.RefusedLedgerError, match="not a regular file"):
+        reader.read(main, SOURCES)
+    assert named not in opened
+    assert "/dev/null" not in opened
+
+
+def test_an_owned_file_swapped_for_a_link_after_the_first_look_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The path is swapped for a link to another included file with the same root
+    # names after lstat saw a regular file; nothing may follow it by path afterwards.
+    owned = write(tmp_path, "owned.beancount", ROOT_OPTIONS + ENTRY)
+    other = write(tmp_path, "other.beancount", ROOT_OPTIONS)
+    main = write(
+        tmp_path,
+        "main.beancount",
+        ROOT_OPTIONS + OPENS + 'include "owned.beancount"\ninclude "other.beancount"\n',
+    )
+    reading = reader.read(main, SOURCES)
+    real_lstat = os.lstat
+    swapped: list[Any] = []
+
+    def swapping_lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        result = real_lstat(path, *args, **kwargs)
+        if not swapped and os.fspath(path) == str(owned):
+            swapped.append(path)
+            owned.unlink()
+            owned.symlink_to(other)
+        return result
+
+    monkeypatch.setattr(os, "lstat", swapping_lstat)
+    assert reader.owned_file_problems(reading, owned) == (
+        f"{owned} is a symbolic link; name the file itself",
+    )
+    assert swapped
+
+
+def test_the_repr_of_a_reading_shows_no_contract(tmp_path: Path) -> None:
+    body = ENTRY.replace("BEISPIELMARKT", "GEHEIMER-HAENDLER")
+    main = write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + body)
+    reading = reader.read(main, SOURCES)
+    assert [row.amount_cents for row in reading.corpus().rows] == [1000]
+    shown = repr(reading)
+    assert "Girokonto" not in shown
+    assert "Lebensmittel" not in shown
+    assert "GEHEIMER-HAENDLER" not in shown
+
+
+def test_an_owned_file_named_with_dotdot_after_a_symlinked_directory_is_found(
+    tmp_path: Path,
+) -> None:
+    # ".." after a symlink is taken from where the link points, as the kernel takes it,
+    # not dropped with the link before it is resolved.
+    deep = tmp_path / "deep"
+    (deep / "inner").mkdir(parents=True)
+    write(deep, "owned.beancount", ROOT_OPTIONS + ENTRY)
+    main = write(
+        tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + 'include "deep/owned.beancount"\n'
+    )
+    (tmp_path / "link").symlink_to(deep / "inner", target_is_directory=True)
+    reading = reader.read(main, SOURCES)
+    spelled = tmp_path / "link" / ".." / "owned.beancount"
+    assert reader.owned_file_problems(reading, spelled) == ()
+
+
+@pytest.mark.parametrize("saves", ["once", "again once it is opened"])
+@pytest.mark.parametrize("named", ["by its path", "through a directory link"])
+def test_a_main_file_saved_since_the_load_is_still_not_an_owned_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str, saves: str
+) -> None:
+    # Saved by rename after the load, the main file has a new number; it is the main
+    # file all the same, and the diagnosis says so. Saved again just after the check
+    # opened it, the main path names a third file by the time anything could look at
+    # it again: the verdict stays the one for the file that was opened.
+    real = tmp_path / "real"
+    real.mkdir()
+    main = write(real, "main.beancount", ROOT_OPTIONS + OPENS)
+    reading = reader.read(main, SOURCES)
+    owned = main
+    if named == "through a directory link":
+        (tmp_path / "linked").symlink_to(real, target_is_directory=True)
+        owned = tmp_path / "linked" / "main.beancount"
+
+    def save() -> None:
+        os.replace(write(real, ".main.saving", ROOT_OPTIONS + OPENS + ENTRY), main)
+
+    save()
+    real_open = os.open
+    opened: list[Any] = []
+
+    def open_then_save(path: Any, *args: Any, **kwargs: Any) -> int:
+        fd = real_open(path, *args, **kwargs)
+        if not opened and os.fspath(path) == str(owned):
+            opened.append(path)
+            save()
+        return fd
+
+    if saves == "again once it is opened":
+        monkeypatch.setattr(os, "open", open_then_save)
+    assert reader.owned_file_problems(reading, owned) == (
+        f"{main} is the main file; the owned file must be a file it includes",
+    )
+    assert bool(opened) == (saves == "again once it is opened")
+
+
+def test_the_main_files_path_is_the_main_file_whatever_it_names_by_now(
+    tmp_path: Path,
+) -> None:
+    # The directory link the main file is named through points elsewhere after the
+    # load. The path is still the main file's path, and the diagnosis says so.
+    real, moved = tmp_path / "real", tmp_path / "moved"
+    real.mkdir()
+    moved.mkdir()
+    write(real, "main.beancount", ROOT_OPTIONS + OPENS)
+    now = write(moved, "main.beancount", ROOT_OPTIONS + OPENS)
+    linked = tmp_path / "linked"
+    linked.symlink_to(real, target_is_directory=True)
+    main = linked / "main.beancount"
+    reading = reader.read(main, SOURCES)
+    linked.unlink()
+    linked.symlink_to(moved, target_is_directory=True)
+    assert reader.owned_file_problems(reading, main) == (
+        f"{now} is the main file; the owned file must be a file it includes",
+    )
+
+
+def test_an_owned_file_replaced_after_the_first_look_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Saved by rename between the first look and the open: the file that was opened
+    # is not the one the first look saw, so nothing is judged from either.
+    main, owned = ledger(tmp_path, ROOT_OPTIONS)
+    reading = reader.read(main, SOURCES)
+    real_lstat = os.lstat
+    saved: list[Any] = []
+
+    def saving_lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        result = real_lstat(path, *args, **kwargs)
+        if not saved and os.fspath(path) == str(owned):
+            saved.append(path)
+            os.replace(write(tmp_path, ".owned.saving", ROOT_OPTIONS + ENTRY), owned)
+        return result
+
+    monkeypatch.setattr(os, "lstat", saving_lstat)
+    assert reader.owned_file_problems(reading, owned) == (
+        f"{owned} changed while it was being checked",
+    )
+    assert saved
+
+
+def test_an_alias_a_save_separates_during_the_walk_is_retaken_not_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # c.beancount is a hard link to a.beancount when the walk reads it, and an editor
+    # saves it by rename just after. By the time the two names are compared, c names
+    # a file of its own: the tree moved, it is not one file under two names.
+    a = write(tmp_path, "a.beancount", ROOT_OPTIONS + ENTRY)
+    c = tmp_path / "c.beancount"
+    c.hardlink_to(a)
+    main = write(
+        tmp_path,
+        "main.beancount",
+        ROOT_OPTIONS + OPENS + 'include "a.beancount"\ninclude "c.beancount"\n',
+    )
+    read_regular = reader._read_regular
+    saved: list[str] = []
+
+    def then_save_c(filename: str) -> Any:
+        read = read_regular(filename)
+        if filename == str(c) and not saved:
+            saved.append(filename)
+            body = ROOT_OPTIONS + ENTRY.replace("10.00", "20.00")
+            os.replace(write(tmp_path, ".c.saving", body), c)
+        return read
+
+    monkeypatch.setattr(reader, "_read_regular", then_save_c)
+    reading = reader.read(main, SOURCES)
+    assert saved
+    assert sorted(row.amount_cents for row in reading.corpus().rows) == [1000, 2000]
