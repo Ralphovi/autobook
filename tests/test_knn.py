@@ -599,6 +599,100 @@ def test_exclude_lowers_the_df_of_ngrams_it_shares_with_other_rows() -> None:
     assert left_out.candidate == LEBENSMITTEL
 
 
+# --- a repeated word counts once (#140) --------------------------------------------
+
+
+def _repeated(unknown: str, known: str, times: int) -> str:
+    return " ".join([unknown, *[known] * times])
+
+
+def test_repeating_a_known_word_does_not_move_the_query_closer() -> None:
+    index = _build([_row("BEISPIELMARKT", LEBENSMITTEL)], max_distance=0.3)
+    once = _query(index, _repeated("NEUERLADEN STROMANBIETER", "BEISPIELMARKT", 1))
+
+    assert once.nearest_distance == pytest.approx(0.592322, rel=1e-6)
+    assert "distance" in once.failed_gates
+    for times in (3, 5, 10):
+        repeated = _query(index, _repeated("NEUERLADEN STROMANBIETER", "BEISPIELMARKT", times))
+        assert repeated.nearest_distance == pytest.approx(once.nearest_distance, abs=1e-12)
+    five = _query(index, _repeated("NEUERLADEN STROMANBIETER", "BEISPIELMARKT", 5))
+    assert "distance" in five.failed_gates
+    assert five.account is None
+
+
+def test_a_repeated_word_counts_once_whatever_its_case() -> None:
+    index = _build([_row("BEISPIELMARKT", LEBENSMITTEL)], max_distance=0.3)
+    once = _query(index, "NEUERLADEN beispielmarkt")
+    mixed = _query(index, "NEUERLADEN Beispielmarkt BEISPIELMARKT beispielmarkt")
+    assert mixed.nearest_distance == pytest.approx(once.nearest_distance, abs=1e-12)
+
+
+def test_text_without_a_repeated_word_is_weighted_as_before() -> None:
+    index = _build(
+        [_row("ANANASHAUS", LEBENSMITTEL), _row("BANANENLAND", MIETE)], max_distance=0.9
+    )
+    # n-grams repeat inside one word, or across two words, but no word repeats.
+    assert _query(index, "ANANAS BANANE").nearest_distance == pytest.approx(0.617124, rel=1e-6)
+    assert _query(index, "ANANASANANAS").nearest_distance == pytest.approx(0.572761, rel=1e-6)
+
+
+def test_an_identical_token_that_repeats_a_word_stays_at_distance_zero() -> None:
+    memo = "BEISPIELMARKT BEISPIELMARKT"
+    index = _build([_row(memo, LEBENSMITTEL)], max_distance=0.0)
+    result = _query(index, memo)
+    assert result.nearest_distance == 0.0
+    assert result.failed_gates == frozenset()
+    # The same row, queried with the word once or ten times, is the same memo.
+    assert _query(index, "BEISPIELMARKT").nearest_distance == 0.0
+    assert _query(index, " ".join(["BEISPIELMARKT"] * 10)).nearest_distance == 0.0
+
+
+@pytest.mark.parametrize(
+    "memo",
+    [
+        # A repeated word beside one that is not: the row's own n-gram counts are uneven.
+        "NEUERLADEN BEISPIELMARKT BEISPIELMARKT",
+        # A repeated word whose n-grams also repeat inside it (`ana`).
+        "ANANAS ANANAS",
+    ],
+)
+def test_an_indexed_token_that_repeats_a_word_is_measured_like_the_query(memo: str) -> None:
+    # The row is fitted under the same weighting as the query, so its own token, a
+    # repeat included, is at distance 0 and passes even `max_distance = 0`.
+    index = _build([_row(memo, LEBENSMITTEL)], max_distance=0.0)
+    result = _query(index, memo)
+    assert result.nearest_distance == 0.0
+    assert result.failed_gates == frozenset()
+    assert result.account == LEBENSMITTEL
+
+
+def test_repeating_a_word_in_an_indexed_token_does_not_move_it_closer() -> None:
+    once = _build([_row("NEUERLADEN BEISPIELMARKT", LEBENSMITTEL)], max_distance=0.0)
+    repeated = _build(
+        [_row(_repeated("NEUERLADEN", "BEISPIELMARKT", 5), LEBENSMITTEL)], max_distance=0.0
+    )
+
+    # The row with the word five times is the same row as the one with it once.
+    assert _query(repeated, "NEUERLADEN BEISPIELMARKT").nearest_distance == 0.0
+    for memo in ("BEISPIELMARKT", "NEUERLADEN STROMANBIETER BEISPIELMARKT"):
+        assert _query(repeated, memo).nearest_distance == pytest.approx(
+            _query(once, memo).nearest_distance, abs=1e-12
+        )
+
+
+def test_exclude_counts_a_repeated_word_of_the_excluded_row_once() -> None:
+    excluded = _row("BEISPIELMARKT BEISPIELMARKT", LEBENSMITTEL)
+    plain = _row("BEISPIELMARKT", LEBENSMITTEL)
+    other = _row("BEISPIEL GMBH", MIETE)
+    with_repeat = _build([excluded, plain, other])
+    without = _build([_row("BEISPIELMARKT", LEBENSMITTEL), plain, other])
+
+    left_out = _query(with_repeat, "BEISPIELMARKT", exclude=excluded)
+    reference = _query(without, "BEISPIELMARKT", exclude=_row("BEISPIELMARKT", LEBENSMITTEL))
+    assert left_out.nearest_distance == pytest.approx(reference.nearest_distance, abs=1e-12)
+    assert left_out.margin == pytest.approx(reference.margin, abs=1e-12)
+
+
 # --- malformed input ---------------------------------------------------------------
 
 

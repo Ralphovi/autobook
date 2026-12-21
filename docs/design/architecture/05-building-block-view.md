@@ -1146,8 +1146,10 @@ builder reports conflicts between any two tiers on historical rows.
   `nearest_distance`, `margin`, `share`, `failed_gates`, and `accepted`). A query
   never sees another partition, and is compared with every row of its own.
   - *Distance.* Measured over every n-gram of the query, including those no row
-    of the partition contains. Each distinct n-gram, counted `c` times in the
-    query, weighs `(1 + ln c) * idf`, with scikit-learn's smooth idf on the
+    of the partition contains. A word repeated in a token counts once, in the
+    query as in every indexed token, so repeating a known word cannot move a
+    query closer to history. Each distinct n-gram, counted `c` times over the
+    query's distinct words, weighs `(1 + ln c) * idf`, with scikit-learn's smooth idf on the
     partition's counts: `ln((1 + n) / (1 + df)) + 1` for `n` rows of which `df`
     contain the n-gram. The idf of one that no row contains is therefore
     `ln(1 + n) + 1`, the idf a term no row contains would get. The query is
