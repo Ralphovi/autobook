@@ -135,7 +135,10 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     UTF-8 or ASCII (`ENCODING:USASCII` with `CHARSET:NONE`) as "unsupported character
     set" instead of decoding it as UTF-8 (an ASCII file is read as ASCII: a byte above 127
     in it does not parse), counts a nested statement as a second one, reads a card's issuer
-    from the sign-on only, reads amounts and dates in ASCII digits only (a fullwidth or
+    from the sign-on only, and, in a file of several bodies (elements at its top level; an
+    `OFX` below the top level is no body), from the sign-on of the card's own body, wherever
+    in it and however deep (past the depth limit too), never from another body's: a body
+    without one gives its cards no issuer, reads amounts and dates in ASCII digits only (a fullwidth or
     Arabic-Indic digit is no number), decides whole cents on the exact value of every line
     and every stated balance (`AVAILBAL` included; a `BALLIST` entry of `BALTYPE` `PERCENT`
     or `NUMBER` is a rate or a count, no balance), and rejects an amount outside SQLite's
@@ -166,7 +169,16 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     and a closing tag finds what it ends in a few steps, an element of no profile by its
     name in a hash table of the names open (Python's randomized string hash; with
     `PYTHONHASHSEED` fixed, names could be crafted to share a bucket); tag names are never
-    interned. However many statements a file holds, its hold scan reads staging a bounded
+    interned. The hold scan tells its entries apart in time proportional to the file on
+    every interpreter (3.11 to 3.14): a statement's closing balances are read once for all
+    its accounts, never hashed again for each (Python 3.13 and before do not keep a
+    tuple's hash), numbered by the randomized hash of their bytes (amounts can be written
+    to hash alike as numbers, not as bytes; with `PYTHONHASHSEED` fixed, they could be
+    crafted to share a bucket) and compared balance by balance only where those numbers
+    are equal; a currency or an issuer longer than OFX writes one (32 characters) is kept
+    as one string, so that it compares in a step, however long; and a statement let go of
+    past the depth limit is reported again for its first correction marker only, not for
+    each. However many statements a file holds, its hold scan reads staging a bounded
     number of times while the call holds the store (the admitted identities' sources once,
     each matching source's admitted statements once, each distinct hold written once), so
     a file of many statements cannot stretch the time the store is held per statement.
