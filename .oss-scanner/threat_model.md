@@ -589,8 +589,10 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     narration to the pipeline, in process, and hashes every file it loaded. It calls
     Beancount's uncached loader, so no pickle cache is read, written or removed. Before
     the load it reads every file the load will parse, once, and refuses an encrypted
-    file, anything but a regular file, and `insert_pythonpath` outside the main file;
-    Beancount parses the bytes it read. Loads run one at a time.
+    file, anything but a regular file (from a `stat`, before it is opened), one file
+    reached under two names, `insert_pythonpath` outside the main file, and
+    `insert_pythonpath` in a main file named through a symlink outside the directory
+    that holds it; Beancount parses the bytes it read. Loads run one at a time.
   - The **entry identity** (`book/identity`, built) is a loaded transaction's content
     hash, over its date, flag, payee, narration, tags, links and postings, never its
     metadata or position. It is the value the design identifies a hand-written matched
@@ -664,11 +666,12 @@ Treat all of the following as attacker-controlled or plain wrong:
    can save a ledger file at any time; a Beancount plugin can change entries at load; the
    pickle cache beside the main file is unpickled by Beancount's own loader; an encrypted
    include is decrypted by running `gpg`; `insert_pythonpath` in an included file puts that
-   file's directory on the import path (chapter 14 §14.3). How each is answered:
+   file's directory on the import path, and in a main file named through a symlink the
+   link's directory (chapter 14 §14.3). How each is answered:
    - **a save**: compare-before-replace and the checked exchange (designed only);
    - **a plugin the main file names**: it is the user's own configuration of their
      ledger, trusted, and it runs in Autobook's process by design: loading runs it, and
-     the reader adds none (`src/autobook/book/reader.py:37-38`; chapter 14 §14.2). A
+     the reader adds none (`src/autobook/book/reader.py:49-50`; chapter 14 §14.2). A
      program it starts or a connection it opens at load is that configuration at work,
      not a finding against Autobook (*How we rate severity*). A plugin that rewrites
      entries at load makes the read-back fail, and the batch is rolled back (exit 6):
@@ -678,7 +681,12 @@ Treat all of the following as attacker-controlled or plain wrong:
    - **the pickle cache, encrypted includes and `insert_pythonpath`**: the reader's load
      guards (built). It calls the uncached loader, and refuses an encrypted file and
      `insert_pythonpath` outside the main file, so an included directory cannot supply
-     a plugin's code.
+     a plugin's code. Nor can a directory that holds only a symlink to the main file:
+     with `insert_pythonpath`, Beancount puts the directory of the main path as named
+     first on the import path, so the reader refuses it in a main file named through a
+     symlink outside the directory that really holds the file. The guard is on that one
+     directory: a plugin the import path already reaches, such as one of Beancount's
+     own, is imported from there as before.
 5. **The review file as handed back.** The user's edits are trusted intent, but the file
    also echoes memo text, so its structure (row boundaries, IDs, status characters) must
    come from the parser, not from what the text looks like.
