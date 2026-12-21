@@ -53,7 +53,11 @@ or not, behind the OFX 1.0.2 header or another one (another character set includ
 its identity, every intact end-of-day closing balance and whether any intact
 transaction record carries a correction marker, wherever in the statement they are
 nested and whatever wraps them (elements of any kind, past the depth limit too), and
-whatever the case of their tag names. Only a file that opens with an XML declaration
+whatever the case of their tag names. A card's identity holds the issuer of its own
+**body**, the element at the top level it stands in: the ``ORG`` and ``FID`` of the
+first ``FI`` on the sign-on's path in it, read where the body nests it, past the depth
+limit too; none where the body has none, and never another body's (an ``OFX`` below the
+top level is no body). Only a file that opens with an XML declaration
 (OFX 2.x) is not read, and yields none. The scan reads on past a syntax error (stray
 text, markup that is no tag, a stray or missing closing tag, an SGML comment, nesting
 past the depth limit, a byte that is not in the file's encoding, which is read as
@@ -79,7 +83,9 @@ another name. Of what it holds until then, no leaf is read as a value, but a rec
 account aggregate, a closing balance or a statement opened in it is read whole; and a
 correction marker in it, or in what is still open in a record let go of, counts at
 once, at any depth, but in a record opened there, which counts it if intact, as below
-the limit. So a large file of junk costs a few times its size, in memory and in time,
+the limit. What the scan reports is told apart in time proportional to it, on any
+interpreter and whatever a file writes (see :meth:`_Parse.scanned`). So a large file of
+junk costs a few times its size, in memory and in time,
 not a tree of it; wrappers of any depth and of any kind (elements of no profile,
 records, balances, account aggregates, statements, mixed) hide no record, closing
 balance, account or statement: each is read whole, as below the limit; a record ends
@@ -87,8 +93,8 @@ only where it would below the limit, so a stray closing tag after a nesting in i
 no marker; and what an element holding a nesting holds after it is read, but where that
 element is itself let go of while the scan reads something of it (a statement, an
 account aggregate, a closing balance or its ``CURRENCY``, a level of the sign-on's
-path): only where all the elements open below the one the new element opens in, 38 of
-them one in another, are such elements.
+path in the first element at the top level): only where all the elements open below
+the one the new element opens in, 38 of them one in another, are such elements.
 
 Nothing here decides admission: the checks that need the configuration, the ledger or
 staging are in :mod:`autobook.pipeline.admission`.
@@ -265,6 +271,11 @@ _MARKERS: Final = ("CORRECTFITID", "CORRECTACTION", "REVERSALFITID")
 _ROOT: Final = "#root"
 # The path of the sign-on's FI, the only one a card's issuer is read from.
 _SIGNON: Final = ("OFX", "SIGNONMSGSRSV1", "SONRS", "FI")
+_ISSUER: Final = ("ORG", "FID")  # what is read of that FI
+# The longest text OFX writes in an ORG or a FID (A-32; a currency is A-3). One no longer
+# compares with another in a few steps as it is; a longer one, which only junk writes, is
+# kept as one string (`_Parse._text`), so that it compares in one.
+_SHORT: Final = 32
 # Where an element the reader reads may stand: directly in one of these. Anywhere else
 # the reader would not see it (a list, a balance or a record one level down would be
 # dropped), so the file is refused. Names the profile also uses elsewhere in a cash
@@ -520,6 +531,11 @@ def _decode(text: str) -> str:
     return _ENTITY.sub(one, text)
 
 
+# An account of a statement as the scan holds it: what its aggregate says, until the scan
+# reads it as an identity (`_Parse.scanned`), then that identity, which holds it all.
+_Held = _Account | Identity | None
+
+
 class _Found:
     """A cash statement as the scan reads it, while it is open: what is reported for it
     once it ends (in a well-formed file, at its closing tag)."""
@@ -529,7 +545,7 @@ class _Found:
     def __init__(self, card: bool, slot: int) -> None:
         self.card = card
         self.slot = slot  # its place among the statements, in the order they open
-        self.accounts: list[_Account | None] = []  # one per account aggregate in it
+        self.accounts: list[_Held] = []  # one per account aggregate in it
         self.closings: dict[_Closing, None] = {}  # every intact end-of-day closing balance
         self.curdef: str | None = None  # the first CURDEF directly in it
         # An intact record in it carries a correction marker, or one that counts at once
@@ -543,7 +559,9 @@ class _Found:
 
 # What a cash statement yields, once it ended: whether it is a card's, its accounts (a
 # None for none), whether it carries markers, and its closing balances.
-_Entry = tuple[bool, list[_Account | None], bool, tuple[EodBalance, ...]]
+_Entry = tuple[bool, list[_Held], bool, tuple[EodBalance, ...]]
+# A card's issuer: the ORG and FID of the sign-on of its body.
+_Issuer = tuple[str | None, str | None]
 
 
 class _Mark:
@@ -576,7 +594,6 @@ class _Open:
         "node",
         "once",
         "owns",
-        "path",
         "pos",
         "reads",
         "record",
@@ -594,13 +611,13 @@ class _Open:
         self.seen: set[str] | None = None  # the once-only elements seen in it
         self.keep = False  # what is read in it is kept (in the reader's tree, or for the scan)
         self.attached = False  # it is kept in its parent
-        self.collect = False  # the scan reads what is in it (an account, a balance, the FI)
+        self.collect = False  # the scan reads what is in it (an account, a balance)
         self.found: _Found | None = None  # the innermost cash statement around it
         self.owns = False  # it is that statement
         self.record: _Mark | None = None  # the innermost transaction record's around it
-        self.path = -1  # its place on the sign-on's path to FI (_SIGNON), -1 if off it
         # The scan reads something of it: a cash statement, what it collects from, or a
-        # level of the sign-on's path. Set when it opens (`_Parse.open`).
+        # level of the sign-on's path in the first element at the top level. Set when it
+        # opens (`_Parse.open`).
         self.reads = True
 
     def admit(self, name: str, parse: _Parse) -> bool:
@@ -628,7 +645,6 @@ class _Parse:
     def __init__(self, body: str) -> None:
         self.body = body
         root = _Open(_Node(_ROOT), 0)
-        root.path = 0
         self.stack: list[_Open] = [root]  # the open elements kept, at most `_MAX_DEPTH`
         # Every open element, kept or let go of past the depth limit, in the order they
         # nest: what it is (`_CODES`), where its name stands in the body, and, of one of no
@@ -654,7 +670,23 @@ class _Parse:
         self.cash = 0  # cash statements, at any depth
         self.invest = 0  # investment statements, at any depth
         self.statement: _Node | None = None  # the cash statement, while the tree is kept
-        self.issuer: tuple[str | None, str | None] | None = None  # the sign-on's ORG, FID
+        # The sign-on of the body being read (the element at the top level), each body its
+        # own: how many levels of its path (`_SIGNON`) opened in it, where the name of the
+        # last one stands (`names`; 0, the root's, for none), and the first ORG and FID
+        # read directly in its FI. It follows the elements as they nest, kept or let go of
+        # past the depth limit, so that letting go of a level does not lose its issuer.
+        self.signon = 0
+        self.signon_at = 0
+        self.signed: dict[str, str | None] = {}
+        self.since = 0  # the place (`_Found.slot`) the body's statements begin at
+        # Where the issuer of the statements changes, as their bodies end (`_body_ended`):
+        # the place of the first statement of each run of bodies of one issuer, and that
+        # issuer. A run of many bodies of one issuer costs one.
+        self.bounds = array("q")
+        self.issuers: list[_Issuer] = []
+        # Each currency and issuer the scan compares that is longer than OFX writes one, as
+        # one string (the first read), so that it compares in a step (`_text`).
+        self.texts: dict[str, str] = {}
         # An intact record outside every cash statement carries a correction marker, or one
         # that counts at once (`_mark`) was read in no statement known.
         self.loose = False
@@ -673,8 +705,8 @@ class _Parse:
 
     def _drop(self) -> None:
         """The file cannot be one well-formed statement: stop keeping the reader's tree
-        and let go of it. What the scan reads in an open account, balance or ``FI`` is
-        kept until it ends."""
+        and let go of it. What the scan reads in an open account or balance is kept until
+        it ends."""
         if not self.tree:
             return
         self.tree = False
@@ -788,9 +820,15 @@ class _Parse:
 
     def _count_marker(self, found: _Found | None) -> None:
         """A marker counts for the cash statement ``found`` (None: outside every one). A
-        statement let go of past the depth limit was reported already: it is again."""
+        statement let go of past the depth limit was reported already: it is again, for
+        its first marker only. It is let go of only below another statement that every
+        level kept above it is in (:meth:`_let_go`), so nothing more is read for it but a
+        marker, and a marker after its first changes nothing: a file of many markers
+        counted at once costs no report of the statement for each."""
         if found is None:
             self.loose = True
+            return
+        if found.markers:
             return
         found.markers = True
         if self.entries[found.slot] is not None:
@@ -829,12 +867,18 @@ class _Parse:
         if _TEXT.search(self.body, cursor):
             self.error()  # text after the last tag
         self._unwind(0)  # an element not ended
+        self._body_ended()
         self.body = ""  # read: what is kept of it is in the tree and the scan
 
     def _count(self, parent: _Open, name: str) -> bool:
-        """Count an element at the top level; whether it is the first there."""
+        """Count an element at the top level; whether it is the first there. It is a body
+        of its own, with a sign-on of its own: the one before it ended."""
         if parent.tag != _ROOT:
             return True
+        self._body_ended()
+        self.signon = self.signon_at = 0
+        self.signed = {}
+        self.since = len(self.entries)
         self.tops += 1
         if self.tops > 1:
             self._drop()  # the body is not one element
@@ -842,11 +886,61 @@ class _Parse:
         self.top = name
         return True
 
+    @property
+    def issuer(self) -> _Issuer | None:
+        """The ORG and FID of the sign-on of the body being read; None without its FI."""
+        if self.signon < len(_SIGNON):
+            return None
+        return self.signed.get("ORG"), self.signed.get("FID")
+
+    def _body_ended(self) -> None:
+        """The element at the top level being read ended: its statements take its issuer
+        (its texts as :meth:`_text` keeps them)."""
+        if self.since == len(self.entries):
+            return  # it holds no statement
+        org, fid = self.issuer or (None, None)
+        issuer = (self._text(org), self._text(fid))
+        if not self.issuers or self.issuers[-1] != issuer:
+            self.bounds.append(self.since)
+            self.issuers.append(issuer)
+
+    def _text(self, text: str | None) -> str | None:
+        """A currency or an issuer as the scan keeps it, to compare it with others: as it
+        is, where it is no longer than OFX writes one (`_SHORT`), so that it compares in a
+        few steps; else the first string read of what it says, so that, read again, it is
+        the same object, which compares in one, however long it is and however often it
+        is compared. Only a text that long is kept for it: no more than the file holds."""
+        if text is None or len(text) <= _SHORT:
+            return text
+        return self.texts.setdefault(text, text)
+
+    def _signs_on(self, name: str, at: int) -> bool:
+        """Whether the aggregate ``name`` that opens now, its name at ``at``, is the next
+        level of the sign-on's path in the body being read: it opens directly in the last
+        one (the innermost element open, kept or let go of past the depth limit), and no
+        level of its name opened before it (each opens once in a body: the first that
+        stands there). Its FI is the one the body's issuer is read from (:meth:`leaf`)."""
+        level = self.signon
+        if level == len(_SIGNON) or name != _SIGNON[level] or self.names[-1] != self.signon_at:
+            return False
+        self.signon, self.signon_at = level + 1, at
+        return True
+
     def leaf(self, name: str, start: int, end: int) -> None:
         """A leaf element, its text ``body[start:end]`` (none for -1): kept where the
         reader or the scan reads it, else only checked for its place. One of a level let
-        go of past the depth limit is not read: its value is no value of the level below."""
+        go of past the depth limit is not read: its value is no value of the level below;
+        but for the first ``ORG`` and ``FID`` directly in the body's sign-on ``FI``, its
+        issuer, which are read where the body nests them, kept or not."""
         parent = self.stack[-1]
+        if (
+            name in _ISSUER
+            and self.signon == len(_SIGNON)
+            and self.names[-1] == self.signon_at
+            and name not in self.signed
+        ):
+            value = self._value(start, end)
+            self.signed[name] = None if value is None else value.strip() or None
         if self._hidden()[0]:
             return
         first = self._count(parent, name)
@@ -883,6 +977,7 @@ class _Parse:
         if not hidden:
             first = self._count(parent, name)
             first = parent.admit(name, self) and first
+        signon = self._signs_on(name, at)
         here = _Open(_Node(name), self._enter(name, at))
         here.found = None if covers else parent.found
         here.record = _Mark(here.found, gone=True) if hidden else parent.record
@@ -901,15 +996,15 @@ class _Parse:
             self._drop()  # refused, only scanned
         elif name == "STMTTRN":
             here.record = _Mark()
-        if 0 <= parent.path < len(_SIGNON) and name == _SIGNON[parent.path] and first:
-            here.path = parent.path + 1
-        if name == "FI":
-            here.collect = here.path == len(_SIGNON)
-        elif name in _ACCOUNTS or name == "LEDGERBAL":
+        if name in _ACCOUNTS or name == "LEDGERBAL":
             here.collect = here.found is not None
         elif name == "CURRENCY":
             here.collect = parent.collect and parent.tag == "LEDGERBAL" and not hidden
-        here.reads = here.owns or here.collect or here.path > 0
+        # The levels of the sign-on's path, its FI included, are levels the scan reads in
+        # the first element at the top level only, as they were when no other body's
+        # issuer was read: so what `_let_go` lets go of is what it was, in every body, and
+        # so is what the scan reads. A later body's issuer is read all the same (`leaf`).
+        here.reads = here.owns or here.collect or (signon and self.tops == 1)
         self.idle += not here.reads
         here.keep = here.keep or here.collect or (self.tree and parent.keep)
         here.attached = parent.keep and (self.tree or (first and name in parent.once))
@@ -921,8 +1016,9 @@ class _Parse:
         """Make room for one more open level, past the depth limit: let go of one open
         below the one the new level opens in (never that one, nor the root). Which one, by
         what the scan reads of it (:attr:`_Open.reads`: a cash statement, what it collects
-        from, which is an account aggregate, a closing balance or its ``CURRENCY`` and the
-        sign-on's ``FI``, and the levels of the sign-on's path to that ``FI``): the
+        from, which is an account aggregate, a closing balance or its ``CURRENCY``, and, in
+        the first element at the top level, the levels of the sign-on's path to its ``FI``,
+        that ``FI`` included; a later body's issuer is read all the same): the
         innermost one it reads nothing of (an element of no profile, a list, a message set,
         a record: what a record carries still counts, see :meth:`_mark`); only where every
         one open there is one it reads (38 of them, one in another), the innermost one but
@@ -1093,15 +1189,13 @@ class _Parse:
         if tag == "STMTTRN":
             if closed and done.record is not None and done.record.marked:  # intact, marked
                 self._count_marker(found)
-        elif done.collect and tag == "FI":
-            if self.issuer is None:
-                self.issuer = (node.text("ORG"), node.text("FID"))
         elif done.collect and found is not None and tag in _ACCOUNTS:
             found.account(_account(node))
         elif done.collect and found is not None and tag == "LEDGERBAL" and closed:
             closing = _closing(node)
             if closing is not None:
-                found.closings[closing] = None
+                amount, day, written = closing
+                found.closings[(amount, day, self._text(written))] = None
         if done.owns and found is not None:
             self._report(found)
         node.children = tuple(done.children)  # no room to grow, now that it ended
@@ -1110,12 +1204,16 @@ class _Parse:
         """What a cash statement yields, now that it ended. A run of statements that
         yield the same shares one entry, so that junk repeating one costs no more: one
         that ended next to one that yields the same shares that one's, whichever ended
-        first (statements nested in one another end from the innermost out)."""
+        first (statements nested in one another end from the innermost out). The
+        currencies of its balances are kept as :meth:`_text` keeps them, so that comparing
+        them with those of another statement, here or in :meth:`scanned`, takes a few
+        steps for each balance, however long a currency a file writes."""
+        curdef = self._text(found.curdef) if found.closings else None
         closings = tuple(
             dict.fromkeys(
                 EodBalance(amount, day, currency)
                 for amount, day, written in found.closings
-                if (currency := written or found.curdef) is not None
+                if (currency := written or curdef) is not None
             )
         )
         entry: _Entry = (found.card, found.accounts or [None], found.markers, closings)
@@ -1128,25 +1226,92 @@ class _Parse:
         entries[slot] = entry
 
     def scanned(self) -> tuple[Scanned, ...]:
-        """What the file yields for the hold scan, each entry once. What the statements
-        left is let go of as it is read, so that it and the result are not both kept."""
-        org, fid = self.issuer or (None, None)
-        found: dict[Scanned, None] = {}
-        previous = None
-        for slot, entry in enumerate(self.entries):
-            self.entries[slot] = None
-            if entry is None or entry is previous:  # a run shares one entry: read once
+        """What the file yields for the hold scan, each entry once, in the order found. A
+        card's identity holds the issuer of its body (:meth:`_body_ended`): an entry a run
+        of statements shares is read once, and again only where a card's issuer changes
+        in the run. What the statements left is let go of as it is read, so that it and
+        the result are not both kept: an account as it is read, unless the next statement
+        shares its entry, which may read it again under another issuer; until then, it
+        is replaced by the identity it is read as, which the result holds anyway.
+
+        The entries are told apart in time proportional to what they hold, on any
+        interpreter and whatever a file writes. An entry's closing balances are read once
+        each time the entry is read, never for each of its accounts (as hashing a
+        ``Scanned`` would, where a tuple's hash is not kept: Python 3.13 and before): they
+        are numbered by their shape. The number is Python's randomized hash of the
+        balances written out as bytes: a file can write amounts that make balances hash
+        alike (an amount's hash is the amount, modulo 2**61 - 1), and many statements of
+        them would each be compared with every other, but it cannot make the bytes of
+        different ones hash alike. Two are compared, balance by balance, only where their
+        numbers are equal: where the balances are, but for a chance a file cannot make.
+        Each currency and issuer compares in a few steps (:meth:`_text`).
+
+        An account's identity is looked up under itself, and, where it was found with
+        other markers or balances, under its markers and its balances' number; a
+        statement of no account, under its number (and its markers, if it carries any):
+        what is kept to look an entry up is a few words, for each entry of the result."""
+        shapes: dict[int, tuple[EodBalance, ...]] = {}  # each shape's balances, first read
+        found: dict[Identity | int | tuple[Identity | None, bool, int], Scanned] = {}
+
+        def number_of(closings: tuple[EodBalance, ...]) -> tuple[int, tuple[EodBalance, ...]]:
+            """The number of a shape of closing balances, and its balances first read."""
+            packed = array("q")
+            for balance in closings:
+                packed.extend((balance.amount, balance.day.toordinal(), hash(balance.currency)))
+            number = hash(packed.tobytes())
+            while (kept := shapes.setdefault(number, closings)) is not closings and (
+                kept != closings
+            ):
+                number += 1  # another shape has the number: take the next one it has not
+            return number, kept
+
+        def add(
+            identity: Identity | None,
+            markers: bool,
+            number: int,
+            closings: tuple[EodBalance, ...],
+        ) -> None:
+            key: Identity | int | tuple[Identity | None, bool, int]
+            if identity is None:
+                key = (None, True, number) if markers else number
+            else:
+                kept = found.get(identity)
+                if kept is None:
+                    found[identity] = Scanned(identity, markers, closings)
+                    return
+                if kept.markers == markers and kept.closings is closings:
+                    return
+                key = (identity, markers, number)
+            if key not in found:
+                found[key] = Scanned(identity, markers, closings)
+
+        entries, bounds, issuers = self.entries, self.bounds, self.issuers
+        run = -1  # the run of bodies of one issuer the statement at `slot` is in
+        read: tuple[_Entry, _Issuer] | None = None  # the entry read last, and its issuer
+        for slot, entry in enumerate(entries):
+            entries[slot] = None
+            while run + 1 < len(bounds) and bounds[run + 1] <= slot:
+                run += 1
+            if entry is None:
                 continue
-            previous = entry
+            issuer = issuers[run] if run >= 0 else (None, None)
             card, accounts, markers, closings = entry
-            accounts.reverse()
-            while accounts:
-                account = accounts.pop()
-                identity = None if account is None else _identity(card, account, org, fid)
-                found[Scanned(identity, markers, closings)] = None
+            if read is not None and read[0] is entry and (not card or read[1] == issuer):
+                continue  # read already (a bank's identity holds no issuer)
+            read = (entry, issuer)
+            number, closings = number_of(closings)
+            org, fid = issuer
+            if card and slot + 1 < len(entries) and entries[slot + 1] is entry:
+                for at, account in enumerate(accounts):  # kept, to be read again
+                    accounts[at] = identity = _read_as(card, account, org, fid)
+                    add(identity, markers, number, closings)
+            else:
+                accounts.reverse()
+                while accounts:  # each let go of as it is read
+                    add(_read_as(card, accounts.pop(), org, fid), markers, number, closings)
         if self.loose:
-            found[Scanned(None, True, ())] = None
-        return tuple(found)
+            add(None, True, *number_of(()))
+        return tuple(found.values())
 
 
 # --- the header -----------------------------------------------------------------------
@@ -1325,6 +1490,19 @@ def _identity(card: bool, account: _Account, org: str | None, fid: str | None) -
     if card:
         return Identity("card", acctid, org=org, fid=fid)
     return Identity("bank", acctid, bankid=bankid, branchid=branchid, accttype=accttype)
+
+
+def _read_as(card: bool, account: _Held, org: str | None, fid: str | None) -> Identity | None:
+    """The identity of an account the scan holds, a card's under the issuer ``org``,
+    ``fid``: of what its aggregate says or, read already under another issuer, of the
+    identity it was read as (:meth:`_Parse.scanned`)."""
+    if account is None:
+        return None
+    if not isinstance(account, Identity):
+        return _identity(card, account, org, fid)
+    if not card:
+        return account  # a bank's identity holds no issuer
+    return Identity("card", account.acctid, org=org, fid=fid)
 
 
 def _statement(node: _Node, org: str | None, fid: str | None) -> Statement:

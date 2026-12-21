@@ -7,10 +7,15 @@ module scope.
 
 from __future__ import annotations
 
+import builtins
 import datetime
 import importlib
+import shutil
+import subprocess
+import sys
 import tracemalloc
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -1555,6 +1560,65 @@ def test_a_card_issuer_is_read_from_the_sign_on_only() -> None:
     ]
 
 
+# A body is an element at the top level of the file: its cards take the issuer of its own
+# sign-on, whatever the bodies before or after it say.
+
+A = ("CARD-0001", "ISSUER A", "1111")  # an account and an issuer: its ORG and FID
+B = ("CARD-0001", "ISSUER B", "2222")
+
+
+def _body(
+    issuer: tuple[str | None, str | None, str | None], *, header: str = b.HEADER
+) -> bytes:
+    """A file of a card statement (``issuer``'s account), under ``issuer``'s sign-on, and
+    with no header for ``header=""``: a body to write in another."""
+    acctid, org, fid = issuer
+    return b.ofx(b.Stmt(kind="card", acctid=acctid), org=org, fid=fid, header=header)
+
+
+def _issuers(data: bytes) -> list[tuple[str | None, str | None, str | None]]:
+    """The cards the scan of the refused file ``data`` names: each one's account and
+    issuer, in the order found."""
+    return [
+        (s.identity.acctid, s.identity.org, s.identity.fid)
+        for s in _refusal(data).scanned
+        if s.identity is not None and s.identity.kind == "card"
+    ]
+
+
+def test_each_body_reads_its_cards_under_its_own_sign_on() -> None:
+    assert _issuers(_body(A) + _body(B)) == [A, B]
+    # A body with no FI on its sign-on's path gives its cards none, never another's.
+    unsigned = ("CARD-0001", None, None)
+    assert _issuers(_body(unsigned) + _body(B)) == [unsigned, B]
+    assert _issuers(_body(A) + _body(unsigned)) == [A, unsigned]
+    # A card read again under an issuer it was read under is the same entry.
+    assert _issuers(_body(A) + _body(B) + _body(A)) == [A, B]
+
+
+def test_an_ofx_below_the_top_level_is_no_body() -> None:
+    inner = _body(("CARD-0002", "ISSUER B", "2222"), header="")
+    nested = _body(A).replace(b"</OFX>", inner + b"</OFX>")
+    assert _issuers(nested) == [A, ("CARD-0002", "ISSUER A", "1111")]
+    # Nor in an element at the top level that is no OFX, even once that element is let go
+    # of past the depth limit (statements nested in it, levels the scan reads, make it the
+    # innermost level it reads nothing of), and the OFX opens in no level kept but the
+    # root: it is still in that element, which has no sign-on.
+    statements = b"<STMTRS>" * 40 + b"</STMTRS>" * 40
+    hidden = b.HEADER.encode() + b"<X>" + statements + inner + b"</X>"
+    assert _issuers(hidden) == [("CARD-0002", None, None)]
+
+
+def test_a_later_body_reads_its_issuer_where_its_sign_on_is_let_go_of() -> None:
+    # The scan reads the levels of the first body's sign-on, so that they are let go of
+    # past the depth limit only after what it reads nothing of. A later body's are levels
+    # it reads nothing of: statements nested past the depth limit in its FI let go of the
+    # FI first, and the ORG and FID after them are its issuer all the same.
+    statements = b"<STMTRS>" * 38 + b"</STMTRS>" * 38
+    later = _body(B, header="").replace(b"<FI>\n", b"<FI>\n" + statements)
+    assert _issuers(_body(A) + later) == [A, B]
+
+
 # --- a large file of junk costs a few times its size, not a tree of it -------------------
 
 _SIZE = 1_000_000
@@ -1747,3 +1811,238 @@ def test_a_closing_tag_finds_what_it_ends_in_a_few_steps_however_many_are_open(
     with pytest.raises(source.Refused):
         source.read_statements(data)
     assert counted.calls < 5 * data.count(b"<"), counted.calls / data.count(b"<")
+
+
+# --- the hold scan costs time in proportion to the file, on any interpreter --------------
+
+
+def _accounts_and_balances(n: int) -> bytes:
+    """One statement of ``n`` accounts and ``n`` closing balances, every one its own: a
+    refused file, each of whose accounts the scan reads with every balance."""
+    accounts = _distinct(
+        b"<BANKACCTFROM><ACCTID>%d</BANKACCTFROM>", n, b"<OFX><STMTRS><CURDEF>EUR"
+    )
+    balances = b"".join(
+        b"<LEDGERBAL><BALAMT>%d<DTASOF>20260101</LEDGERBAL>" % i for i in range(n)
+    )
+    return accounts + balances + b"</STMTRS></OFX>"
+
+
+# Run with the parser's own `src` (and the repository) first on `sys.path`, the refused
+# file on its standard input: the interpreter, how many entries the scan yields, and how
+# often it hashed and compared a closing balance.
+_SCAN_COUNTED = """\
+import sys
+
+sys.path[:0] = sys.argv[1:]
+from autobook.pipeline import statement_source as source
+
+calls = {"__hash__": 0, "__eq__": 0}
+for name, method in [(name, getattr(source.EodBalance, name)) for name in calls]:
+    def counted(*args, name=name, method=method):
+        calls[name] += 1
+        return method(*args)
+
+    setattr(source.EodBalance, name, counted)
+try:
+    source.read_statements(sys.stdin.buffer.read())
+except source.Refused as refused:
+    print(*sys.version_info[:2], len(refused.scanned), calls["__hash__"], calls["__eq__"])
+"""
+
+
+def _python_that_does_not_keep_a_tuple_s_hash() -> str | None:
+    """An interpreter that hashes a tuple anew each time (Python 3.13 and before): this
+    one if it is one, else the first of python3.13, 3.12 and 3.11 on PATH."""
+    keeps = sys.version_info >= (3, 14)
+    if not keeps:
+        return sys.executable
+    return next(
+        filter(None, map(shutil.which, ["python3.13", "python3.12", "python3.11"])), None
+    )
+
+
+def test_the_scan_reads_a_closing_balance_once_however_many_accounts_share_it() -> None:
+    # Where a tuple's hash is not kept, a scan that hashed an entry for each account of a
+    # statement would hash every closing balance of it again for each: n x n times. It
+    # costs a few times n + n instead, on Python 3.13 as on 3.14.
+    python = _python_that_does_not_keep_a_tuple_s_hash()
+    if python is None:
+        pytest.skip(
+            "no Python 3.13 or earlier to run the scan in (the python3.13 doctor row): "
+            "this interpreter keeps a tuple's hash, and python3.13, python3.12 and "
+            "python3.11 are not on PATH"
+        )
+    n = 1_000
+    parser = Path(_source().__file__).resolve().parents[2]  # the `src` it is imported from
+    repository = Path(__file__).resolve().parents[1]
+    done = subprocess.run(  # noqa: S603 (an interpreter, the script above, two paths)
+        [python, "-I", "-c", _SCAN_COUNTED, str(parser), str(repository)],
+        input=_accounts_and_balances(n),
+        capture_output=True,
+        check=True,
+        timeout=600,
+    )
+    major, minor, entries, hashes, compares = map(int, done.stdout.split())
+    assert (major, minor) < (3, 14), "the scan ran where a tuple's hash is kept"
+    assert entries == n  # every account, with every balance
+    assert hashes <= 4 * (n + n), f"{hashes} hashes of a closing balance"
+    assert compares <= 4 * (n + n), f"{compares} comparisons of a closing balance"
+
+
+def _counted(monkeypatch: pytest.MonkeyPatch, name: str) -> list[int]:
+    """Count the calls of ``EodBalance``'s method ``name`` (in the one item returned)."""
+    source = _source()
+    method = getattr(source.EodBalance, name)
+    calls = [0]
+
+    def counted(*args: Any) -> Any:
+        calls[0] += 1
+        return method(*args)
+
+    monkeypatch.setattr(source.EodBalance, name, counted)
+    return calls
+
+
+def test_closing_balances_that_hash_alike_are_not_compared_with_one_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An amount's hash is the amount modulo 2**61 - 1, so a file can write amounts that
+    # hash alike, and closing balances of them, and statements of those: 4**5 statements
+    # of five balances, each of four amounts that hash alike. They are told apart without
+    # comparing each with every other, on any interpreter.
+    compares = _counted(monkeypatch, "__eq__")
+    modulus = 2**61 - 1
+
+    def balance(cents: int, day: int) -> bytes:
+        return b"<LEDGERBAL><BALAMT>%d.%02d<DTASOF>202601%02d</LEDGERBAL>" % (
+            cents // 100,
+            cents % 100,
+            day,
+        )
+
+    statements = [
+        b"<STMTRS><CURDEF>EUR<BANKACCTFROM><ACCTID>A</BANKACCTFROM>"
+        + b"".join(balance(1000 + (k >> 2 * j & 3) * modulus, j + 1) for j in range(5))
+        + b"</STMTRS>"
+        for k in range(4**5)
+    ]
+    data = b.HEADER.encode() + b"<OFX>" + b"".join(statements) + b"</OFX>"
+    assert len(_refusal(data).scanned) == 4**5
+    assert compares[0] <= 2 * data.count(b"<LEDGERBAL>"), compares[0]
+
+
+def test_a_statement_let_go_of_is_reported_again_for_its_first_marker_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 35 statements one in another, then S of many closing balances, and in it a list, a
+    # record and a statement, then levels the scan reads, past the depth limit: the
+    # record, the list and then S are let go of, S reported. A marker after that, in the
+    # record let go of, counts for S at once and reports it again, once: a file of many
+    # markers costs no report of its balances for each.
+    hashes = _counted(monkeypatch, "__hash__")
+    balances = markers = 1_000
+    s = b"<STMTRS><CURDEF>EUR<BANKACCTFROM><ACCTID>S</BANKACCTFROM>" + b"".join(
+        b"<LEDGERBAL><BALAMT>%d<DTASOF>20260101</LEDGERBAL>" % i for i in range(balances)
+    )
+    deep = b"<BANKTRANLIST><STMTTRN><STMTRS>" + b"<BANKACCTFROM>" * 6 + b"</BANKACCTFROM>" * 6
+    data = (
+        b.HEADER.encode()
+        + b"<OFX>"
+        + b"<STMTRS>" * 35
+        + s
+        + deep
+        + b"<CORRECTFITID>x" * markers
+    )
+    (held,) = [s for s in _refusal(data).scanned if s.identity and s.identity.acctid == "S"]
+    assert held.markers
+    assert len(held.closings) == balances
+    assert hashes[0] <= 4 * (balances + markers), hashes[0]
+
+
+def test_a_long_currency_read_again_is_one_string() -> None:
+    # Comparing closing balances compares their currencies. One longer than OFX writes
+    # one (A-3) is kept as the string first read of it, so that it compares in a step for
+    # each balance however long it is, wherever the statements that write it are.
+    long = "X" * 10_000
+    one = "<STMTRS><CURDEF>" + long + "<BANKACCTFROM><ACCTID>%s</BANKACCTFROM>%s</STMTRS>"
+    balance = "<LEDGERBAL><BALAMT>%d<DTASOF>20260101</LEDGERBAL>"
+    text = one % ("A", balance % 1) + one % ("B", balance % 2 + balance % 3) + one % ("C", "")
+    scanned = _refusal((b.HEADER + "<OFX>" + text + "</OFX>").encode()).scanned
+    currencies = [c.currency for s in scanned for c in s.closings]
+    assert currencies == [long] * 3
+    assert all(currency is currencies[0] for currency in currencies)
+
+
+def test_closing_balances_whose_numbers_are_alike_are_still_told_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The scan numbers closing balances by the hash of their bytes, and compares balances
+    # only where those are alike. Where every number is alike, it yields all the same.
+    source = _source()
+    marked = "<BANKTRANLIST><STMTTRN><FITID>1<CORRECTFITID>x</STMTTRN></BANKTRANLIST>"
+
+    def statement(account: str | None, amount: int, *, marker: bool = False) -> str:
+        held = "" if account is None else f"<BANKACCTFROM><ACCTID>{account}</BANKACCTFROM>"
+        closing = f"<LEDGERBAL><BALAMT>{amount}<DTASOF>20260101</LEDGERBAL>"
+        return f"<STMTRS><CURDEF>EUR{held}{closing}{marker * marked}</STMTRS>"
+
+    statements = [
+        statement("A", 1),
+        statement("A", 2),
+        statement("B", 1),
+        statement(None, 3),
+        statement(None, 4),
+        statement("A", 1, marker=True),
+        statement(None, 3, marker=True),
+        statement("A", 2),  # the second one again
+        statement(None, 4),  # the fifth one again
+    ]
+    data = (b.HEADER + "<OFX>" + "".join(statements) + "</OFX>").encode()
+    apart = _refusal(data).scanned
+    assert len(apart) == 7
+    alike = builtins.hash
+
+    def hashed(value: object) -> int:
+        return 0 if isinstance(value, bytes) else alike(value)
+
+    monkeypatch.setattr(source, "hash", hashed, raising=False)
+    assert _refusal(data).scanned == apart
+
+
+# What the scan keeps to tell its entries apart: a number for each shape of closing
+# balances, a key for each entry, each body's issuer. A file of many costs no more than the
+# junk files above: a few times its size.
+SCAN_FILES = [
+    pytest.param(
+        lambda: _distinct(
+            b"<STMTRS><CURDEF>%d<LEDGERBAL><BALAMT>1<DTASOF>20260101</LEDGERBAL></STMTRS>",
+            13_000,
+        ),
+        id="statements-of-a-currency-and-closing-balance-each",
+    ),
+    pytest.param(
+        lambda: _distinct(
+            b"<STMTRS><CURDEF>EUR<BANKACCTFROM><ACCTID>1</BANKACCTFROM>"
+            b"<LEDGERBAL><BALAMT>%d<DTASOF>20260101</LEDGERBAL></STMTRS>",
+            10_000,
+        ),
+        id="statements-of-one-account-and-a-closing-balance-each",
+    ),
+    pytest.param(
+        lambda: _distinct(
+            b"<OFX><SIGNONMSGSRSV1><SONRS><FI><ORG>%d</FI></SONRS></SIGNONMSGSRSV1>"
+            b"<CCSTMTRS><CCACCTFROM><ACCTID>1</CCACCTFROM></CCSTMTRS></OFX>",
+            7_000,
+            b"",
+        ),
+        id="bodies-of-a-card-each-of-its-own-issuer",
+    ),
+]
+
+
+@pytest.mark.parametrize("build", SCAN_FILES)
+def test_what_the_scan_keeps_to_tell_its_entries_apart_costs_a_few_times_the_file(
+    build: Callable[[], bytes],
+) -> None:
+    test_a_large_junk_file_is_refused_in_memory_proportional_to_its_size(build)
