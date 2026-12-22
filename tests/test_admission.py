@@ -1643,6 +1643,35 @@ def test_a_conflict_against_a_source_no_longer_configured_still_holds(world: Wor
     assert [h["kind"] for h in _holds(world)] == ["balance_conflict"]
 
 
+def test_each_body_of_a_refused_file_holds_its_card_under_its_own_issuer(world: World) -> None:
+    # One card number, two issuers: Liabilities:Card is issuer A's (ORG "EXAMPLE CARD"),
+    # Liabilities:Card2 issuer B's (FID 9001). Each body's card is read under the issuer
+    # of its own sign-on, never the first body's.
+    statement_source = importlib.import_module("autobook.pipeline.statement_source")
+    admitted = b.ofx(card(), org="OTHER CARD", fid="9001")  # -30.00 on 31 January
+    world.admit(admitted)
+    correction = b.Txn("C-2", "20260107", "-1.00", correct_fitid="C-1")
+    data = b.ofx(card(), org="EXAMPLE CARD", fid="1111") + b.ofx(
+        card(balance="-99.00", txns=[correction]), org="OTHER CARD", fid="9001"
+    )
+    result = world.propose(world.put(data))
+    assert result.code == 7, result.err
+    assert world.statement(data)["reason"] == "does not parse as OFX"
+    assert world.staged(data) == (0, 0)
+    a = statement_source.Identity("card", "CARD-0001", org="EXAMPLE CARD", fid="1111")
+    held = world.statement(admitted)["ofx_identity"]
+    assert (
+        held
+        == statement_source.Identity("card", "CARD-0001", org="OTHER CARD", fid="9001").text()
+    )
+    assert _raised(world, data) == [
+        ("balance_conflict", held, [checksum(admitted)]),
+        ("cash_correction", held, []),
+    ]
+    assert [h["ofx_identity"] for h in _holds(world)] == [held, held]  # none names A
+    assert a.text() not in {h["ofx_identity"] for h in _holds(world)}
+
+
 def test_an_admitted_statement_raises_no_hold(world: World) -> None:
     world.admit(JAN)
     world.admit(FEB)
