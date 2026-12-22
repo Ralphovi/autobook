@@ -611,11 +611,25 @@ reason recorded and no line staged, if:
     Like the correction markers, this is checked for every statement that
     parses, even one rejected for another reason first (an unresolved
     overlap, say); the same scan also compares such a statement's valid
-    end-of-day closing balance (as above) with every admitted end-of-day
-    closing balance where admitted statements
-    alone cover every day between them in that currency, by the pair rule
-    below (not for a periodless source, whose chained days are inferred:
-    there only the same-date comparison applies). The scan resolves the
+    end-of-day closing balance (as above), by the pair rule below, with
+    the nearest admitted end-of-day closing balance on either side where
+    admitted statements alone cover every day between them in that
+    currency (not for a periodless source, whose chained days are
+    inferred: there only the same-date comparison applies): the nearest
+    earlier one if those days are covered, else the nearest later one if
+    they are, and if the two disagree the hold names that one statement.
+    Where an admitted balance is dated on the statement's own day, the
+    same-date comparison above alone judges it, and neither side is
+    compared. That suffices, since the admitted balances covered between
+    agree among themselves: a balance that agrees with the nearest one (or
+    with the one of its own day) agrees with every admitted one covered
+    from there, and one that contradicts a further one contradicts the
+    nearest too. For a statement the call rejects, the holds of both
+    comparisons, and those of the pair rule below, are those of comparing
+    it with the statements the call finally admits, once the retry and the
+    all-or-none first call (below) have fixed them, so they do not depend
+    on where the statement sorts in the call; it keeps the reason it was
+    rejected for. The scan resolves the
     file's identity against the identities staged with admitted statements
     as well as against the configuration, so a source the configuration no
     longer maps is still held. More generally, **any two end-of-day
@@ -636,7 +650,12 @@ reason recorded and no line staged, if:
     pair and no recheck of another statement is evaluated (the scan above,
     same-date and over admitted coverage alone, still runs and holds). Otherwise every pair is evaluated, and if any fails, this statement is rejected and none of its coverage is
     kept. This runs with the balance check, for a statement no earlier
-    rule rejected, and a failing pair holds the source in the same way. A pair with an uncovered day between them is compared once
+    rule rejected, and a failing pair holds the source in the same way. For
+    a statement the call rejects, the pairs held are those that judging it
+    again against the statements the call finally admits finds failing:
+    none where a rule before the pair rule would then reject it, or where
+    no pair would then fail. The rejection names their statements, and
+    none where there are none. A pair with an uncovered day between them is compared once
     a later admission covers it, so two exports are never both admitted
     with balances their lines contradict. The rechecks and the pairs run in
     every currency this statement carries or whose days it covers, not
@@ -661,8 +680,9 @@ reason recorded and no line staged, if:
     admitted", for those not already rejected for a reason of their own,
     which they keep), and a call holding a file that is rejected without being
     attributed to exactly one source (it does not parse, its identity is
-    not configured, or it holds statements of several) starts no
-    periodless chain; a hold raised only against a
+    not configured, it holds statements of several, or it holds several
+    and would not parse if it held one, whichever of them is misshapen)
+    starts no periodless chain; a hold raised only against a
     statement this discards is discarded with it, as on a gate refusal
     (§9.3). Its
     **predecessor** is the source's admitted statement in that currency

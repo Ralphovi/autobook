@@ -10,6 +10,8 @@ is imported at module scope.
 
 from __future__ import annotations
 
+import datetime
+import importlib
 import itertools
 import json
 from typing import Any
@@ -394,6 +396,134 @@ def test_a_refused_file_is_compared_over_admitted_coverage_too(
     assert holds(world) == [conflict(rejected, rejected, FIRST_TEN)]
 
 
+# Each rejected for its own reason (a line dated before its period), whatever else is in
+# the call. EARLY_LINE states 100.00 on 15 February, LATE_LINE 90.00 on the 24th.
+EARLY_LINE = st("20260211", "20260215", "100.00", line("20260209", "-1.00"))
+LATE_LINE = st("20260221", "20260224", "90.00", line("20260219", "-1.00"))
+BEFORE_THE_PERIOD = "line dated before the period starts"
+# Admitted before FIRST_TEN, so that only 11 to 15 February lie uncovered between them.
+LAST_DAYS = st("20260216", "20260228", "91.00", line("20260225", "-4.00"))
+# Covers those days: once it is admitted, FIRST_TEN's is the balance nearest before the
+# 15th that is covered.
+MIDDLE = st("20260211", "20260220", "95.00", line("20260213", "-5.00"))
+# GAPPED misses the 11th and 12th, so it is rejected as a missing statement until UNDATED
+# (no closing balance) covers them, and admitted on the retry.
+GAPPED = st(
+    "20260213", "20260220", "94.00", line("20260213", "-5.00"), line("20260218", "-1.00")
+)
+UNDATED = st("20260211", "20260225", None, line("20260213", "-5.00"), line("20260218", "-1.00"))
+# EARLY_LINE's period and closing date, another balance. Its checksum sorts it after
+# EARLY_LINE, so in one call EARLY_LINE is judged before it is admitted.
+SAME_DAY = st("20260211", "20260215", "95.00", line("20260213", "-5.00"))
+
+
+@pytest.mark.parametrize("together", [False, True], ids=["two-calls", "one-call"])
+@pytest.mark.parametrize(
+    ("before", "admitted", "rejected", "against"),
+    [
+        # Judged in one call before NEXT_TEN is in, nothing covers the 11th to the 15th.
+        ((FIRST_TEN,), (NEXT_TEN,), EARLY_LINE, FIRST_TEN),
+        # Judged in one call before MIDDLE is in, the nearest covered balance is the later
+        # one, LAST_DAYS'; the call ends with the earlier one, FIRST_TEN's, covered.
+        ((LAST_DAYS, FIRST_TEN), (MIDDLE,), EARLY_LINE, FIRST_TEN),
+        # Compared with a statement the call admits only on its retry.
+        ((FIRST_TEN,), (GAPPED, UNDATED), LATE_LINE, GAPPED),
+        # The same-date comparison, with a balance of its own day admitted after it.
+        ((FIRST_TEN,), (SAME_DAY,), EARLY_LINE, SAME_DAY),
+    ],
+    ids=[
+        "admitted-after-it",
+        "a-nearer-one-admitted-after-it",
+        "admitted-on-the-retry",
+        "the-same-day-admitted-after-it",
+    ],
+)
+def test_the_holds_of_a_rejected_file_do_not_depend_on_where_it_sorts_in_the_call(
+    world: World,
+    before: tuple[bytes, ...],
+    admitted: tuple[bytes, ...],
+    rejected: bytes,
+    against: bytes,
+    together: bool,
+) -> None:
+    assert checksum(EARLY_LINE) < checksum(SAME_DAY)  # the one call's order on one day
+    for data in before:
+        world.admit(data)
+    if together:
+        expected = [BEFORE_THE_PERIOD, *(None for _ in admitted)]
+        assert reasons(world, rejected, *admitted) == expected
+    else:
+        assert reasons(world, *admitted) == [None for _ in admitted]
+        assert reasons(world, rejected) == [BEFORE_THE_PERIOD]
+    # In both: one hold, raised by the rejected file, against what the call ends with (and
+    # against no balance it was compared with on the way).
+    assert holds(world) == [conflict(rejected, rejected, against)]
+
+
+# In January, without lines: OPENS states 100.00 on the 10th, CLOSES 80.00 on the 31st,
+# and UNSTATED covers the 16th to the 20th without a balance. UNRECONCILED (the 11th to
+# the 15th, 100.00) completes their coverage: judged against them alone, the pair rule
+# rejects it, its balance and CLOSES' failing.
+OPENS = st("20260101", "20260110", "100.00")
+UNSTATED = st("20260116", "20260120", None)
+CLOSES = st("20260121", "20260131", "80.00")
+UNRECONCILED = st("20260111", "20260115", "100.00")
+# Each admitted after UNRECONCILED in one call, and changing what it is judged against:
+# BRIDGE agrees with CLOSES, so the pair that fails is UNRECONCILED's balance and BRIDGE's;
+# ITS_DAY states 80.00 on UNRECONCILED's closing date, after a line of -20.00 (its
+# checksum sorts it after UNRECONCILED); SPANNING covers the 11th to the 20th, with a line
+# on the 14th that UNRECONCILED lacks.
+BRIDGE = st("20260116", "20260120", "80.00")
+ITS_DAY = st("20260111", "20260115", "80.00", line("20260113", "-20.00"))
+SPANNING = st("20260111", "20260120", "80.00", line("20260114", "-20.00"))
+
+
+@pytest.mark.parametrize("together", [False, True], ids=["two-calls", "one-call"])
+@pytest.mark.parametrize(
+    ("admitted", "alone", "named", "against"),
+    [
+        # Judged once BRIDGE is in, the pair rule rejects it, against BRIDGE.
+        (BRIDGE, DOES_NOT_RECONCILE, BRIDGE, BRIDGE),
+        # Judged once ITS_DAY is in, the same-date comparison rejects it before the pair
+        # rule, against ITS_DAY.
+        (ITS_DAY, CONFLICTING, None, ITS_DAY),
+        # Judged once SPANNING is in, the overlap rule rejects it before the pair rule; the
+        # scan holds it against OPENS, now covered up to its balance.
+        (SPANNING, OVERLAPS, None, OPENS),
+    ],
+    ids=["the-pair-rule", "the-same-date-comparison-first", "the-overlap-rule-first"],
+)
+def test_a_pair_rule_rejection_names_only_what_the_call_ends_holding_it_against(
+    world: World,
+    admitted: bytes,
+    alone: str,
+    named: bytes | None,
+    against: bytes,
+    together: bool,
+) -> None:
+    assert checksum(UNRECONCILED) < checksum(ITS_DAY)  # the one call's order on one day
+    for data in (CLOSES, UNSTATED, OPENS):
+        world.admit(data)
+    if together:
+        # Judged before `admitted` is in, it keeps that reason: the pair rule's, against
+        # CLOSES. Its holds are those of what the call ends with.
+        result = world.propose(world.put(UNRECONCILED), world.put(admitted))
+        reason = DOES_NOT_RECONCILE
+    else:
+        world.admit(admitted)
+        result = world.propose(world.put(UNRECONCILED))
+        reason = alone
+    assert result.code == 7
+    assert world.statement(UNRECONCILED)["reason"] == reason
+    assert world.statement(admitted)["status"] == "admitted"
+    # The rejection names the statements of the pairs held, and none where there are none:
+    # never CLOSES, which it is not held against.
+    shown = reason if named is None else f"{reason} (statement {checksum(named)})"
+    assert f"error: file 1: rejected: {shown}\n" in result.err
+    assert checksum(CLOSES) not in result.err
+    assert holds(world) == [conflict(UNRECONCILED, UNRECONCILED, against)]
+
+
 def test_a_periodless_source_has_only_the_same_date_comparison(world: World) -> None:
     first = old(("20260205", "-10.00"), closes="20260210", balance="100.00")
     second = old(
@@ -467,6 +597,45 @@ def test_a_line_in_another_currency_is_not_in_this_currencys_sum(world: World) -
     e2 = eur("02", "28", "90.00", line("20260210", "-10.00"), dollars)
     assert reasons(world, e2) == [None]
     assert recorded(world, e2) == passed(e1, 10000)
+
+
+def test_a_currency_a_statement_only_observes_covers_no_day_and_adds_no_line(
+    world: World,
+) -> None:
+    u1 = usd("01", "31", "500.00")
+    # February is covered in EUR only. Its line in USD only observes the currency: the EUR
+    # statement covers no USD day, and adds no line to the USD sum.
+    dollars = b.Txn("L-USD", "20260215", "-7.00", currency="USD")
+    e2 = eur("02", "28", "90.00", line("20260210", "-10.00"), dollars)
+    u3 = usd("03", "31", "488.00", line("20260310", "-5.00"))
+    for data in (u3, u1, e2):
+        world.admit(data)
+    assert recorded(world, e2) == NO_PREDECESSOR
+    assert recorded(world, u3) == UNCOVERED
+    assert holds(world) == []
+    # The USD sum from January's balance to March's, over the statements the calls left
+    # in the store, though not every day between is covered: March's line only, without
+    # February's. No check reads a sum across a day not covered, so it is read here.
+    staging = importlib.import_module("autobook.staging")
+    admission = importlib.import_module("autobook.pipeline.admission")
+    store = staging.open_current(world.store)
+    assert store is not None
+    try:
+        source = world.statement(e2)["source_account"]
+        parts = admission._parts(store.admitted(source), store.staged_lines(source))
+    finally:
+        store.close()
+    view = admission._views(parts)["USD"]
+    january, march = (datetime.date(2026, month, 31).toordinal() for month in (1, 3))
+    assert not view.covered(january, march)
+    assert view.total(january, march) == -500
+    # A USD February must carry the line itself; then it is in the USD sum, once, though
+    # two admitted statements hold it: 500.00 - 7.00, then 493.00 - 5.00.
+    u2 = usd("02", "28", "493.00", dollars)
+    assert reasons(world, u2) == [None]
+    assert recorded(world, u2) == passed(u1, 50000)
+    assert recorded(world, u3) == passed(u2, 49300)
+    assert holds(world) == []
 
 
 # --- 4. a periodless source -------------------------------------------------------------------
@@ -592,28 +761,53 @@ def test_the_first_call_drops_the_holds_raised_only_against_what_it_discards(
     ]
 
 
+SEVERAL = "holds more than one statement"
+# A record's CURRENCY that names a currency, and one that names none.
+NAMED = "<CURRENCY>\n<CURRATE>0.92</CURRATE>\n<CURSYM>EUR</CURSYM>\n</CURRENCY>\n"
+NAMELESS = "<CURRENCY>\n<CURRATE>0.92</CURRATE>\n</CURRENCY>\n"
+
+
+def jan_with(currency: str) -> str:
+    """The regular source's January as a statement's text, its first record holding
+    ``currency`` as written."""
+    return b.statement(base.jan()).replace("</STMTTRN>", f"{currency}</STMTTRN>", 1)
+
+
 @pytest.mark.parametrize(
-    "stray",
+    ("stray", "reason"),
     [
-        b"this is not an OFX file",
-        base.file_of(base.jan(acctid="ACCT-9999")),
-        base.file_of(base.jan(), base.jan(**OLD)),
+        (b"this is not an OFX file", "does not parse as OFX"),
+        (base.file_of(base.jan(acctid="ACCT-9999")), "account identity is not configured"),
+        (base.file_of(base.jan(), base.jan(**OLD)), SEVERAL),
         # A configured cash statement beside an investment statement no source maps.
-        base.file_of(base.jan(), b.investment_statement()),
+        (base.file_of(base.jan(), b.investment_statement()), SEVERAL),
+        # Two statements of the regular source, the first with its CURDEF written twice:
+        # refused for holding several, it would not parse if it held one.
+        (
+            base.file_of(base.jan(), base.jan()).replace(
+                b"<CURDEF>EUR", b"<CURDEF>EUR<CURDEF>EUR", 1
+            ),
+            SEVERAL,
+        ),
+        # The same, misshapen in the second statement, which is not the one the reader
+        # keeps: a record's CURRENCY there names no currency.
+        (base.file_of(base.jan(), jan_with(NAMELESS)), SEVERAL),
     ],
     ids=[
         "does-not-parse",
         "not-configured",
         "statements-of-several-sources",
         "with-an-investment-statement",
+        "several-statements-one-malformed",
+        "several-statements-a-later-one-malformed",
     ],
 )
 def test_a_file_attributed_to_no_single_source_starts_no_periodless_chain(
-    world: World, stray: bytes
+    world: World, stray: bytes, reason: str
 ) -> None:
     first, second = reasons(world, P1, stray)
     assert first == MISSING
-    assert second is not None
+    assert second == reason
     assert world.staged(P1) == (0, 0)
     assert world.query("SELECT * FROM statement_lines") == []
     # A chain already started is not held back by it.
@@ -626,6 +820,15 @@ def test_a_rejected_file_of_another_source_does_not_stop_a_periodless_chain(
 ) -> None:
     bad = base.file_of(base.jan(txns=[line("20251231", "-1.00")]))
     assert reasons(world, P1, bad) == [None, "line dated before the period starts"]
+
+
+def test_several_well_formed_statements_of_another_source_do_not_stop_a_periodless_chain(
+    world: World,
+) -> None:
+    # Two statements of the regular source, a record's CURRENCY in the second naming one:
+    # refused for holding several, the file is attributed to that source all the same.
+    several = base.file_of(base.jan(), jan_with(NAMED))
+    assert reasons(world, P1, several) == [None, SEVERAL]
 
 
 def _setting(world: World, old_text: str, new_text: str) -> None:
