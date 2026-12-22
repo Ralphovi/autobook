@@ -14,6 +14,7 @@ without them each test fails on its own instead of the module failing to collect
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import decimal
 import json
@@ -1011,7 +1012,6 @@ def _list_body(*rows: dict[str, Any]) -> str:
             ),
             "bills",
         ),
-        ("/metadata/", json.dumps({"original_filename": TITLE}), "bills"),
         ("/history/", json.dumps([{"timestamp": CONTENT, "actor": None}]), "history"),
         ("/api/documents/", json.dumps({"count": TITLE}), "probe"),
     ],
@@ -1023,7 +1023,6 @@ def _list_body(*rows: dict[str, Any]) -> str:
         "name-lookup",
         "custom-field",
         "document-list",
-        "document-metadata",
         "document-history",
         "document-count",
     ],
@@ -1052,6 +1051,152 @@ def test_an_answer_that_is_not_v10_chains_to_nothing(
     assert type(raised.value) is PaperlessError
     assert "v10 shape" in str(raised.value)
     _assert_leaks_nothing(raised.value, caplog)
+
+
+ONE_METADATA = f"/api/documents/{world.BILL_MARKET.id}/metadata/"
+# Answers to it that are JSON but give no usable checksum. What paperless sends along in
+# them may not be repeated anywhere.
+MALFORMED_METADATA = {
+    "array": [TITLE, CONTENT],
+    "string": TITLE,
+    "missing": {"original_filename": TITLE},
+    **{
+        name: {"original_checksum": value, "original_filename": TITLE}
+        for name, value in (("null", None), ("empty", ""), ("number", 42))
+    },
+}
+USABLE_METADATA = {"original_checksum": "3" * 64, "original_filename": TITLE}
+# Answers to it with status 200 that cannot be read as JSON.
+UNREADABLE_METADATA = {
+    "proxy-page": f"<html>{TITLE} {CONTENT} {TOKEN}</html>".encode(),
+    "empty": b"",
+    "nested-too-deeply": TOO_DEEP,
+    "cut-short": json.dumps(USABLE_METADATA).encode()[:-1],
+    "not-text": json.dumps(USABLE_METADATA).encode() + b"\x80",
+    # With constants that JSON does not have, though `json.loads` takes them.
+    **{
+        name: json.dumps(USABLE_METADATA | {"size": float(value)}).encode()
+        for name, value in (("nan", "nan"), ("infinity", "inf"), ("minus-infinity", "-inf"))
+    },
+}
+
+
+def _without(bills: tuple[Any, ...], number: int) -> list[Any]:
+    return [bill for bill in bills if bill.document_id != number]
+
+
+def _skips(malformed: int) -> dict[Any, int]:
+    """The skips of the planted totals, and ``malformed`` documents skipped for metadata."""
+    from autobook.pipeline.paperless import SkipReason
+
+    totals = {SkipReason(reason): count for reason, count in world.EXPECTED_SKIPS.items()}
+    return totals | {SkipReason("malformed_metadata"): malformed}
+
+
+@pytest.mark.parametrize("answer", MALFORMED_METADATA.values(), ids=MALFORMED_METADATA.keys())
+def test_a_document_with_malformed_metadata_is_skipped_and_counted(
+    server: Loopback, answer: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    server.override = lambda request: (
+        _json_reply(answer) if request.path == ONE_METADATA else None
+    )
+
+    result = _bills(_client(server.url))
+
+    assert list(result.bills) == _without(_expected_bills(), world.BILL_MARKET.id)
+    assert result.skipped == _skips(malformed=1)
+    said = repr(result) + caplog.text + repr([record.__dict__ for record in caplog.records])
+    for forbidden in FORBIDDEN:
+        assert forbidden not in said
+
+
+def test_each_document_with_malformed_metadata_is_counted_once(server: Loopback) -> None:
+    # Document 20 has no usable total either, and is counted for that alone.
+    malformed = {f"/api/documents/{number}/metadata/" for number in (3, 10, 20)}
+    server.override = lambda request: _json_reply({}) if request.path in malformed else None
+
+    result = _bills(_client(server.url))
+
+    assert [bill.document_id for bill in result.bills] == [4, 5, 6, 7]
+    assert result.skipped == _skips(malformed=2)
+
+
+@pytest.mark.parametrize("body", UNREADABLE_METADATA.values(), ids=UNREADABLE_METADATA.keys())
+def test_metadata_that_cannot_be_read_as_json_stops_the_read(
+    server: Loopback, body: bytes, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Not skipped, though it is one document's: it may be a proxy's page, which comes for
+    every document, and a read that skipped them all would look like a success."""
+    from autobook.pipeline.paperless import PaperlessError
+
+    caplog.set_level(logging.DEBUG)
+    server.override = lambda request: Reply(body=body) if request.path == ONE_METADATA else None
+
+    with pytest.raises(PaperlessError) as raised:
+        _bills(_client(server.url))
+
+    assert type(raised.value) is PaperlessError
+    assert "v10 shape" in str(raised.value)
+    assert [r.path for r in server.requests][-1] == ONE_METADATA
+    _assert_leaks_nothing(raised.value, caplog)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        Reply(raw=b""),
+        Reply(raw=f"{TITLE} {CONTENT} {TOKEN} is not a status line\r\n\r\n".encode()),
+        Reply(raw=f"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n{TITLE}".encode()),
+        Reply(delay=3.0),
+    ],
+    ids=["closed", "not-http", "breaks-off", "timeout"],
+)
+def test_no_answer_for_one_document_s_metadata_stops_the_read(
+    server: Loopback, broken: Reply, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Not that document's fault: paperless was not heard, so nothing is skipped."""
+    from autobook.pipeline.paperless import PaperlessUnreachableError
+
+    caplog.set_level(logging.DEBUG)
+    server.override = lambda request: broken if request.path == ONE_METADATA else None
+
+    with pytest.raises(PaperlessUnreachableError) as raised:
+        _bills(_client(server.url, timeout=1.0))
+
+    assert [r.path for r in server.requests][-1] == ONE_METADATA
+    _assert_leaks_nothing(raised.value, caplog)
+
+
+def test_the_fake_skips_a_document_with_malformed_metadata() -> None:
+    from autobook.pipeline.paperless import SkipReason
+    from tests.fakes.paperless import FakePaperless
+
+    others = (
+        world.BILL_ENERGY,
+        world.BILL_ENERGY_DUP,
+        world.BILL_NO_CORR,
+        world.CREDIT_NOTE,
+        world.BILL_USD,
+    )
+    broken = dataclasses.replace(world.BILL_MARKET, original_checksum="")
+
+    result = _bills(FakePaperless((broken, *others)))
+
+    assert list(result.bills) == _without(_expected_bills(), world.BILL_MARKET.id)
+    assert result.skipped == {SkipReason("malformed_metadata"): 1}
+
+    # A document whose total is unusable too is counted once, under the total's reason:
+    # the client never asks for its metadata.
+    no_total = dataclasses.replace(broken, id=20, amounts={})
+
+    both = _bills(FakePaperless((broken, no_total, *others)))
+
+    assert both.bills == result.bills
+    assert both.skipped == {
+        SkipReason("malformed_metadata"): 1,
+        SkipReason("missing_total"): 1,
+    }
 
 
 def test_a_list_that_changes_while_it_is_read_loses_no_bill(server: Loopback) -> None:

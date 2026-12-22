@@ -605,6 +605,9 @@ the Secret Service (section 8.8) and paperless asked. The window, the currency, 
 names and the field name have no default either. A refused input, a secret error, a
 paperless error (unreachable, refused, audit log disabled, a name it does not show, an
 answer not understood) gives a one-line message on stderr, exit code 2 and no report.
+A `/metadata/` answer that is not JSON, such as a proxy's page with status 200, is such an
+error. One that is JSON without a usable checksum is not: that document is skipped and
+counted in the report's `documents.skipped`.
 The message names the kind of error and at most the setting it was raised at, never a
 value, the token or the URL. Exit code 2 is provisional for these, as for every refusal
 of this module; the codes of proposal 0005 §4.3 are not implemented here. A missing
