@@ -3,6 +3,8 @@
 #
 # The package maps no account to it; the user's accounts.toml does. Format, override
 # and version rules: docs/design/architecture/05-building-block-view.md, section 5.2.
+# For an export that separates its fields, `sepa-separated` handles the same tags and
+# keeps a value word such as ARABIC+ whole. A change to the tag set belongs in both files.
 #
 # The full tag set:
 #   EREF+ KREF+ MREF+ CRED+ DEBT+ COAM+ OAMT+ SVWZ+ ABWA+ ABWE+ IBAN+ BIC+ BREF+ RREF+ PURP+
