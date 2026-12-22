@@ -2644,7 +2644,7 @@ def test_the_store_is_private(world: World) -> None:
     assert stat.S_IMODE(world.store.stat().st_mode) == 0o600
 
 
-@pytest.mark.parametrize("version", [0, 5, 99])
+@pytest.mark.parametrize("version", [0, 6, 99])
 def test_a_store_with_another_schema_version_is_refused(world: World, version: int) -> None:
     world.admit(JAN)
     db = sqlite3.connect(world.store)
@@ -2657,9 +2657,9 @@ def test_a_store_with_another_schema_version_is_refused(world: World, version: i
     assert world.snapshot() == before
 
 
-def test_a_new_store_has_schema_version_4(world: World) -> None:
+def test_a_new_store_has_schema_version_5(world: World) -> None:
     world.admit(JAN)
-    assert world.query("PRAGMA user_version") == [{"user_version": 4}]
+    assert world.query("PRAGMA user_version") == [{"user_version": 5}]
 
 
 @pytest.mark.parametrize("mode", [0o640, 0o604, 0o644, 0o660])

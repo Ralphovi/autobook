@@ -300,8 +300,8 @@ class World(test_decide.World):
         return int(self.sql("PRAGMA user_version")[0]["user_version"])
 
     def downgrade(self, version: int) -> None:
-        """The store as version 3 or 2 left it: what version 4 added taken out."""
-        statements = ["DROP TABLE rule_corrections"]
+        """The store as version 3 or 2 left it: what versions 4 and 5 added taken out."""
+        statements = ["DROP TABLE rule_corrections", "DROP TABLE owned_file"]
         if version == 3:
             statements += [
                 "ALTER TABLE rule_acceptances DROP COLUMN corrections_baseline",
@@ -1218,7 +1218,7 @@ def test_rules_accept_upgrades_an_older_store_in_the_commit_of_its_record(
     assert (world.snapshot(), world.version()) == (before, version)
     world.accepted(_edited(text, status="a"))
 
-    assert world.version() == 4
+    assert world.version() == 5
     (record,) = world.acceptances()
     assert (record["corrections_baseline"], record["suspended"]) == (0, 0)
 
