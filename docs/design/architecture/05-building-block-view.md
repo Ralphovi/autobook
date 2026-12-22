@@ -656,7 +656,7 @@ runs of whitespace to one space and strip both ends. The token may be empty when
 the memo is all noise. The raw memo is never changed or discarded: it is returned in
 `NormalisedMemo.raw_memo` and stays the stored form in the corpus.
 
-Two profiles ship in the package, in `src/autobook/pipeline/profiles/`:
+Three profiles ship in the package, in `src/autobook/pipeline/profiles/`:
 
 - `default` strips noise in general form, in this order: the `SAGT DANKE`
   boilerplate; card fragments (`KARTE <digits>`); reference fragments
@@ -688,6 +688,22 @@ Two profiles ship in the package, in `src/autobook/pipeline/profiles/`:
 | `SVWZ+`, `CRED+`, `ABWA+`, `ABWE+` | The tag is removed and the value kept; the `default` rules then clean it | They tell merchants apart: the purpose text, the creditor ID (a registered business identifier, allowed in shareable data by section 8.5), the ultimate debtor and the ultimate creditor (the real payee when a provider pays on a merchant's behalf) |
 | `EREF+`, `KREF+`, `MREF+`, `DEBT+`, `COAM+`, `OAMT+`, `IBAN+`, `BIC+`, `BREF+`, `RREF+`, `PURP+` | The tag and its value are removed, up to the next tag of the set or the end | References and amounts change from one payment to the next. An IBAN must never reach the model adapter (section 8.5) and may belong to a person, and so may the originator ID after `DEBT+`. A BIC names a bank, not a merchant |
 
+- `sepa-separated` extends `default` and handles the same tags the same way, for an
+  export that separates its fields. A tag starts only where no letter or digit stands
+  right before it, so `SVWZ+ARABIC+ KAFFEE` gives `ARABIC+ KAFFEE`. A tag after a
+  space, a line break or punctuation (`BEISPIELMARKT/IBAN+…`) is still found, and line
+  breaks may split it as under `sepa`. One rule protects an account mapped to this
+  profile by mistake, whose export glues its fields: `IBAN+` and `DEBT+` are also
+  found glued to the text before them when their value starts like an IBAN (two
+  letters, then two digits, with white space allowed before and between them). The
+  tag and its whole value are then removed, up to the next tag of the set, glued or
+  not, or the end, and that tag is handled by its own role.
+
+Choose between `sepa` and `sepa-separated` per source account, in `accounts.toml`,
+by what the account's export does. Use `sepa-separated` only if the export never puts
+a tag directly after a letter or a digit. If it does (`EREF+NOTPROVIDEDSVWZ+…`), or
+you do not know, use `sepa`. Autobook does not guess this from the memo.
+
 Known limit, on purpose: a value kept from `ABWA+`/`ABWE+`, and the `SVWZ+` text,
 can be a person's name, and an IBAN the sender typed into the `SVWZ+` text is not
 removed (a rule for any IBAN-shaped text would also remove creditor IDs, which have
@@ -700,14 +716,20 @@ Current limits of the package profiles:
   is not recognised. It does not end the value before it, and after a kept value its
   own value stays in the token, even an IBAN. So the producer must keep such a tag
   whole.
-- Because a tag is found with no word boundary in front, a word that ends in a tag's
-  letters and is followed by `+` is read as that tag: `ARABIC+` leaves `ARA`. Since
-  line breaks may split a tag, the same happens across a wrapped value: a line that
-  ends in the first letters of a tag (`…IB`, `…SV`), followed by a line that starts
-  with the rest of that tag and `+` (`AN+`, `WZ+`), is read as the tag and ends the
-  value. This matching problem is open, tracked in Ralphovi/autobook#183. It is to
-  be solved by a different approach, not by anchoring tags, which would miss glued
-  fields.
+- `sepa` finds a tag with no word boundary in front, so a word that ends in a tag's
+  letters and is followed by `+` is read as that tag: `ARABIC+` leaves `ARA`. An
+  account whose export separates its fields avoids this with `sepa-separated`.
+- `sepa-separated` does not split a glued field. Its merchant can be lost
+  (`EREF+NOTPROVIDEDSVWZ+BEISPIELMARKT` gives an empty token), and a glued value
+  stays in the token unless it follows `IBAN+` or `DEBT+` and starts like an IBAN, so
+  a malformed account number can stay. A word that ends in `IBAN` or `DEBT`, followed
+  by `+` and text that starts like an IBAN, is read as the tag.
+- Under both, line breaks may split a tag, so a word broken across lines right before
+  a tag's letters (`ARA`, line break, `BIC+`) is still read as the tag. So is a tag
+  made up by the wrap itself: a line that ends in the first letters of a tag (`…IB`,
+  `…SV`), followed by a line that starts with the rest of that tag and `+` (`AN+`,
+  `WZ+`). `sepa-separated` reads it as the tag only where no letter or digit stands
+  right before those first letters, or under its `IBAN+`/`DEBT+` rule above.
 - A numeric name joined by punctuation other than `&` (`24/7`), or by `&` with
   spaces around it (`1 & 1`), is still erased. Conversely, digits joined by `&`
   cannot be told apart from a pair of references, so `BEISPIELMARKT 4711&0815`
