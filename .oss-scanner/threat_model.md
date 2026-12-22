@@ -48,25 +48,36 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   stages from an admitted statement to an approved row. It stages proposals in SQLite
   (or PostgreSQL; proposal 0005 §11).
   - The **staging store** (`src/autobook/staging.py`) is built in part (#160, #31):
-    SQLite at schema version 4, with every table and column of proposal 0005 §11 and the
-    records of the mined rules: the acceptances and rejections `rules accept` writes, and
-    the count of corrections review recorded against each rule, which `decide` writes in
-    the transaction of the decision (version 4). Of the section 11 tables only
-    `statements`, `statement_lines`, `proposals` and `correction_holds` are written, by
-    admission (a proposal is staged `pending`, with the line's facts and an `AB-` ULID);
-    `reviews`, by `review-file`; and the decision columns of `proposals` (`status`,
-    `approved_account`, `approved_splits`, `human_correction`, `revision`,
-    `matched_entry`, `match_source`, `applied_entry`), by `decide` (#194, *Review file*,
-    below); the others are empty. An older store (version 1 to 3) is upgraded in place,
-    additively, in one transaction when `propose` or `review-file` opens it, or by `rules
-    accept` in the transaction of its records; `decide` opens the store
-    as it is and never creates or upgrades one, so a refused file leaves it
+    SQLite at schema version 5, with every table and column of proposal 0005 §11, the
+    owned file the store belongs to, and the records of the mined rules: the acceptances
+    and rejections `rules accept` writes, and the count of corrections review recorded
+    against each rule, which `decide` writes in the transaction of the decision (version
+    4). Of the section 11 tables only `statements`, `statement_lines`, `proposals` and
+    `correction_holds` are written, by admission (a proposal is staged `pending`, with the
+    line's facts and an `AB-` ULID); `reviews`, by `review-file`; and the decision columns
+    of `proposals` (`status`, `approved_account`, `approved_splits`, `human_correction`,
+    `revision`, `matched_entry`, `match_source`, `applied_entry`), by `decide` (#194,
+    *Review file*, below); the others are empty. An older store (version 1 to 4) is
+    upgraded in place, additively, in one transaction when `propose` or `review-file`
+    opens it, or by `rules accept` in the transaction of its records; `decide` opens the
+    store as it is and never creates or upgrades one, so a refused file leaves it
     byte-identical. On a store older than version 4 it refuses (exit 2, `--check` too) a
-    decision that would record a correction against a rule, which it could not count. It
-    is private (directory 0700, file 0600; a store
-    with wider permissions, another owner or an unknown schema version is refused), and
-    one `propose` call is one `BEGIN IMMEDIATE` transaction, committed once or not at
-    all (*Statement admission*, below); a `review-file` or `decide` call is one too.
+    decision that would record a correction against a rule, which it could not count.
+    There is one default store per user, whatever ledger the configuration names, so the
+    first `propose` that commits binds it to the configuration's owned file (version 5:
+    `owned_file`, the parent directory resolved plus the file name, as bytes), and
+    `propose` and `decide` refuse a configuration naming another with exit 2, before any
+    row is read or written. This is the interim until `autobook init` (#38) binds by the
+    store's UUID. Limits: the first `propose` decides, and a store that already mixes two
+    ledgers is not detected; a moved owned file is refused until the configuration points
+    at the old path again; two stores used for one owned file are not detected (#38); an
+    owned path that is itself a symbolic link is known by the link's own path, so pointing
+    it elsewhere is not noticed (#110); `decide` on a store not yet bound checks nothing;
+    `review-file`, `rules accept` and `trial mine` read no configuration and use whichever
+    store `XDG_DATA_HOME` selects. It is private (directory 0700, file 0600; a store with
+    wider permissions, another owner or an unknown schema version is refused), and one
+    `propose` call is one `BEGIN IMMEDIATE` transaction, committed once or not at all
+    (*Statement admission*, below); a `review-file` or `decide` call is one too.
     PostgreSQL, and what apply, undo and the journal do with the store (`applied`,
     claims the loaded ledger decides, pre-images), are designed only: their columns and
     tables exist, and nothing writes them.

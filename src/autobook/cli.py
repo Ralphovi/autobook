@@ -437,6 +437,9 @@ def _admit(
         # begun before the first staging read, committed once at the end. Whatever raises
         # inside, the ledger that does not load included, leaves the store as it was.
         with store.transaction():
+            # Before the ledger is loaded and any row is read: a store of another owned
+            # file is refused, and an unbound one is bound if the call commits.
+            store.bind_owned_file(config.owned)
             coa, _ = _read_ledger(config.main, [source.account for source in config.sources])
             outcomes = admission.admit_statements(store, config, coa, handed)
         for outcome in outcomes:
@@ -529,7 +532,7 @@ def _decide_handed(  # noqa: PLR0911 - one per refusal
         except handback.RefusedError as exc:
             return _fail(str(exc), _EXIT_REVIEW_FILE)
         try:
-            notices = _decided(data, coa, check=args.check)
+            notices = _decided(data, coa, config.owned, check=args.check)
         except review_parser.StaleReviewError as exc:
             return _fail(str(exc), _EXIT_GATE)
         except review_parser.ReviewFileError as exc:
@@ -548,8 +551,9 @@ def _decide_handed(  # noqa: PLR0911 - one per refusal
     return 0
 
 
-def _decided(data: bytes, coa: CoaContract, *, check: bool) -> list[str]:
-    """Record the decisions of the saved file ``data``; what to tell the user."""
+def _decided(data: bytes, coa: CoaContract, owned: Path, *, check: bool) -> list[str]:
+    """Record the decisions of the saved file ``data``, in the store of the owned file
+    ``owned``; what to tell the user."""
     # The file's framing and header first, so that staging is not even opened for a file
     # refused on them.
     review_parser.read_review_id(data)
@@ -562,6 +566,7 @@ def _decided(data: bytes, coa: CoaContract, *, check: bool) -> list[str]:
         # `propose`'s stopgap until the writer lock of #38: BEGIN IMMEDIATE before the
         # first staging read, one commit at the end.
         with store.transaction():
+            store.check_owned_file(owned)  # never binds: only `propose` does
             return decide.decide(store, data, coa, check=check)
     finally:
         store.close()
