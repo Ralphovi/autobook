@@ -596,11 +596,12 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   refused if its owner, mode, size, modification or change time differ or the path, not
   followed, no longer names the same device and inode. Anything refused, including a file
   whose check cannot be made (an `lstat`, open, ACL or type lookup that fails), exits 5
-  with the reason, never parsed and never quoted; only a path with no file at all is
-  exit 2. Tested in `tests/test_review_file_privacy.py`. The writer lock that §12 holds
-  between the check and the read is not built (#38): until it is, nothing serialises the
-  two steps against another `decide`. Where the driver keeps the file is the driver's
-  duty (chapter 14 §14.5).
+  with the reason, never parsed and never quoted. The one exception is a first `lstat`
+  that fails with `ENOENT`, `ENOTDIR` or `ENAMETOOLONG`: that counts as no file handed
+  back, and is exit 2. Tested in `tests/test_review_file_privacy.py`. The writer lock that
+  §12 holds between the check and the read is not built (#38): until it is, nothing
+  serialises the two steps against another `decide`. Where the driver keeps the file is
+  the driver's duty (chapter 14 §14.5).
 - **Ledger package** (`book/`; the only code that imports `beancount`): two parts.
   - The **reader** (`book/reader`, built; `autobook export` in `cli.py`, built) loads
     the ledger and never writes: it emits the chart of accounts, the corpus and
