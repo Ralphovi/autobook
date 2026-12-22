@@ -558,7 +558,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     the ledger and never writes: it emits the chart of accounts, the corpus and
     `existing`, whose IDs, candidates and `settlement` section carry ledger payee and
     narration to the pipeline, in process, and hashes every file it loaded. It calls
-    Beancount's uncached loader, so no pickle cache is read, written or removed. Before
+    Beancount's uncached loader, so its own load reads, writes and removes no pickle
+    cache; a plugin that calls `loader.load_file` itself can still use Beancount's cache
+    for that second ledger, an accepted risk (chapter 14 §14.4). Before
     the load it reads every file the load will parse, once, and refuses an encrypted
     file, anything but a regular file (from a `stat`, before it is opened), one file
     reached under two names, `insert_pythonpath` outside the main file, and
