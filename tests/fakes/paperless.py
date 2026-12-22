@@ -1,8 +1,9 @@
 """An in-memory `PaperlessReader` over synthetic documents. No network.
 
 It keeps the live client's contract: the same filtering with inclusive date bounds,
-the same skip reasons (it parses totals with the client's own `parse_total`), history
-and probe semantics, and the same errors. `tests/fakes/paperless_contract.py` holds the
+the same skip reasons (it parses totals with the client's own `parse_total`; a document
+whose `original_checksum` is empty stands for one with malformed metadata), history and
+probe semantics, and the same errors. `tests/fakes/paperless_contract.py` holds the
 assertions both are checked against.
 """
 
@@ -75,6 +76,10 @@ class FakePaperless:
             total = parse_total(document.amounts.get(field_name))
             if isinstance(total, SkipReason):
                 skipped[total] += 1
+                continue
+            if not document.original_checksum:
+                # By value: the module still imports where the reason does not exist.
+                skipped[SkipReason("malformed_metadata")] += 1
                 continue
             bills.append(
                 Bill(

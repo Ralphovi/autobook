@@ -96,6 +96,8 @@ from autobook.pipeline.bill_matcher import (
     BankRow,
     BillMatchError,
     MatchConfig,
+    forms_in_range,
+    match_bills,
     read_and_match_bills,
 )
 from autobook.pipeline.classifier import (
@@ -727,8 +729,11 @@ def linkage(
     bills paired in earlier months are already linked. The kNN is tested as
     :func:`backtest` tests it, on every month after the first.
 
-    The skip counts and the number of duplicates come from one further read over the
-    range of all rows, so a document that two months' ranges both hold is counted once.
+    The bills are read once, for the range of all rows, and every month is matched on
+    what that read returned. The skip counts come from the same read, so a document that a
+    month lacks because it was skipped is always counted, and not once per month. A
+    counted document can still be matched: one retyped between the read's two queries can
+    be skipped by one and returned by the other.
 
     Raises :class:`BillMatchError` or :class:`KnnError` for a parameter it refuses, before
     ``reader`` is asked anything. Errors of the reader propagate unchanged.
@@ -770,9 +775,10 @@ def linkage(
     abstained = 0
     split = dict.fromkeys(("no_correspondent", "no_earlier_pair", "agrees", "disagrees"), 0)
     for month, positions in by_month.items():
-        batch = read_and_match_bills(
-            reader,
-            [bank_rows[position] for position in positions],
+        month_rows = [bank_rows[position] for position in positions]
+        batch = match_bills(
+            month_rows,
+            forms_in_range(month_rows, survey.forms, config=config),
             config=config,
             already_linked=linked,
         )
