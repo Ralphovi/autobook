@@ -809,7 +809,8 @@ and the link is recorded in staging only.
 | Function | Does |
 |----------|------|
 | `match_bills(rows, forms, config=, already_linked=)` | Pure, no I/O. Pairs the batch's rows with its bills, each given with its kind, and returns one `BillMatch` per row, in the order of the rows: the row's key, `doc_match`, `doc_id` and `doc_candidates`, and nothing else. Also returns `duplicates_dropped`, `conflicts` and `bills` (below) |
-| `read_and_match_bills(reader, rows, config=, already_linked=)` | Reads the batch's bills through a `PaperlessReader` and calls `match_bills`. Returns the same, and `skipped`: the reader's skip counts, summed over both queries |
+| `read_and_match_bills(reader, rows, config=, already_linked=)` | Reads the batch's bills through a `PaperlessReader` and calls `match_bills`. Returns the same, and `skipped`: the reader's skip counts, summed over both queries, and `forms`: every bill the two queries returned, with its kind |
+| `forms_in_range(rows, forms, config=)` | Pure, no I/O. Of the `forms` read for a batch, those that a read for some of its rows alone would have returned, so that parts of a batch can be matched on one read |
 
 Its inputs:
 
@@ -832,8 +833,14 @@ bill types, then once for the credit-note types, each for the documents created 
 the earliest posting date minus `after_days` to the latest plus `before_days` (both
 ends included, clamped to the calendar). With no credit-note type there is no second
 query. A bill's kind (bill or credit note) is the query that returned it: a `Bill`
-carries its type's ID, not its name. An empty batch asks nothing. An error from the reader propagates unchanged; no document aborts the
-batch.
+carries its type's ID, not its name. An empty batch asks nothing. An error from the
+reader propagates unchanged and stops the batch. A document whose total is not usable,
+or whose metadata is JSON without a usable checksum, is no error: the reader skips that
+document and counts it (*The paperless client*). Every other failure is an error, even
+where a single document causes it: a malformed row for it in the document list, which
+cannot be checked against the query; a status other than 200 on its `/metadata/`, such
+as a 404 for a document deleted after the list was read; or a `/metadata/` body that
+does not parse as JSON.
 
 The rules are computed for the whole batch at once, so whether a row is linked depends
 only on the rows and the bills as sets, never on their order:
@@ -880,8 +887,8 @@ by checksum or by document ID, and a conflicting invoice never pairs.
 The other results: `duplicates_dropped` is the number of distinct document IDs read
 minus the number of invoices, `conflicts` the number of conflicting invoices, consumed
 ones included, and `bills` the lowest-ID `Bill` of every consistent, unconsumed invoice,
-in order of document ID. The linkage report uses `duplicates_dropped` and `bills`; it
-does not report `conflicts`.
+in order of document ID. The linkage backtest uses `duplicates_dropped`, `bills`,
+`skipped` and `forms`; it does not report `conflicts`.
 
 The matcher sees only what its two queries return, each document as it was returned.
 That leaves five residuals. The first two are left to staging (build step 3). Closing
@@ -890,21 +897,25 @@ documents it skipped, or one consistent read of paperless. Where that goes is no
 decided yet.
 
 - If the copy that carries an earlier link is missing from a batch's read for any
-  reason (deleted, retyped to an unconfigured type, its total no longer readable, or
-  its `created` date moved out of the range), or has since been given a new checksum,
-  the matcher cannot see that the invoice was used, and another copy can link again.
-  Storing the linked checksums belongs to staging.
+  reason (deleted, retyped to an unconfigured type, its total no longer readable, no
+  usable checksum in its metadata, or its `created` date moved out of the range), or has
+  since been given a new checksum, the matcher cannot see that the invoice was used, and
+  another copy can link again. Storing the linked checksums belongs to staging.
 - Bills are read first, so a bill retyped to a credit note between the two queries is
-  returned by both queries and becomes a conflict. A credit note retyped to a bill
-  between them is returned by neither, so the matcher never sees it.
+  returned by both queries and becomes a conflict, unless the reader skips it in one of
+  them (below). A credit note retyped to a bill between them is returned by neither, so
+  the matcher never sees it.
 - A copy that disagrees with its twin but is missing from the read, for any of the
   reasons above, makes no conflict: the copies that were read agree, and the invoice
   can link. Which copies are read depends on the range the batch's posting dates span,
   so a row's link can depend on the other rows of the batch, though still only on the
   batch as a set.
-- A bill the reader skips (its total missing, or not one the reader accepts) is no
-  candidate, so a row whose other candidate was skipped can link. `skipped` counts
-  such documents but does not name them.
+- A bill the reader skips (its total missing or not one the reader accepts, or no usable
+  checksum in its metadata) is no candidate, so a row whose other candidate was skipped
+  can link. `skipped` counts such documents but does not name them. It counts per query:
+  a bill retyped to a credit note between the two queries can be skipped by one and
+  returned by the other. It is then counted, but its change makes no conflict, so the
+  form that was returned can link. Skipped by both, it is counted twice.
 - A bill and a credit note that share a checksum are one conflicting invoice. If both
   get a new checksum between the two queries, the matcher reads the bill with the old
   one and the credit note with the new one: two consistent invoices, and each can link.
@@ -940,7 +951,18 @@ reason; nothing is rounded or defaulted. The currency is carried as it is.
 
 The checksum is the `original_checksum` of `/api/documents/{id}/metadata/`
 without `?version=`, so it is the **current version's**: one stored file, one
-checksum, which is what grouping the copies of a bill into one invoice needs.
+checksum, which is what grouping the copies of a bill into one invoice needs. It is
+asked for only if the total is usable.
+
+An HTTP 200 answer to `/metadata/` that parses as JSON but gives no usable checksum (it
+is not an object, or its `original_checksum` is missing or not a non-empty string) skips
+that document and counts it as `malformed_metadata`. Every other failure stops the read
+with an error (below). That includes a 200 answer whose body does not parse: a proxy's
+HTML page, a body that breaks off, or one with `NaN`, `Infinity` or `-Infinity`, which
+JSON does not have. A proxy's page would come for every document, and a read that
+skipped them all would look like a success. One such case remains: if paperless no
+longer sent `original_checksum` for any document, every bill would be skipped, the read
+would succeed and only the count would show it.
 
 The client is built from the instance's URL (`http` or `https`) and the token,
 which `lookup_token` reads from the Secret Service (section 8.8). Both refuse a
@@ -967,7 +989,8 @@ error quotes the token, a configured name or anything paperless sent, or chains 
 an exception that does (`__cause__` and `__context__` are empty).
 
 Errors are all `PaperlessError`, raised as such when an answer is not what the
-API gives:
+API gives (metadata that is JSON without a usable checksum excepted: that document is
+skipped, above):
 
 | Error | Means |
 |-------|-------|
@@ -1936,20 +1959,26 @@ The linkage backtest's method (`trial.linkage`, proposal 0002 §8 *D2*):
   amount, sign and posting date, the token as `index_rows` normalises it, and the
   currency. No association is confirmed (proposal 0002 §4.4: historical links use
   amount and date alone), so every pair is `weak`.
+- **One read.** The bills are read once, for the range of all rows, and every month is
+  matched on what that read returned (`forms_in_range`). The skip counts come from the
+  same read, so a document that a month lacks because it was skipped is always counted.
+  The reverse does not hold: a document retyped between the read's two queries can be
+  skipped by one and returned by the other, so it is counted and can still be matched
+  (*Bill matcher*).
 - **Batches.** Rows are matched one calendar month at a time, in date order, as a
-  monthly run would see them: a bill paired in an earlier month is passed to the
-  matcher as already linked. A bill two months' rows could take is paired once, in the
-  earlier month.
+  monthly run would see them: each month sees the bills its own read would ask for, and
+  a bill paired in an earlier month is passed to the matcher as already linked. A bill
+  two months' rows could take is paired once, in the earlier month.
 - **Counts.** `matching`: `rows`, `paired` (linked or weak), `ambiguous`, `none`, and
   `rates`, each of the three over `rows`. `months`: the same four counts for every
   calendar month from the first to the last.
 - **Lag.** `lag_days`: for every paired row, `post_date − created` in whole days,
   signed, as `{lag: count}`.
-- **Documents.** `skipped` (the reader's skipped documents by reason) and
-  `duplicates_dropped` come from one further read over the range of all rows, so a
-  document that two months' ranges both hold is counted once; a document outside that
-  range is not counted. `outside_types` is the visibility probe: the visible documents
-  of neither a bill nor a credit-note type.
+- **Documents.** `skipped` (the reader's skip counts by reason, summed over both
+  queries) and `duplicates_dropped` come from that read, so a document that two months'
+  ranges both hold is not counted once per month; a document outside the range of all
+  rows is not counted. `outside_types` is the visibility probe: the visible documents of
+  neither a bill nor a credit-note type.
 - **Residual** (`residual`, `residual_basis: knn_abstentions`). The rows the gated kNN
   abstains on, over the backtest's test months (every month after the first, with the
   rows dated before the month's first day as history). Rule tiers (creditor IDs, the
@@ -1974,9 +2003,9 @@ The linkage backtest's method (`trial.linkage`, proposal 0002 §8 *D2*):
   **Privacy:** counts, rates, versions, thresholds, window days, the currency code, lag
   days and months only; no memo, token, account, amount, date, document or
   correspondent ID, or type name (ch.8 section 8.5).
-- **Limits.** The months are read one after another, so a change in paperless during a
-  run can show in some figures and not in others. The matcher's residuals (*Bill
-  matcher*) apply.
+- **Limits.** The one read is two queries, a request for each bill's checksum and the
+  visibility probe, one after another, so a change in paperless between them can show in
+  some figures and not in others. The matcher's residuals (*Bill matcher*) apply.
 - **Not yet:** the split by whether a document-keyed rule could resolve a row needs
   confirmed associations and those rules; the agreement split above is what can be
   measured without them. Tag provenance and document history are not read.

@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
 from http import HTTPStatus
-from typing import Any, Final, ParamSpec, Protocol, TypeVar
+from typing import Any, Final, NoReturn, ParamSpec, Protocol, TypeVar
 
 __all__ = [
     "AuditLogDisabledError",
@@ -100,7 +100,11 @@ _T = TypeVar("_T")
 
 
 class PaperlessError(Exception):
-    """Base of the client's errors; raised itself when an answer cannot be understood."""
+    """Base of the client's errors; raised itself when an answer cannot be understood.
+
+    That includes metadata that does not parse as JSON. Metadata that parses but has no
+    usable checksum is no error: that document is skipped and counted (:class:`SkipReason`).
+    """
 
 
 class PaperlessUnreachableError(PaperlessError):
@@ -131,13 +135,20 @@ class PaperlessSecretError(PaperlessError):
 
 
 class SkipReason(StrEnum):
-    """Why a document of a bill type produced no :class:`Bill`."""
+    """Why a document of a bill type produced no :class:`Bill`.
+
+    Its total is not usable, or its metadata parses as JSON but has no usable checksum. The
+    total is judged first, and metadata is only asked for when it is usable, so one query
+    counts a document under one reason.
+    """
 
     MISSING = "missing_total"
     NO_CURRENCY = "no_currency"
     UNPARSEABLE = "unparseable_total"
     TOO_MANY_DECIMALS = "too_many_decimals"
     NOT_POSITIVE = "not_positive"
+    # `/metadata/` answered with JSON that has no non-empty string `original_checksum`.
+    MALFORMED_METADATA = "malformed_metadata"
 
 
 @dataclass(frozen=True)
@@ -183,7 +194,11 @@ class PaperlessReader(Protocol):
     ) -> BillQueryResult:
         """The documents of the named types created in the range, both ends included.
 
-        ``total_field`` names the monetary custom field that holds the total.
+        ``total_field`` names the monetary custom field that holds the total. A document
+        whose total is not usable, or whose metadata parses as JSON but has no usable
+        checksum, is left out of ``bills`` and counted in ``skipped`` under its
+        :class:`SkipReason`. Metadata that does not parse raises :class:`PaperlessError`, as
+        any other answer that cannot be understood does.
         """
         ...
 
@@ -234,6 +249,11 @@ def _shaped(what: str, read: Callable[_P, _T], *args: _P.args, **kwargs: _P.kwar
     with contextlib.suppress(*_SHAPE_ERRORS):
         return read(*args, **kwargs)
     raise PaperlessError(f"paperless's {what} is not in the expected v10 shape")
+
+
+def _not_json(constant: str) -> NoReturn:
+    """For `json.loads`, which takes `NaN` and the infinities unless told otherwise."""
+    raise ValueError("a constant that JSON does not have")
 
 
 def _int(value: object) -> int:
@@ -472,6 +492,10 @@ class PaperlessClient:
             if isinstance(total, SkipReason):
                 skipped[total] += 1
                 continue
+            checksum = self._original_checksum(listed.document_id)
+            if checksum is None:
+                skipped[SkipReason.MALFORMED_METADATA] += 1
+                continue
             bills.append(
                 Bill(
                     document_id=listed.document_id,
@@ -481,7 +505,7 @@ class PaperlessClient:
                     correspondent_id=listed.correspondent_id,
                     document_type_id=listed.document_type_id,
                     tag_ids=listed.tag_ids,
-                    original_checksum=self._original_checksum(listed.document_id),
+                    original_checksum=checksum,
                 )
             )
         return BillQueryResult(bills=tuple(bills), skipped=dict(skipped))
@@ -529,10 +553,22 @@ class PaperlessClient:
         row = self._named("custom_fields", name, "total_field")
         return _shaped("custom field", _monetary_field, row)
 
-    def _original_checksum(self, document_id: int) -> str:
+    def _original_checksum(self, document_id: int) -> str | None:
+        """The checksum in the document's metadata, or None if that JSON has no usable one.
+
+        Only then is the document skipped. No answer, another status and a body that does
+        not parse as JSON raise: a proxy's page with status 200 would come for every
+        document, and a read that skipped them all would look like a success.
+        """
         # No `?version=`: the current version's original, one checksum per stored file.
-        metadata = self._json(f"{self._prefix}/api/documents/{document_id:d}/metadata/")
-        return _shaped("document metadata", _str_at, metadata, "original_checksum")
+        status, body = self._get(f"{self._prefix}/api/documents/{document_id:d}/metadata/")
+        if status != HTTPStatus.OK:
+            raise PaperlessRefusedError(status)
+        # Strict, as `_decode` is not: in a list, a `NaN` total costs its own document only.
+        metadata = _shaped("answer", json.loads, body, parse_constant=_not_json)
+        with contextlib.suppress(*_SHAPE_ERRORS):
+            return _str_at(metadata, "original_checksum")
+        return None
 
     # -- HTTP ----------------------------------------------------------------------
 
