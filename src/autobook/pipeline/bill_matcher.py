@@ -22,8 +22,9 @@ fit another row by every rule, it links there.
 
 :func:`match_bills` is the pure part. :func:`read_and_match_bills` reads a batch's
 bills through a :class:`~autobook.pipeline.paperless.PaperlessReader` and calls it.
-The linkage backtest (:func:`~autobook.pipeline.trial.linkage`) calls it; staging
-(build step 3), which records the links, does not exist yet.
+The linkage backtest (:func:`~autobook.pipeline.trial.linkage`) calls it once for all its
+rows, then matches each month on what that read returned (:func:`forms_in_range`);
+staging (build step 3), which records the links, does not exist yet.
 
 Errors name the field, never a merchant token, a row key or a configured name: those
 are personal data (ch.8 section 8.5).
@@ -53,6 +54,7 @@ __all__ = [
     "BillMatching",
     "DocMatch",
     "MatchConfig",
+    "forms_in_range",
     "match_bills",
     "read_and_match_bills",
 ]
@@ -273,7 +275,10 @@ class BillMatchReport:
     """What :func:`read_and_match_bills` found: :class:`BillMatching`, and the skips.
 
     ``skipped`` is the reader's count of skipped documents by reason, summed over both
-    queries.
+    queries. ``forms`` is everything the two queries returned, for a caller that matches
+    parts of the batch on the same read (:func:`forms_in_range`). The two can overlap: a
+    document retyped between the queries can be skipped by one and returned by the other.
+    One that both skip is counted twice.
     """
 
     matches: tuple[BillMatch, ...]
@@ -281,6 +286,7 @@ class BillMatchReport:
     duplicates_dropped: int
     conflicts: int
     bills: tuple[Bill, ...]
+    forms: tuple[BillForm, ...]
 
 
 # --- invoices (rule 1) ------------------------------------------------------------
@@ -492,6 +498,24 @@ def _created_range(
     )
 
 
+def forms_in_range(
+    rows: Iterable[BankRow], forms: Iterable[BillForm], *, config: MatchConfig
+) -> tuple[BillForm, ...]:
+    """The ``forms`` that a read for ``rows`` alone would have returned.
+
+    ``forms`` come from one read for a batch that holds ``rows``, so its range includes
+    theirs. The rest is left out because it can change a match: a copy created outside the
+    range can make an invoice conflict.
+    """
+    batch = _batch(rows)
+    _check_config(config)
+    given = _forms(forms)
+    if not batch:
+        return ()
+    first, last = _created_range(batch, config)
+    return tuple(form for form in given if first <= form.bill.created <= last)
+
+
 def match_bills(
     rows: Iterable[BankRow],
     forms: Iterable[BillForm],
@@ -571,4 +595,5 @@ def read_and_match_bills(
         duplicates_dropped=matching.duplicates_dropped,
         conflicts=matching.conflicts,
         bills=matching.bills,
+        forms=tuple(forms),
     )
