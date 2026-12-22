@@ -8,7 +8,7 @@ What is read so far::
 
     [ledger]
     main  = "ledger/main.beancount"        # relative paths are from this file's directory
-    owned = "ledger/autobook.beancount"    # recorded; nothing uses it yet
+    owned = "ledger/autobook.beancount"    # the staging store is bound to it (`staging`)
 
     [[sources]]
     account  = ["Assets", "Checking"]      # the ledger account, as path components
@@ -137,7 +137,7 @@ def _config(raw: dict[str, Any], base: Path) -> Config:
     paths = {}
     for key in ("main", "owned"):
         value = ledger.get(key)
-        if not isinstance(value, str) or not value:
+        if not isinstance(value, str) or not value or "\0" in value:  # no path has a NUL
             raise ConfigError(f"[ledger] needs {key} as a path")
         paths[key] = base / value
     entries = raw.get("sources", [])
