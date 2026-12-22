@@ -1,0 +1,78 @@
+# The `sepa-separated` profile: `sepa` for an account whose export separates its fields,
+# then everything `default` strips. The tag set and each tag's handling are those of
+# `sepa`. The difference is where a tag starts: here, only where no letter or digit
+# stands right before it, so a value word such as ARABIC+ is not read as BIC+.
+#
+# The package maps no account to it; the user's accounts.toml does. An account whose
+# export glues the fields (EREF+NOTPROVIDEDSVWZ+...) belongs to `sepa`: here a glued tag
+# is not found, except as rule 1 says. Format, override and version rules:
+# docs/design/architecture/05-building-block-view.md, section 5.2.
+#
+# Line breaks may split a tag as under `sepa`. A line break is not a letter or a digit,
+# so a word broken right before a tag's letters (ARA, line break, BIC+) is still read
+# as the tag.
+
+extends = "default"
+
+# 1. The protection for an account mapped here by mistake, whose export glues its fields:
+#    IBAN+ and DEBT+ are found anywhere, as `sepa` finds them, when the value starts like
+#    an IBAN (two letters, then two digits), with any white space before and inside that
+#    start. The tag and its whole value are removed, up to the next tag of the full set,
+#    glued or not, or the end. The space left in their place lets the rules below handle
+#    that next tag. A value of any other shape is left to rule 2. It comes first, because
+#    rules 2 and 3 do not find a glued tag.
+[[rules]]
+pattern = '''(?sx)
+# IBAN+ or DEBT+,
+(?: I[\r\n]*B[\r\n]*A[\r\n]*N | D[\r\n]*E[\r\n]*B[\r\n]*T ) [\r\n]*\+
+# a value that starts like an IBAN,
+\s* [A-Z] \s* [A-Z] \s* \d \s* \d
+# and the rest of it,
+.*?
+# up to the next tag of the full set, glued or not, or the end.
+(?= (?: E[\r\n]*R[\r\n]*E[\r\n]*F | K[\r\n]*R[\r\n]*E[\r\n]*F | M[\r\n]*R[\r\n]*E[\r\n]*F
+      | C[\r\n]*R[\r\n]*E[\r\n]*D | D[\r\n]*E[\r\n]*B[\r\n]*T | C[\r\n]*O[\r\n]*A[\r\n]*M
+      | O[\r\n]*A[\r\n]*M[\r\n]*T | S[\r\n]*V[\r\n]*W[\r\n]*Z | A[\r\n]*B[\r\n]*W[\r\n]*A
+      | A[\r\n]*B[\r\n]*W[\r\n]*E | I[\r\n]*B[\r\n]*A[\r\n]*N | B[\r\n]*I[\r\n]*C
+      | B[\r\n]*R[\r\n]*E[\r\n]*F | R[\r\n]*R[\r\n]*E[\r\n]*F | P[\r\n]*U[\r\n]*R[\r\n]*P
+    ) [\r\n]*\+
+  | \Z
+)
+'''
+
+# 2. Dropped tags, removed with their value up to the next tag of the full set or the
+#    end, as in `sepa`: EREF+ KREF+ MREF+ DEBT+ COAM+ OAMT+ IBAN+ BIC+ BREF+ RREF+ PURP+.
+#    (?<![^\W_]) means: no letter or digit right before. It stands before the dropped
+#    tag and before the tag that ends its value.
+[[rules]]
+pattern = '''(?sx)
+# A dropped tag,
+(?<![^\W_])
+(?: E[\r\n]*R[\r\n]*E[\r\n]*F | K[\r\n]*R[\r\n]*E[\r\n]*F | M[\r\n]*R[\r\n]*E[\r\n]*F
+  | D[\r\n]*E[\r\n]*B[\r\n]*T | C[\r\n]*O[\r\n]*A[\r\n]*M | O[\r\n]*A[\r\n]*M[\r\n]*T
+  | I[\r\n]*B[\r\n]*A[\r\n]*N | B[\r\n]*I[\r\n]*C         | B[\r\n]*R[\r\n]*E[\r\n]*F
+  | R[\r\n]*R[\r\n]*E[\r\n]*F | P[\r\n]*U[\r\n]*R[\r\n]*P
+) [\r\n]*\+
+# its value,
+.*?
+# up to the next tag of the full set or the end.
+(?= (?<![^\W_])
+    (?: E[\r\n]*R[\r\n]*E[\r\n]*F | K[\r\n]*R[\r\n]*E[\r\n]*F | M[\r\n]*R[\r\n]*E[\r\n]*F
+      | C[\r\n]*R[\r\n]*E[\r\n]*D | D[\r\n]*E[\r\n]*B[\r\n]*T | C[\r\n]*O[\r\n]*A[\r\n]*M
+      | O[\r\n]*A[\r\n]*M[\r\n]*T | S[\r\n]*V[\r\n]*W[\r\n]*Z | A[\r\n]*B[\r\n]*W[\r\n]*A
+      | A[\r\n]*B[\r\n]*W[\r\n]*E | I[\r\n]*B[\r\n]*A[\r\n]*N | B[\r\n]*I[\r\n]*C
+      | B[\r\n]*R[\r\n]*E[\r\n]*F | R[\r\n]*R[\r\n]*E[\r\n]*F | P[\r\n]*U[\r\n]*R[\r\n]*P
+    ) [\r\n]*\+
+  | \Z
+)
+'''
+
+# 3. Kept tags, as in `sepa`: SVWZ+ CRED+ ABWA+ ABWE+. The tag is removed and its value
+#    stays.
+[[rules]]
+pattern = '''(?x)
+(?<![^\W_])
+(?: S[\r\n]*V[\r\n]*W[\r\n]*Z | C[\r\n]*R[\r\n]*E[\r\n]*D
+  | A[\r\n]*B[\r\n]*W[\r\n]*A | A[\r\n]*B[\r\n]*W[\r\n]*E
+) [\r\n]*\+
+'''
