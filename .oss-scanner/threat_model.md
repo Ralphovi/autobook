@@ -478,6 +478,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   proposal 0002 D2): run by hand over a corpus export, it matches the corpus's rows
   against paperless's bills month by month and writes a report the user decides
   proposal 0002 on.
+  - It reads the bills once and matches every month on that read, so a document that a
+    month lacks because the reader skipped it is in the report's skip counts. A counted
+    document can still be matched, if it was retyped during the read (*Known gaps*).
   - It reads paperless through the client above (`GET` only) and writes nothing but
     `--out`: no link, no stamp, nothing to the ledger, staging or paperless.
   - It checks every input first, the paperless URL and the report path included (the
@@ -934,9 +937,9 @@ the properties a finding breaks.
   - **No-AI mode** is running with no model backend configured. No such setting exists in
     code yet (the model adapter is a stub); the statement constrains the design.
   - A **configured paperless instance** is the base URL handed to `PaperlessClient`
-    (`src/autobook/pipeline/paperless.py:419`). Today that is only the linkage backtest's
-    `--paperless-url` (`src/autobook/pipeline/trial.py:701`, `:878`). The client connects
-    only to that URL's scheme, host and port (`paperless.py:13-14`, `_origin` at `:326`).
+    (`src/autobook/pipeline/paperless.py:439`). Today that is only the linkage backtest's
+    `--paperless-url` (`src/autobook/pipeline/trial.py:972`, `:1395`). The client connects
+    only to that URL's scheme, host and port (`paperless.py:13-14`, `_origin` at `:346`).
   - **Both sentences describe no-AI mode.** With a model backend configured (AI mode),
     Autobook also connects to that backend, local by default or a remote one the user
     opted into; what may cross it is *Nothing personal leaves the machine*, above. That
@@ -1025,18 +1028,25 @@ itself (report a bug in them only if Autobook's use of it is what makes it harmf
   (which documents it skipped, or one consistent read of paperless); where that goes is
   not decided yet.
   - If the copy that carries an earlier link is missing from a batch's read for any
-    reason (deleted, retyped to an unconfigured type, its total no longer readable, or
-    its `created` date moved out of the range), or has since been given a new checksum,
-    another copy of the same invoice can link again.
+    reason (deleted, retyped to an unconfigured type, its total no longer readable, no
+    usable checksum in its metadata, or its `created` date moved out of the range), or has
+    since been given a new checksum, another copy of the same invoice can link again.
   - Bills are read first, so a bill retyped to a credit note between the matcher's two
-    queries is returned by both and becomes a conflict. A credit note retyped to a bill
-    between them is returned by neither, so the matcher never sees it.
+    queries is returned by both and becomes a conflict, unless the reader skips it in one
+    of them (below). A credit note retyped to a bill between them is returned by neither,
+    so the matcher never sees it.
   - A copy that disagrees with its twin but is missing from the read, for any of the
     reasons above, makes no conflict: the copies that were read agree, and the invoice
     can link. Which copies are read depends on the batch's posting dates.
-  - A bill the reader skips (its total missing, or not one the reader accepts) is no
-    candidate, so a row whose other candidate was skipped can link. `skipped` counts
-    such documents but does not name them.
+  - A bill the reader skips (its total missing or not one the reader accepts, or its
+    metadata JSON without a usable checksum) is no candidate, so a row whose other
+    candidate was skipped can link. `skipped` counts such documents but does not name
+    them. It counts per query: a bill retyped to a credit note between the two queries can
+    be skipped by one and returned by the other. It is then counted, but its change makes
+    no conflict, so the form that was returned can link. Skipped by both, it is counted
+    twice. Metadata that is not JSON, such as a proxy's page with status 200, is not
+    skipped: it stops the read. But if paperless no longer sent the checksum for any
+    document, every bill would be skipped, and only the count would show it.
   - A bill and a credit note that share a checksum are one conflicting invoice. If both
     get a new checksum between the two queries, the matcher reads the bill with the old
     one and the credit note with the new one: two consistent invoices, and each can

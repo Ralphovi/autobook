@@ -125,6 +125,12 @@ def document(
     )
 
 
+def malformed(given: SyntheticDocument) -> SyntheticDocument:
+    """``given`` with a malformed `/metadata/` answer, which the fake reads from an empty
+    checksum."""
+    return dataclasses.replace(given, original_checksum="")
+
+
 def read(
     documents: Iterable[SyntheticDocument],
     rows: Sequence[bm.BankRow],
@@ -187,11 +193,13 @@ def counts(report: bm.BillMatchReport) -> tuple[int, int, list[int]]:
 def assert_mixed_pairs_are_stable(
     mixed: bm.BillMatchReport, *stable: bm.BillMatchReport
 ) -> None:
-    """Every pair a mixed read makes is the same pair in each stable read."""
-    for match in mixed.matches:
-        if match.doc_match in ("linked", "weak"):
-            for each in stable:
-                assert outcome(each)[match.key][:2] == (match.doc_match, match.doc_id)
+    """Every pair a mixed read makes is the same pair in each stable read, and it makes
+    one: without a pair there would be nothing to compare."""
+    paired = [match for match in mixed.matches if match.doc_match in ("linked", "weak")]
+    assert paired, "the mixed read pairs no row"
+    for match in paired:
+        for each in stable:
+            assert outcome(each)[match.key][:2] == (match.doc_match, match.doc_id)
 
 
 # --- readers around the fake: each only chooses which fake answers -----------------
@@ -723,6 +731,86 @@ def test_dates_at_the_ends_of_the_calendar_do_not_abort_the_batch() -> None:
     assert outcome(report) == {"first": ("linked", 3, 1), "last": ("linked", 4, 1)}
 
 
+def test_part_of_a_batch_matches_on_its_read_as_on_one_of_its_own() -> None:
+    part = [make_row("out", 4290), make_row("in", 490, sign="in")]
+    rows = [*part, make_row("early", 4290, posted=POSTED - 90 * DAY)]
+    first, last = POSTED - 10 * DAY, POSTED + 5 * DAY  # what a read for `part` asks for
+    documents = [
+        document(3, "EUR42.90", created=first, checksum=SHARED),
+        # A copy that differs, a day too early: it makes a conflict only where it is read.
+        document(4, "EUR42.90", created=first - DAY, checksum=SHARED),
+        document(5, "EUR42.90", created=last + DAY),
+        document(7, "EUR4.90", created=last, type_id=GUTSCHRIFT),
+        document(8, "EUR4.90", created=first - DAY, type_id=GUTSCHRIFT),
+    ]
+    whole = read(documents, rows)
+    assert len(whole.forms) == 4  # all but document 5
+    config = make_config()
+
+    forms = bm.forms_in_range(part, whole.forms, config=config)
+
+    alone = read(documents, part)
+    assert forms == alone.forms
+    assert [form.bill.document_id for form in forms] == [3, 7]
+    pure = bm.match_bills(part, forms, config=config, already_linked=())
+    assert pure.matches == alone.matches
+    assert outcome(alone) == {"out": ("linked", 3, 1), "in": ("linked", 7, 1)}
+    assert bm.forms_in_range([], whole.forms, config=config) == ()
+
+
+def test_a_document_with_malformed_metadata_costs_that_document_only() -> None:
+    rows = [
+        make_row("out", 4290),
+        make_row("other", 1000),
+        make_row("in", 490, sign="in"),
+        make_row("broken", 5500),
+    ]
+    documents = [
+        document(3, "EUR42.90"),
+        document(4, "EUR10.00"),
+        document(7, "EUR4.90", type_id=GUTSCHRIFT),
+    ]
+    broken_bill = malformed(document(5, "EUR55.00"))
+    broken_note = malformed(document(8, "EUR66.00", type_id=GUTSCHRIFT))
+    without = read(documents, rows)
+
+    report = read([*documents, broken_bill], rows)
+
+    assert report.matches == without.matches
+    assert outcome(report) == {
+        "out": ("linked", 3, 1),
+        "other": ("linked", 4, 1),
+        "in": ("linked", 7, 1),
+        "broken": ("none", None, 0),
+    }
+    assert report.bills == without.bills
+    assert dict(report.skipped) == {SkipReason("malformed_metadata"): 1}
+    # One skipped by each query: the counts add up.
+    both = read([*documents, broken_bill, broken_note], rows)
+    assert both.matches == without.matches
+    assert dict(both.skipped) == {SkipReason("malformed_metadata"): 2}
+
+
+def test_a_retyped_document_that_one_query_skips_can_still_pair() -> None:
+    """The counts say what each query skipped, not which documents are missing. A bill
+    retyped to a credit note between the two queries is a conflict only where both return
+    it. Skipped by one, it is counted and the other's form can pair (ch.5 names the gap)."""
+    rows = [make_row("out", 4290), make_row("in", 4290, sign="in")]
+    bill, note = document(3, "EUR42.90"), document(3, "EUR42.90", type_id=GUTSCHRIFT)
+    linked: Result = ("linked", 3, 1)
+    none: Result = ("none", None, 0)
+    cases = {
+        "the bill query skips it": (malformed(bill), note, none, linked, 1),
+        "the credit-note query does": (bill, malformed(note), linked, none, 1),
+        "both do": (malformed(bill), malformed(note), none, none, 2),
+    }
+    for case, (first, second, outgoing, incoming, skips) in cases.items():
+        report = read_two_states([first], [second], rows)
+        assert outcome(report) == {"out": outgoing, "in": incoming}, case
+        assert dict(report.skipped) == {SkipReason("malformed_metadata"): skips}, case
+        assert (len(report.forms), report.conflicts) == (2 - skips, 0), case
+
+
 def test_errors_from_the_reader_propagate_unchanged() -> None:
     rows = [make_row("r", 4290)]
     error = PaperlessUnreachableError("paperless could not be reached (TimeoutError)")
@@ -778,58 +866,91 @@ def test_copies_that_differ_in_one_matched_field_never_pair() -> None:
 
 
 def test_a_document_seen_under_two_checksums_joins_both_invoices() -> None:
-    rows = [make_row("r", 4290)]
+    # "own" and its document 9 take no part in this: they are the pair the mixed read makes.
+    rows = [make_row("r", 4290), make_row("own", 1100)]
     stays = [
         document(4, "EUR42.90", checksum=SHARED),
         document(5, "EUR42.90", checksum=OTHER),
         document(7, "EUR42.90", checksum=THIRD),
+        document(9, "EUR11.00"),
     ]
     state_1 = [document(3, "EUR99.99", checksum=SHARED), *stays]
     state_2 = [document(3, "EUR99.99", checksum=OTHER, type_id=GUTSCHRIFT), *stays]
     stable_1, stable_2 = read(state_1, rows), read(state_2, rows)
-    assert outcome(stable_1) == {"r": ("ambiguous", None, 3)}
-    assert outcome(stable_2) == {"r": ("ambiguous", None, 3)}
+    own: Result = ("linked", 9, 1)
+    assert outcome(stable_1) == {"r": ("ambiguous", None, 3), "own": own}
+    assert outcome(stable_2) == {"r": ("ambiguous", None, 3), "own": own}
     mixed = read_two_states(state_1, state_2, rows)
-    # One invoice {3, 4, 5}, conflicting, and document 7.
-    assert outcome(mixed) == {"r": ("ambiguous", None, 2)}
-    assert counts(mixed) == (2, 1, [7])
+    # One invoice {3, 4, 5}, conflicting, document 7, and document 9 for "own".
+    expected: dict[Hashable, Result] = {"r": ("ambiguous", None, 2), "own": own}
+    assert outcome(mixed) == expected
+    assert counts(mixed) == (2, 1, [7, 9])
     assert_mixed_pairs_are_stable(mixed, stable_1, stable_2)
+    # The fake returns bills by ID, so shuffling its documents would change nothing: give
+    # the pure function the forms the mixed read saw, shuffled.
+    forms = [form for form in forms_of(state_1) if form.kind == "bill"]
+    forms += [form for form in forms_of(state_2) if form.kind == "credit_note"]
     for seed in SEEDS:
         rng = random.Random(seed)  # noqa: S311  # test data, not a security context
-        shuffled = read_two_states(
-            rng.sample(state_1, len(state_1)), rng.sample(state_2, len(state_2)), rows
+        pure = bm.match_bills(
+            rng.sample(rows, len(rows)),
+            rng.sample(forms, len(forms)),
+            config=make_config(),
+            already_linked=(),
         )
-        assert outcome(shuffled) == {"r": ("ambiguous", None, 2)}, seed
-        assert counts(shuffled) == (2, 1, [7]), seed
+        assert outcome(pure) == expected, seed
+        assert (pure.duplicates_dropped, pure.conflicts) == (2, 1), seed
+        assert [bill.document_id for bill in pure.bills] == [7, 9], seed
 
 
 def test_a_document_retyped_between_the_queries_never_pairs() -> None:
-    rows = [make_row("out", 4290), make_row("in", 4290, sign="in")]
-    others = [document(7, "EUR42.90"), document(8, "EUR42.90", type_id=GUTSCHRIFT)]
+    rows = [make_row("out", 4290), make_row("in", 4290, sign="in"), make_row("own", 1100)]
+    others = [
+        document(7, "EUR42.90"),
+        document(8, "EUR42.90", type_id=GUTSCHRIFT),
+        document(9, "EUR11.00"),
+    ]
     state_1 = [document(3, "EUR42.90"), *others]
     state_2 = [document(3, "EUR42.90", type_id=GUTSCHRIFT), *others]
     stable_1, stable_2 = read(state_1, rows), read(state_2, rows)
-    assert outcome(stable_1) == {"out": ("ambiguous", None, 2), "in": ("linked", 8, 1)}
-    assert outcome(stable_2) == {"out": ("linked", 7, 1), "in": ("ambiguous", None, 2)}
+    own: Result = ("linked", 9, 1)
+    assert outcome(stable_1) == {
+        "out": ("ambiguous", None, 2),
+        "in": ("linked", 8, 1),
+        "own": own,
+    }
+    assert outcome(stable_2) == {
+        "out": ("linked", 7, 1),
+        "in": ("ambiguous", None, 2),
+        "own": own,
+    }
     mixed = read_two_states(state_1, state_2, rows)
-    assert outcome(mixed) == {"out": ("ambiguous", None, 2), "in": ("ambiguous", None, 2)}
-    assert counts(mixed) == (0, 1, [7, 8])
+    assert outcome(mixed) == {
+        "out": ("ambiguous", None, 2),
+        "in": ("ambiguous", None, 2),
+        "own": own,
+    }
+    assert counts(mixed) == (0, 1, [7, 8, 9])
     assert_mixed_pairs_are_stable(mixed, stable_1, stable_2)
 
 
 def test_a_copy_retyped_between_the_queries_never_pairs() -> None:
-    rows = [make_row("r", 4290)]
+    rows = [make_row("r", 4290), make_row("own", 1100)]
+    other = document(9, "EUR11.00")
     state_1 = [
         document(4, "EUR42.90", checksum=SHARED),
         document(6, "EUR42.90", checksum=SHARED),
+        other,
     ]
-    state_2 = [state_1[0], document(6, "EUR42.90", checksum=SHARED, type_id=GUTSCHRIFT)]
+    retyped = document(6, "EUR42.90", checksum=SHARED, type_id=GUTSCHRIFT)
+    state_2 = [state_1[0], retyped, other]
     stable_1, stable_2 = read(state_1, rows), read(state_2, rows)
-    assert outcome(stable_1) == {"r": ("linked", 4, 1)}
-    assert outcome(stable_2) == {"r": ("ambiguous", None, 1)}
+    own: Result = ("linked", 9, 1)
+    assert outcome(stable_1) == {"r": ("linked", 4, 1), "own": own}
+    assert outcome(stable_2) == {"r": ("ambiguous", None, 1), "own": own}
     mixed = read_two_states(state_1, state_2, rows)
-    assert outcome(mixed) == {"r": ("ambiguous", None, 1)}
-    assert counts(mixed) == (1, 1, [])
+    assert outcome(mixed) == {"r": ("ambiguous", None, 1), "own": own}
+    assert counts(mixed) == (1, 1, [9])
     assert_mixed_pairs_are_stable(mixed, stable_1, stable_2)
 
 
