@@ -9,8 +9,9 @@ package's writer records there what it applied and what undo may remove (proposa
 section 10; designed only). **Standard library only, and never `beancount`.**
 
 What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
-(``~/.local/share/…`` without it), ``PRAGMA user_version = 4``, with every table and
-column of section 11 and the records of the mined rules: ``rule_acceptances`` and
+(``~/.local/share/…`` without it), ``PRAGMA user_version = 5``, with every table and
+column of section 11, the owned file the store belongs to, and the records of the mined
+rules: ``rule_acceptances`` and
 ``rule_rejections`` (version 3), which ``rules accept`` writes and ``trial mine`` reads,
 and ``rule_corrections`` with the two columns version 4 adds to ``rule_acceptances``: how
 many corrections review recorded against each rule, and how many each acceptance saw
@@ -30,6 +31,28 @@ a decision that would record a correction against a rule, which it could not cou
 (:attr:`Store.counts_corrections`). The directory is mode 0700 and the file 0600; a
 store with group or other permissions, another owner, or an unknown schema version is
 refused (:class:`StoreError`). The PostgreSQL URI is not built.
+
+**One store per owned file** (proposal 0005 section 11.1). There is one default store per
+user, whatever ledger a configuration names. ``owned_file`` (version 5) records which
+owned file a store belongs to: the first ``propose`` that commits binds it
+(:meth:`Store.bind_owned_file`), and ``propose`` and ``decide`` then refuse a configuration
+that names another. A store with no record is unbound, and ``decide`` neither refuses nor
+binds it. The record is a property of the store, not data about a statement: nothing that
+removes a statement's rows may remove it. It is the interim until ``autobook init`` (#38)
+binds the two by the store's UUID, and it has limits:
+
+* The first ``propose`` decides which ledger an existing store belongs to. A store that
+  already mixes two ledgers is not detected.
+* A moved owned file has a new path, so the store refuses it until ``init`` exists.
+  Pointing the configuration back at the old path works.
+* Only one direction is checked, one store with two owned files. Two stores used for one
+  owned file need the UUID in the owned file (#38).
+* An owned path that is itself a symbolic link is known by the link's own path: the link
+  and its target count as two owned files, and pointing the link elsewhere is not noticed
+  (#110).
+* ``decide`` on an unbound store cannot check anything.
+* ``review-file`` reads no configuration: it lists the rows of whichever store
+  ``XDG_DATA_HOME`` selects.
 
 :func:`pending_queue` and :func:`status_counts` leave out rows dispositioned
 ``out_of_scope`` (proposal 0005 section 8).
@@ -78,7 +101,7 @@ __all__ = [
     "status_counts",
 ]
 
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 
 # Version 1. A new store is made as version 1 and then upgraded, so a new store and an
 # upgraded one have the same schema.
@@ -244,6 +267,15 @@ ALTER TABLE rule_acceptances ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0
     CHECK (suspended IN (0, 1));
 """
 
+# Version 5: the owned file the store belongs to (proposal 0005 section 11.1), at most one.
+# Additive only: an older store gets the table empty, and so is unbound.
+_SCHEMA_5: Final = """
+CREATE TABLE owned_file (
+    id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    path BLOB NOT NULL
+);
+"""
+
 _SELECT: Final = (
     "SELECT checksum, source_account, status, reason, period_start, period_end,"
     " coverage_start, closing_balance, balance_currency, closing_balance_date,"
@@ -261,6 +293,19 @@ _BUSY_SECONDS: Final = 5.0
 _REVIEW_VERSION: Final = 2  # the first version that holds a review
 _RULE_RECORDS_VERSION: Final = 3  # the version that added the two tables
 _RULE_CORRECTIONS_VERSION: Final = 4  # the version that counts corrections against a rule
+_OWNED_FILE_VERSION: Final = 5  # the version that records the owned file
+
+# Both ways out, and no path: a `StoreError`'s text holds none.
+_OTHER_OWNED_FILE: Final = (
+    "the staging store belongs to another owned file; nothing was recorded. For another "
+    "ledger, set XDG_DATA_HOME to a directory of its own, given as an absolute path (a "
+    "relative value is ignored). If the owned file was moved or renamed, put it back at "
+    "its old path: a new store would leave the pending rows and decisions behind"
+)
+_UNENCODABLE_OWNED_FILE: Final = (
+    "the path of the owned file cannot be written in the file system's encoding; nothing "
+    "was recorded. Run Autobook in a UTF-8 locale"
+)
 
 
 class StoreError(Exception):
@@ -579,7 +624,9 @@ def _upgrade(connection: sqlite3.Connection) -> None:
         _run(connection, _SCHEMA_2)
     if version < _RULE_RECORDS_VERSION:
         _run(connection, _SCHEMA_3)
-    _run(connection, _SCHEMA_4)
+    if version < _RULE_CORRECTIONS_VERSION:
+        _run(connection, _SCHEMA_4)
+    _run(connection, _SCHEMA_5)
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -631,6 +678,27 @@ class Store:
         """Whether the store can count a correction against a rule (version 4): an older
         one, which ``decide`` opens as it is, cannot."""
         return _schema(self._db)[0] >= _RULE_CORRECTIONS_VERSION
+
+    # --- the owned file ------------------------------------------------------------
+
+    def check_owned_file(self, owned: Path) -> None:
+        """Refuse (:class:`StoreError`) a store that belongs to another owned file than
+        ``owned``. An unbound store, one older than version 5 included, passes. Writes
+        nothing."""
+        if _schema(self._db)[0] < _OWNED_FILE_VERSION:
+            return
+        row = self._db.execute("SELECT path FROM owned_file").fetchone()
+        if row is not None and row[0] != _owned_entry(owned):
+            raise StoreError(_OTHER_OWNED_FILE)
+
+    def bind_owned_file(self, owned: Path) -> None:
+        """:meth:`check_owned_file`, then record ``owned`` as the file an unbound store
+        belongs to. For a store at :data:`SCHEMA_VERSION`, in the transaction already
+        begun, so that a call that fails leaves the store unbound."""
+        self.check_owned_file(owned)
+        self._db.execute(
+            "INSERT OR IGNORE INTO owned_file (id, path) VALUES (1, ?)", (_owned_entry(owned),)
+        )
 
     # --- reads ---------------------------------------------------------------------
 
@@ -1169,6 +1237,18 @@ def status_counts(store: Store) -> dict[str, int]:
         " WHERE disposition IS NOT 'out_of_scope' GROUP BY status"
     )
     return dict(rows.fetchall())
+
+
+def _owned_entry(owned: Path) -> bytes:
+    """The directory entry ``owned`` names: its directory resolved, plus the name as given,
+    never following a link at the name itself (the rule of the ledger reader's
+    ``owned_file_problems``). The file need not exist. As bytes: a directory's name need
+    not be UTF-8, and SQLite takes no such text. A path the file system's encoding cannot
+    write, as in an ASCII locale, names no file there: :class:`StoreError`."""
+    try:
+        return os.fsencode(os.path.join(os.path.realpath(owned.parent), owned.name))
+    except UnicodeEncodeError:
+        raise StoreError(_UNENCODABLE_OWNED_FILE) from None
 
 
 def _day(text: str | None) -> datetime.date | None:
