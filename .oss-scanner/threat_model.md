@@ -494,6 +494,12 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     It proposes one account only when both pass; otherwise it abstains and names the
     failed gate. The thresholds have no default in code and come from backtest
     evidence, and a threshold outside its range is an error, not a clamp.
+    Distance is cosine distance over character n-grams of the whole token, weighted
+    by TF-IDF; text history never contained still counts in the query's length, so
+    it pushes the query away. A word repeated in a token counts once, in the query
+    and in every indexed row, so repeating a known word does not dilute the unknown
+    part of a memo. A near-duplicate (a known word with a suffix or attached
+    punctuation) is a different word and still counts.
   - Only `observed` and `corrected` rows enter the index, all under one normaliser
     version; any other row is an error, never a silent skip.
 - **Review file** (writing built, #32: `pipeline/review_file`, `autobook review-file`;
