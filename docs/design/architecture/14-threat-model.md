@@ -180,6 +180,53 @@ driver hands over.
   credential of a known shape or an account path under a standard top-level
   account; a memo, amount or payee a reporter pasted is the accepted residual
   exposure (ADR-0003, #57).
+- **A mix of files that never was the ledger.** The reader walks the include tree before
+  the load and again after it, reading one file at a time, so saves that fall between its
+  reads can leave a walk with versions of the files that were never on disk together. The
+  re-walk of 14.3 catches this whenever the two walks read something different: it
+  compares each file's bytes, identity (device and inode) and resolved path, not when it
+  was written. It cannot see a mix that both walks read alike. Suppose two files are saved
+  in place between the first walk's reads of them, starting with the one already read;
+  both are restored in place, in reverse order, before the second walk; and the same saves
+  happen again, in the same order, between the second walk's reads. Both walks then read
+  one file's old text and the other's new, a pair that was never on disk together, and the
+  load passes. Accepted, and the window stays open: no lock binds an editor or Fava, and
+  comparing file timestamps as well, which could catch their saves, is not planned. The
+  writer's lock (build step 5b, #38; not built) will close it only to Autobook's own
+  writes, and only for a load made under the same lock: `propose`, `apply`, `undo` and
+  `decide` are to take it, `autobook export` is not.
+- **A plugin's own load can use Beancount's cache.** A plugin that calls
+  `loader.load_file` loads a ledger of its own, outside the reader's loader. If a readable
+  `.<name>.picklecache` is beside that ledger, the call can unpickle it, so a file planted
+  there runs code; the call may also write or remove one. This is a narrow exception to
+  the pickle-cache row of 14.3, which still holds for the reader's own load. The reader
+  leaves the caching and parsing of such a load to Beancount, on purpose, but still keeps
+  the call from running `gpg`. It does not refuse an encrypted file loaded this way. When
+  Beancount parses the file, it does so as if it were plain text, and the plugin gets
+  errors in place of its entries; the reader's own load reports them only if the plugin
+  does. When a current cache answers the call, nothing is parsed: the plugin gets the
+  cached entries, and no parse error unless the cache holds one. Accepted: a plugin is the
+  user's own code in the reader's process, and the call is its choice.
+- **Glob expansion over a symlink cycle.** An include pattern with `**` follows
+  symbolic links, so two or more links that lead back up the tree can make the expansion
+  grow until memory runs out. Accepted, same as Beancount, which expands the pattern
+  the same way. The run hangs or dies, and the reader has written nothing.
+- **An absolute include is read.** The reader accepts one, as Beancount does. The
+  writer's preflight is to refuse it, because the writer's snapshot copy could not
+  redirect it (build step 5b, #38; not built). Whether the reader should refuse includes
+  that lead outside the ledger directory is #134. Accepted until then: reading the file
+  changes nothing, and the user's own ledger names it.
+- **An include pattern that matches the writer's files.** The writer reserves
+  `.autobook-tmp-*` and `.autobook-preimage-*` beside the owned file. A pattern that
+  matches hidden files there, `.*` say, would load a scratch file or pre-image along
+  with the owned file and count the same entries more than once. The reader does not
+  refuse such a pattern. Today Autobook creates neither file, because the writer is not
+  built (build step 5b, #38). Once it is, its preflight refuses such a pattern, but only
+  when Autobook writes: no planned check makes `autobook export` refuse one. Pre-images
+  are kept on disk and never deleted by Autobook, so a pattern added after a write can
+  make `export` load a pre-image and count its entries again, until a write refuses the
+  pattern and the user removes it. Accepted: the pattern is the user's own, and `export`
+  writes no ledger file.
 
 ## 14.5 Gaps
 
