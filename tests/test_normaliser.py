@@ -364,6 +364,183 @@ def test_an_unmapped_account_uses_the_default_profile(tmp_path: Path) -> None:
     assert (result.profile, result.token) == ("default", memo)
 
 
+def test_sepa_reads_a_value_word_that_ends_in_a_tag_as_the_tag(tmp_path: Path) -> None:
+    # The price of finding glued tags; `sepa-separated` is for exports that do not glue.
+    result = _sepa(tmp_path).normalise("SVWZ+ARABIC+ KAFFEE", GIROKONTO)
+    assert (result.profile, result.token) == ("sepa", "ARA")
+
+
+# --- (b2) `sepa-separated`: a tag starts where no letter or digit stands before it --
+
+# A kept purpose text, for the memos of an export that is mapped here by mistake.
+MERCHANT = "SVWZ+BEISPIELMARKT"
+
+
+def _separated(directory: Path) -> normaliser.Normaliser:
+    """A normaliser whose user directory maps GIROKONTO, and only it, to `sepa-separated`."""
+    _map(directory, "sepa-separated")
+    return normaliser.load(directory)
+
+
+def _sepa_and_separated(directory: Path) -> tuple[normaliser.Normaliser, ...]:
+    return _sepa(directory / "sepa"), _separated(directory / "separated")
+
+
+def _tokens(norms: tuple[normaliser.Normaliser, ...], memo: str) -> list[str]:
+    return [norm.normalise(memo, GIROKONTO).token for norm in norms]
+
+
+@pytest.mark.parametrize("before", ["ARA", "MÜ", "X1"])
+@pytest.mark.parametrize("tag", SEPA_TAGS)
+def test_sepa_separated_keeps_a_value_word_that_ends_in_a_tag(
+    tag: str, before: str, tmp_path: Path
+) -> None:
+    word = f"{before}{tag}"
+    result = _separated(tmp_path).normalise(f"SVWZ+{word} KAFFEE", GIROKONTO)
+    assert (result.profile, result.token) == ("sepa-separated", f"{word} KAFFEE")
+
+
+@pytest.mark.parametrize("tag", SEPA_TAGS)
+def test_sepa_separated_does_not_end_a_dropped_value_inside_a_word(
+    tag: str, tmp_path: Path
+) -> None:
+    memo = f"SVWZ+MIETE EREF+ZZZ ARA{tag} KAFFEE"
+    result = _separated(tmp_path).normalise(memo, GIROKONTO)
+    assert (result.profile, result.token) == ("sepa-separated", "MIETE")
+
+
+@pytest.mark.parametrize(
+    "memo",
+    [
+        pytest.param(_all_tags(SEPA_TAGS, " "), id="spaced"),
+        pytest.param(_all_tags(SEPA_TAGS[::-1], " "), id="reversed"),
+        pytest.param(_all_tags(SEPA_TAGS, " ").lower(), id="lower-case"),
+        pytest.param(_all_tags((*DROPPED_VALUES, *KEPT_VALUES), "\n"), id="one-tag-per-line"),
+    ],
+)
+def test_sepa_separated_gives_the_sepa_token_for_separated_fields(
+    memo: str, tmp_path: Path
+) -> None:
+    sepa, separated = _tokens(_sepa_and_separated(tmp_path), memo)
+    assert separated == sepa
+
+
+@pytest.mark.parametrize("letters", [1, 2, 3, 4])
+@pytest.mark.parametrize(
+    "line_break", ["\n", "\r\n", "\r", "\n\n"], ids=["lf", "crlf", "cr", "two-lf"]
+)
+def test_sepa_separated_gives_the_sepa_token_for_split_tags(
+    line_break: str, letters: int, tmp_path: Path
+) -> None:
+    """The memos of the three split-tag matrices of `sepa`, for every tag."""
+    all_split = _all_tags(SEPA_TAGS, " ")
+    for tag in SEPA_TAGS:
+        all_split = all_split.replace(tag, _split(tag, line_break, letters))
+    memos = [all_split]
+    for tag, value in KEPT_VALUES.items():
+        dropped = f"EREF+{DROPPED_VALUES['EREF+']} "
+        memos.append(f"{dropped}{_split(tag, line_break, letters)}{value}")
+    for tag, value in DROPPED_VALUES.items():
+        kept = f"SVWZ+{KEPT_VALUES['SVWZ+']} "
+        memos.append(f"{kept}{_split(tag, line_break, letters)}{value}")
+    norms = _sepa_and_separated(tmp_path)
+    for memo in memos:
+        sepa, separated = _tokens(norms, memo)
+        assert separated == sepa, memo
+
+
+@pytest.mark.parametrize("mark", ["/", "-", ".", ",", ":", ";", ")", "*", "?", "_", "+"])
+def test_sepa_separated_finds_a_tag_right_after_punctuation(mark: str, tmp_path: Path) -> None:
+    norms = _sepa_and_separated(tmp_path)
+    for tag, value in (("IBAN+", DROPPED_VALUES["IBAN+"]), ("BIC+", DROPPED_VALUES["BIC+"])):
+        sepa, separated = _tokens(norms, f"{MERCHANT}{mark}{tag}{value}")
+        assert separated == sepa
+        assert tag not in separated
+        assert value not in separated
+    # The tag after the mark also ends a dropped value, and a kept one is removed.
+    memo = f"EREF+{DROPPED_VALUES['EREF+']}{mark}{MERCHANT}"
+    assert _tokens(norms, memo) == ["BEISPIELMARKT", "BEISPIELMARKT"]
+
+
+@pytest.mark.parametrize("tag", ["IBAN+", "DEBT+"])
+def test_sepa_separated_drops_a_separated_value_of_any_shape(tag: str, tmp_path: Path) -> None:
+    memo = f"{MERCHANT} {tag}0815 ZZZKONTO"
+    result = _separated(tmp_path).normalise(memo, GIROKONTO)
+    assert (result.profile, result.token) == ("sepa-separated", "BEISPIELMARKT")
+
+
+# An account mapped to `sepa-separated` whose export glues its fields. What follows
+# MERCHANT in the memo, and the token where it is not just the merchant.
+_IBAN = f"IBAN+{DROPPED_VALUES['IBAN+']}"
+_DEBT = f"DEBT+{DROPPED_VALUES['DEBT+']}"
+
+
+@pytest.mark.parametrize(
+    ("rest", "expected"),
+    [
+        pytest.param(_IBAN, "BEISPIELMARKT", id="iban"),
+        pytest.param(_DEBT, "BEISPIELMARKT", id="debt"),
+        pytest.param(_DEBT + _IBAN, "BEISPIELMARKT", id="debt-iban"),
+        pytest.param(_IBAN + _DEBT, "BEISPIELMARKT", id="iban-debt"),
+        pytest.param(_IBAN + "BIC+ZZZZDEFFXXX", "BEISPIELMARKT", id="iban-bic"),
+        pytest.param(_IBAN + "SVWZ+MUSTER", "BEISPIELMARKT MUSTER", id="iban-svwz"),
+        pytest.param(_IBAN + "SV\nWZ+MUSTER", "BEISPIELMARKT MUSTER", id="iban-split-svwz"),
+        pytest.param("IBAN+\nDE00ZZZ00000000000000", "BEISPIELMARKT", id="break-after-plus"),
+        pytest.param("IBAN+DE\n00ZZZ00000000000000", "BEISPIELMARKT", id="break-in-start"),
+        pytest.param("IBAN+ DE00ZZZ00000000000000", "BEISPIELMARKT", id="space-after-plus"),
+        pytest.param("IBAN+D E 0 0ZZZ 0000", "BEISPIELMARKT", id="spaced-out"),
+        pytest.param("IBAN+DE00ZZZ0000\nABCD000000", "BEISPIELMARKT", id="break-in-value"),
+        pytest.param("IB\nAN+DE00ZZZ00000000000000", "BEISPIELMARKT", id="split-tag"),
+        pytest.param(_IBAN.lower(), "BEISPIELMARKT", id="lower-case"),
+    ],
+)
+def test_sepa_separated_leaks_no_iban_shaped_value_of_a_glued_tag(
+    rest: str, expected: str, tmp_path: Path
+) -> None:
+    norms = _sepa_and_separated(tmp_path)
+    assert _tokens(norms, f"{MERCHANT}{rest}") == [expected, expected]
+
+
+@pytest.mark.parametrize("filler", [" ", "\n", "\r\n"], ids=["space", "lf", "crlf"])
+@pytest.mark.parametrize("tag", ["IBAN+", "DEBT+"])
+def test_sepa_separated_removes_a_glued_iban_wherever_it_is_wrapped(
+    tag: str, filler: str, tmp_path: Path
+) -> None:
+    """``filler`` at each position of the field, alone or followed by each tag of the set."""
+    field = f"{tag}{DROPPED_VALUES[tag]}"
+    # A space inside a tag makes it no tag at all, under `sepa` too.
+    first = len(tag) if filler == " " else 1
+    followers = [("", "BEISPIELMARKT")]
+    for next_tag, value in {**KEPT_VALUES, **DROPPED_VALUES}.items():
+        expected = f"BEISPIELMARKT {value}" if next_tag in KEPT_VALUES else "BEISPIELMARKT"
+        followers.append((f"{next_tag}{value}", expected))
+        followers.append((f"{_split(next_tag, chr(10), 2)}{value}", expected))
+    norms = _sepa_and_separated(tmp_path)
+    for at in range(first, len(field) + 1):
+        for follower, expected in followers:
+            memo = f"{MERCHANT}{field[:at]}{filler}{field[at:]}{follower}"
+            assert _tokens(norms, memo) == [expected, expected], memo
+
+
+@pytest.mark.parametrize(
+    ("memo", "expected"),
+    [
+        # A glued field is not split, so the merchant is lost ...
+        pytest.param("EREF+NOTPROVIDEDSVWZ+BEISPIELMARKT", "", id="merchant-lost"),
+        # ... or a value that does not start like an IBAN stays in the token.
+        pytest.param(
+            f"{MERCHANT}IBAN+0815ZZZ", "BEISPIELMARKTIBAN+0815ZZZ", id="malformed-stays"
+        ),
+        # A word that ends in IBAN or DEBT, before text that starts like an IBAN.
+        pytest.param("SVWZ+ARAIBAN+ ZZ12 KAFFEE", "ARA", id="word-before-iban-shape"),
+        # A word broken across lines right before a tag's letters, as under `sepa`.
+        pytest.param("SVWZ+ARA\nBIC+ KAFFEE", "ARA", id="word-broken-before-tag"),
+    ],
+)
+def test_the_limits_of_sepa_separated(memo: str, expected: str, tmp_path: Path) -> None:
+    assert _separated(tmp_path).normalise(memo, GIROKONTO).token == expected
+
+
 # --- (c) user profiles replace package profiles -----------------------------------
 
 
