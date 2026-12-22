@@ -1474,11 +1474,11 @@ are recorded; 3 for a file with no header, with a header that names no recorded
 review, or with a row that is not in that review or was proposed again since; 5 for a file
 that does not parse or a decision R4 refuses, with the line number (the row ID where the
 refusal is of a row the file does not list) or that the hand-back check refuses, with the
-reason; 2 for a configuration, ledger or store error, or a `FILE` that `lstat` does not
-find. Every refusal records nothing, and no message quotes the file. The framing and
-the header are checked before staging is opened, and `decide` opens the store as it is:
-it creates none and upgrades no version 1 store, which holds no review (exit 3). So a
-refusal and `--check` leave the store byte-identical.
+reason; 2 for a configuration, ledger or store error, or a `FILE` whose first `lstat`
+fails with `ENOENT`, `ENOTDIR` or `ENAMETOOLONG`. Every refusal records nothing, and no
+message quotes the file. The framing and the header are checked before staging is opened,
+and `decide` opens the store as it is: it creates none and upgrades no version 1 store,
+which holds no review (exit 3). So a refusal and `--check` leave the store byte-identical.
 
 - `pipeline/handback.py` is the hand-back check of proposal 0005 section 12, in two
   steps. The first is the command's first step, before the configuration, the ledger and
@@ -1492,8 +1492,10 @@ refusal and `--check` leave the store byte-identical.
   a closed standard descriptor. The second reads the file through that
   descriptor and refuses it if its owner, mode, size, modification or change time differ,
   or the path no longer names the same device and inode. A check that cannot be made
-  refuses. The writer lock that section 12 puts between the two steps is not built (#38):
-  a `decide` running at the same time is not waited for before the file is read.
+  refuses, except where the first `lstat` fails with `ENOENT`, `ENOTDIR` or
+  `ENAMETOOLONG`: that counts as no file handed back, and is exit 2 for `decide` and
+  `rules accept`. The writer lock that section 12 puts between the two steps is not built
+  (#38): a `decide` running at the same time is not waited for before the file is read.
 - `pipeline/review_parser.py` is the parser: a pure function from the file's bytes and the
   typed facts of staging, the review record and the chart of accounts to one decision for
   each listed row, or the first error. It reads every row kind of proposal 0005 section 12

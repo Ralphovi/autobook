@@ -507,7 +507,7 @@ def _decide(args: argparse.Namespace) -> int:
         handed = handback.check(args.review_file)
     except handback.RefusedError as exc:
         return _fail(str(exc), _EXIT_REVIEW_FILE)
-    except FileNotFoundError as exc:  # nothing was handed back: a usage error
+    except handback.NothingHandedBackError as exc:  # a usage error
         return _fail(f"cannot read the review file: {exc.strerror or 'an I/O error'}")
     with handed:
         return _decide_handed(args, handed)
@@ -585,7 +585,7 @@ def _rules_accept(args: argparse.Namespace) -> int:  # noqa: PLR0911 - one per r
             f"the candidate file is refused: {exc.reason}; nothing was recorded",
             _EXIT_REVIEW_FILE,
         )
-    except FileNotFoundError as exc:  # nothing was handed back: a usage error
+    except handback.NothingHandedBackError as exc:  # a usage error
         return _fail(f"cannot read the candidate file: {exc.strerror or 'an I/O error'}")
     # They load numpy and scikit-learn: see `main`.
     from autobook.pipeline import rule_accept, rule_candidates, rules  # noqa: PLC0415
