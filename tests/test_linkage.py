@@ -14,6 +14,7 @@ change reverted each test runs and fails instead of the file failing to import.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import json
 import os
@@ -180,11 +181,12 @@ def _report(
     documents: Iterable[SyntheticDocument] = DOCUMENTS,
     *,
     credit_note_types: tuple[str, ...] = CREDIT_NOTE_TYPES,
+    reader: FakePaperless | None = None,
 ) -> dict[str, Any]:
     return trial.linkage(
         contracts.CorpusContract(rows=tuple(rows)),
         _norm(tmp_path),
-        FakePaperless(documents),
+        FakePaperless(documents) if reader is None else reader,
         currency="EUR",
         before_days=BEFORE_DAYS,
         after_days=AFTER_DAYS,
@@ -242,6 +244,7 @@ def test_the_report_holds_the_planted_numbers(tmp_path: Path) -> None:
                 "unparseable_total": 1,
                 "too_many_decimals": 1,
                 "not_positive": 1,
+                "malformed_metadata": 0,
             },
             "duplicates_dropped": 2,
             "outside_types": 4,
@@ -317,6 +320,94 @@ def test_an_earlier_month_takes_the_bill_two_months_could(tmp_path: Path) -> Non
     assert report["lag_days"] == {"1": 1}
     # February's row alone does take it: only January's link keeps it away.
     assert _report(tmp_path, rows[:1], [bill])["matching"]["paired"] == 1
+
+
+class _Changing(FakePaperless):
+    """paperless that changes once it has answered ``after`` bill queries. A read is two."""
+
+    def __init__(
+        self,
+        first: Iterable[SyntheticDocument],
+        later: Iterable[SyntheticDocument],
+        *,
+        after: int = 2,
+    ) -> None:
+        super().__init__(first)
+        self.later = FakePaperless(later)
+        self.after = after
+        self.queries: list[tuple[str, ...]] = []
+
+    def bills(self, **query: Any) -> paperless.BillQueryResult:
+        self.queries.append(tuple(query["document_types"]))
+        if len(self.queries) > self.after:
+            return self.later.bills(**query)
+        return super().bills(**query)
+
+
+@pytest.mark.parametrize("malformed_first", [False, True])
+def test_every_month_is_matched_on_the_read_the_skips_are_counted_from(
+    tmp_path: Path, malformed_first: bool
+) -> None:
+    """One document's metadata is malformed in one read and not in the next. Whichever
+    answer is used, the counts and the matches must come from the same one."""
+    # One of the two equal bills that make a January row ambiguous: without it the row pairs.
+    broken = tuple(
+        dataclasses.replace(document, original_checksum="")
+        if document.id == 900007
+        else document
+        for document in DOCUMENTS
+    )
+    first, later = (broken, DOCUMENTS) if malformed_first else (DOCUMENTS, broken)
+    reader = _Changing(first, later)
+
+    report = _report(tmp_path, reader=reader)
+
+    january = report["months"]["by_month"]["2025-01"]
+    skipped = report["documents"]["skipped"]["malformed_metadata"]
+    if malformed_first:
+        assert (january, skipped) == (_month(9, 7, 0, 2), 1)
+    else:
+        assert (january, skipped) == (_month(9, 6, 1, 2), 0)
+    assert report == _report(tmp_path, documents=first)
+    assert reader.queries == [BILL_TYPES, CREDIT_NOTE_TYPES]
+
+
+def test_a_document_counted_as_skipped_can_still_be_paired(tmp_path: Path) -> None:
+    """The counts are of what the read's two queries skipped, not of what the months lack:
+    a bill with malformed metadata is retyped to a credit note before the second query,
+    which reads it whole."""
+    first = [dataclasses.replace(_bill(900001, 1, 5, "EUR4290.17"), original_checksum="")]
+    later = [_bill(900001, 1, 5, "EUR4290.17", kind="Gutschrift")]
+    rows = [
+        _row("BEISPIELMARKT", 1, 7, 429017),
+        _row("BEISPIELMARKT", 1, 7, 429017, sign="in"),
+    ]
+
+    report = _report(tmp_path, rows, reader=_Changing(first, later, after=1))
+
+    assert report["documents"]["skipped"]["malformed_metadata"] == 1
+    assert report["months"]["by_month"] == {"2025-01": _month(2, 1, 0, 1)}
+
+
+@pytest.mark.parametrize("month", [1, 4])
+def test_a_copy_outside_the_months_own_range_does_not_change_its_match(
+    tmp_path: Path, month: int
+) -> None:
+    """Two copies of one invoice differ in their date, so together they conflict and pair
+    with nothing. The one read holds both, but each month's own range only one."""
+    copies = [
+        _bill(900001, 1, 5, "EUR4290.17"),
+        _bill(900002, 4, 5, "EUR4290.17", checksum=900001),
+    ]
+    # The other month's row has no bill. It is there to widen the read to both copies.
+    rows = [_row("BEISPIELMARKT", month, 7, 429017), _row("ZOOHANDLUNG", 5 - month, 7, 551123)]
+
+    report = _report(tmp_path, rows, copies)
+
+    assert report["documents"]["duplicates_dropped"] == 1  # both copies were read
+    by_month = report["months"]["by_month"]
+    assert by_month[f"2025-{month:02d}"] == _month(1, 1, 0, 0)
+    assert by_month[f"2025-{5 - month:02d}"] == _month(1, 0, 0, 1)
 
 
 def test_a_month_without_rows_and_an_empty_corpus(tmp_path: Path) -> None:
