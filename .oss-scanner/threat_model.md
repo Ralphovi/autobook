@@ -388,11 +388,16 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     nothing but `--out`.
   - Tier-1 rules are keyed on a creditor ID extracted from the counterparty-influenced
     `raw_memo`. The ID is trusted only from a memo with exactly one `CRED+` tag that
-    stands before any `SVWZ+`, `ABWA+` or `ABWE+` tag, so text in the purpose field can at
-    most remove a row's creditor ID, sending it to the merchant-pattern tier; it cannot
-    substitute one. The rule assumes the bank writes the creditor ID before the purpose
-    text; the report counts refused IDs by reason so a real history can show where it
-    does not hold.
+    stands before any `SVWZ+`, `ABWA+` or `ABWE+` tag, and only as an ASCII value in the
+    creditor-identifier shape, a German one (`DE`) with exactly 18 characters. Text after
+    one of those three tags can at most remove a row's creditor ID, sending it to the
+    merchant-pattern tier; it can never supply one. Where the bank wrote no `CRED+`, any
+    other text can supply one, including the value of `EREF+` and text with no tag in
+    front. The rule engine reads IDs with this same extractor, so a payer who controls
+    `EREF+` or untagged text on an incoming payment can pick which creditor-ID rule
+    matches, among those whose `source` and `sign` fit the line. The rule assumes the
+    bank writes the creditor ID before the purpose text; the report counts refused IDs by
+    reason so a real history can show where it does not hold.
   - The mining library's `Candidate` and `MiningRow` hold creditor IDs, tokens and
     accounts in memory; those fields are kept out of `repr` and out of every message, and
     a refused setting is named by its field, never its value.

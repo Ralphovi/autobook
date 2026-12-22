@@ -13,12 +13,13 @@ Two tiers are mined, with no model:
 
 * **tier 1, creditor ID** — rows grouped by ``(source_account, sign, creditor_id)``. The
   creditor ID is read from the row's ``raw_memo`` under a trust rule
-  (:func:`creditor_id_refusal`): only a single ``CRED+`` tag that stands before the
-  purpose text counts;
+  (:func:`creditor_id_refusal`): only a single ``CRED+`` tag that stands before any
+  ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag counts;
 * **tier 4, merchant pattern** — rows with no creditor ID, per ``(source_account,
-  sign)``. A token is a *seed* when the kNN query for it passes both gates, the rows whose
-  token is exactly it all name one destination, and that destination is the query's
-  candidate. The seed proposes its literal form ``^TOKEN(?!\\w)``, compiled by
+  sign)``. A token is a *seed* when the kNN query for it passes both gates, at least
+  :data:`MIN_ROWS` rows have exactly it as their token, those rows all name one
+  destination, and that destination is the query's candidate. The seed proposes its
+  literal form ``^TOKEN(?!\\w)``, compiled by
   :mod:`autobook.pipeline.rule_pattern` like any rule's pattern, and the rows whose token
   matches it are the group. The kNN gates the cluster here; it does not classify.
   Other merchants' rows take part in the query and its gates, but cannot veto a seed.
@@ -91,7 +92,7 @@ __all__ = [
 ]
 
 # Proposal 0004 section 2: at least this many rows, and this share of the recency-weighted
-# votes on one destination.
+# votes on one destination. A tier-4 seed needs that many rows of its own token too.
 MIN_ROWS: Final = 6
 MIN_AGREEMENT: Final = 0.98
 
@@ -148,8 +149,9 @@ _ANY_TAG: Final = _tags(_TAGS)
 _CRED_TAG: Final = _tags(["CRED"])
 _PURPOSE_TAG: Final = _tags(_PURPOSE_TAGS)
 # A SEPA creditor identifier: two letters, two digits, three alphanumerics, then 1-28
-# alphanumerics.
+# alphanumerics. A German one has exactly 18 characters.
 _CREDITOR_ID: Final = re.compile(r"[A-Z]{2}[0-9]{2}[A-Z0-9]{3}[A-Z0-9]{1,28}")
+_GERMAN_ID_LENGTH: Final = 18
 _LAYOUT: Final = re.compile(r"[\r\n ]")
 
 CreditorIdRefusal = Literal["multiple", "after_purpose", "malformed"]
@@ -164,12 +166,15 @@ CREDITOR_ID_REFUSALS: Final[tuple[CreditorIdRefusal, ...]] = (
 def _read_creditor_id(raw_memo: str) -> tuple[str | None, CreditorIdRefusal | None]:
     """The memo's creditor ID, or why a memo with a ``CRED+`` tag has none.
 
-    Trusted only where the bank puts it: exactly one ``CRED+`` tag, standing before any
-    ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag. Its value runs up to the next tag of the full
-    set, or the end, and is accepted only in the creditor-identifier shape once line
-    breaks and spaces are removed. Whoever writes the purpose text can at most *remove* a
-    row's creditor ID this way, by adding a ``CRED+`` of their own; they cannot substitute
-    one.
+    The trust rule: exactly one ``CRED+`` tag, standing before any ``SVWZ+``, ``ABWA+``
+    or ``ABWE+`` tag. Its value runs up to the next tag of the full set, or the end. It is
+    accepted only if the memo's own characters there are all ASCII and, with line breaks
+    and spaces removed, it passes :func:`is_creditor_id`.
+
+    Text after an ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag can at most *remove* a row's
+    creditor ID this way, by adding a ``CRED+`` of its own; it can never supply one.
+    Where the bank wrote no ``CRED+``, any other text can supply one, the value of
+    ``EREF+`` and text with no tag in front included.
     """
     memo = raw_memo.upper()
     found = list(_CRED_TAG.finditer(memo))
@@ -182,10 +187,13 @@ def _read_creditor_id(raw_memo: str) -> tuple[str | None, CreditorIdRefusal | No
     if purpose is not None and purpose.start() < cred.start():
         return None, "after_purpose"
     following = _ANY_TAG.search(memo, cred.end())
-    value = _LAYOUT.sub(
-        "", memo[cred.end() : len(memo) if following is None else following.start()]
-    )
-    if _CREDITOR_ID.fullmatch(value) is None:
+    span = slice(cred.end(), len(memo) if following is None else following.start())
+    # `upper()` turns some non-ASCII characters into ASCII, and some into two or more
+    # (`ß` into `SS`), so a position in `memo` is not one in `raw_memo`. One flag per
+    # character of `memo` says whether it came from a non-ASCII character.
+    foreign = [not char.isascii() for char in raw_memo for _ in char.upper()]
+    value = _LAYOUT.sub("", memo[span])
+    if any(foreign[span]) or not is_creditor_id(value):
         return None, "malformed"
     return value, None
 
@@ -194,15 +202,22 @@ def read_creditor_id(raw_memo: str) -> str | None:
     """The creditor ID the memo is trusted to carry, else ``None``.
 
     The one extractor, for mining and for the rule engine: exactly one ``CRED+`` tag
-    before the purpose text, its value in the creditor-identifier shape.
+    before any ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag, its value in ASCII and accepted by
+    :func:`is_creditor_id`.
     :func:`creditor_id_refusal` says why a memo with a ``CRED+`` tag has none.
     """
     return _read_creditor_id(raw_memo)[0]
 
 
 def is_creditor_id(value: str) -> bool:
-    """Whether ``value`` has the creditor-identifier shape :func:`read_creditor_id` yields."""
-    return _CREDITOR_ID.fullmatch(value) is not None
+    """Whether ``value`` is a creditor identifier as :func:`read_creditor_id` yields it.
+
+    The SEPA shape in upper-case ASCII, without spaces; a German one (``DE``) has exactly
+    18 characters. The lengths of other countries and the check digits are not checked.
+    """
+    if _CREDITOR_ID.fullmatch(value) is None:
+        return False
+    return not value.startswith("DE") or len(value) == _GERMAN_ID_LENGTH
 
 
 def creditor_id_refusal(raw_memo: str) -> CreditorIdRefusal | None:
@@ -210,8 +225,9 @@ def creditor_id_refusal(raw_memo: str) -> CreditorIdRefusal | None:
 
     ``None`` for a memo with an accepted creditor ID and for one with no ``CRED+`` tag
     at all. ``multiple``: two or more ``CRED+`` tags. ``after_purpose``: the single tag
-    stands after an ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag. ``malformed``: its value does
-    not have the creditor-identifier shape. The reason holds no part of the memo.
+    stands after an ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag. ``malformed``: its value holds
+    a non-ASCII character or does not pass :func:`is_creditor_id`. The reason holds no
+    part of the memo.
     """
     return _read_creditor_id(raw_memo)[1]
 
@@ -516,15 +532,16 @@ def _tier4(
             if not token.strip():
                 continue
             # (ii) The token's own rows, by exact equality (not the query's distance-0
-            # voters: a reordered token is at distance 0 too), name one destination.
+            # voters: a reordered token is at distance 0 too), are MIN_ROWS or more and
+            # name one destination. Longer names the pattern matches do not add to them.
+            if len(by_token[token]) < MIN_ROWS:
+                continue
             own = {row.destination_account for row in by_token[token]}
             if len(own) != 1:
                 continue
             key = literal_pattern(token)
             pattern = compile_pattern("mined key", key)
             group = _matching(pattern, token, names, by_token)
-            if len(group) < MIN_ROWS:
-                continue  # `_verdict` would refuse it; spares the query
             result = index.query(token, source, sign, as_of=cutoff, normaliser_version=version)
             # (i) both gates pass, and (iii) the query's candidate is that destination.
             # Other merchants' rows count only through the gates, never as a veto.

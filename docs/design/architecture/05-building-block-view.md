@@ -1118,7 +1118,7 @@ builder reports conflicts between any two tiers on historical rows.
     | Key | Value |
     |-----|-------|
     | `id` | Required, unique, `[a-z0-9][a-z0-9-]*` |
-    | `match` | Required. Exactly one of `pattern` (tier 4, the rule-pattern language of proposal 0005 section 6.1) and `creditor_id` (tier 1, a SEPA creditor identifier in upper case without spaces) |
+    | `match` | Required. Exactly one of `pattern` (tier 4, the rule-pattern language of proposal 0005 section 6.1) and `creditor_id` (tier 1, a SEPA creditor identifier in upper case without spaces; a German ID has exactly 18 characters) |
     | `target` | An account in colon form. Exactly one of `target` and `splits`, except in a trade rule |
     | `splits` | A non-empty list of `{ account, type = "fixed", cents }` (a positive integer) and at most one `{ account, type = "remainder" }` |
     | `source` | Optional account; absent means any. Required for a mined and for a trade rule |
@@ -1610,18 +1610,31 @@ candidate on the rows dated on or after it:
   is read from the corpus row's `raw_memo`, never from the normalised token, with the
   SEPA tags found as the `sepa` profile finds them (no word boundary in front, line
   breaks anywhere inside a tag), whatever profile the account maps to. It is trusted
-  only where the bank puts it: the memo must hold exactly one `CRED+` tag, and that tag
-  must stand before any `SVWZ+`, `ABWA+` or `ABWE+` tag, which the counterparty or the
-  user writes. Its value, up to the next tag, must have the SEPA creditor-identifier
-  shape. Any other row has no creditor ID and goes to tier 4, so text in the purpose
-  field can at most remove a row's creditor ID, never substitute one. The rule assumes
-  that a bank's field 86 puts the creditor ID before the purpose text; the backtest
-  report counts every refusal by reason, so a real history can show whether it bites.
+  only from a memo that holds exactly one `CRED+` tag, standing before any `SVWZ+`,
+  `ABWA+` or `ABWE+` tag, which the counterparty or the user writes. Its value runs up to
+  the next tag, or the end. The memo's own characters there must all be ASCII (checked
+  before upper-casing, which would turn `ß` into `SS`), and with line breaks and spaces
+  removed the value must have the SEPA creditor-identifier shape, a German one (`DE`)
+  with exactly 18 characters. Any other row has no creditor ID and goes to tier 4.
+  - *What the trust rule checks.* Text after an `SVWZ+`, `ABWA+` or `ABWE+` tag can at
+    most remove a row's creditor ID, never supply one. Where the bank wrote no `CRED+`,
+    any other text can supply one, including the value of `EREF+` and text with no tag in
+    front. The rule assumes that a bank's field 86 puts the creditor ID before the
+    purpose text; the backtest report counts every refusal by reason, so a real history
+    can show whether it bites.
+  - *Known limits of the length check.* Only German IDs have their length checked, so
+    untagged text after another country's ID is still glued into it
+    (`CRED+AT00ZZZ00000000001 RECHNUNG 4711`). And a German ID that is too short is still
+    accepted when the text after it brings it to 18 characters
+    (`CRED+DE00ZZZ0000000001 X` gives `DE00ZZZ0000000001X`).
 - **Tier 4, merchant pattern.** The rows with no creditor ID, per
   `(source_account, sign)`, form a kNN index under the caller's gates. A token *t* is a
-  seed when the query for *t* passes both gates, the rows whose token is exactly *t* all
-  name one destination, and that destination is the query's candidate. Other merchants'
-  rows take part in the query and its gates, but cannot veto a seed. The seed proposes
+  seed when the query for *t* passes both gates, at least 6 rows have exactly *t* as their
+  token, those rows all name one destination, and that destination is the query's
+  candidate. The rows of longer names that the pattern also matches do not count towards
+  those 6: a shop with several names and too few rows under each needs a hand-written
+  rule pattern. Other merchants' rows take part in the query and its gates, but cannot
+  veto a seed. The seed proposes
   the pattern `^` + *t* + `(?!\w)`: anchored at the start and at the end of a word, so it
   matches `MUSTER GMBH.` and `ZETA MARKT` but `ZETA` does not match `ZETAX`. The rows
   whose token matches the pattern are the group. The kNN gates the cluster here and does
@@ -1959,6 +1972,8 @@ The backtest's method:
   `transfers`.
 - **Refused creditor IDs.** `creditor_id_refused` counts the test rows with a `CRED+` tag
   but no accepted creditor ID, by reason: `multiple`, `after_purpose` and `malformed`.
+  `malformed` includes a value with a non-ASCII character, and a German ID that is not 18
+  characters long, for instance with untagged text glued to it.
 - **Upper bound.** `upper_bound.knn_leave_one_out`: one index over all rows,
   every row queried with `exclude=row`. Never under `methods`, never in the sweep. It is
   a ceiling, not an estimate of production, so no refusal above applies to it.

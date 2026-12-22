@@ -596,6 +596,49 @@ def test_tier4_keeps_the_six_row_minimum_among_other_merchants(tmp_path: Path) -
     assert mined(mixed_partition(5), tmp_path) == ()
 
 
+def test_tier4_mines_nothing_when_a_seed_fails_the_knn_gates(tmp_path: Path) -> None:
+    # Two merchants one letter apart, booked differently. Each has enough rows of its own,
+    # which agree, so only the gates keep the pair from being mined.
+    markt = [row("ZETA MARKT", LEBENSMITTEL, 2025, 1, day) for day in range(2, 8)]
+    markts = [row("ZETA MARKTS", MIETE, 2025, 1, day) for day in range(10, 20)]
+
+    assert mined(corpus(markt, markts), tmp_path) == ()
+    # The control: each alone is mined.
+    assert [c.rows for c in mined(corpus(markt), tmp_path)] == [6]
+    assert [c.rows for c in mined(corpus(markts), tmp_path)] == [10]
+
+
+def test_tier4_takes_no_seed_whose_own_rows_disagree(tmp_path: Path) -> None:
+    # One booking of four years ago disagrees. It weighs too little to fail the group's
+    # agreement or the kNN gates, so only the seed's own rows refuse the token.
+    old = row("ZETA", MIETE, 2021, 1, 15)
+    recent = [row("ZETA", LEBENSMITTEL, 2025, 1, day) for day in range(2, 14)]
+
+    assert mined(corpus(old, recent), tmp_path) == ()
+    assert [c.rows for c in mined(corpus(recent), tmp_path)] == [12]
+
+
+def test_tier4_needs_six_rows_of_the_token_that_seeds_the_pattern(tmp_path: Path) -> None:
+    # Six rows match `ZETA`, but only one of them is `ZETA`: not enough to book whatever
+    # else starts with that word.
+    one = row("ZETA", LEBENSMITTEL, 2025, 1, 2)
+    longer = [row("ZETA MARKT", LEBENSMITTEL, 2025, 1, day) for day in range(3, 6)]
+    longer += [row("ZETA BACKEREI", LEBENSMITTEL, 2025, 1, day) for day in range(6, 8)]
+
+    assert mined(corpus(one, longer), tmp_path) == ()
+
+    own = [row("ZETA", LEBENSMITTEL, 2025, 1, day) for day in range(10, 15)]
+    # Five rows of its own are one too few, though the pattern's group has six.
+    assert mined(corpus(own, longer[0]), tmp_path) == ()
+
+    (candidate,) = mined(corpus(one, own, longer), tmp_path)
+
+    # Six rows of its own seed it; `rows` counts the whole pattern group.
+    assert (candidate.tier, candidate.destination, candidate.rows) == (4, LEBENSMITTEL, 11)
+    assert re.compile(candidate.key).match("ZETA APOTHEKE") is not None
+    assert re.compile(candidate.key).match("ZETAX") is None
+
+
 # --- (7) the pattern's anchor -----------------------------------------------------------
 
 
@@ -668,6 +711,110 @@ def test_the_creditor_id_is_trusted_only_where_the_bank_put_it(tmp_path: Path) -
     assert found == {name: expected for name, (_, expected, _) in memos.items()}
     reasons = {name: library.creditor_id_refusal(memo) for name, (memo, _, _) in memos.items()}
     assert reasons == {name: reason for name, (_, _, reason) in memos.items()}
+
+
+@pytest.mark.parametrize(
+    "memo",
+    [
+        f"EREF+CRED+{creditor(1)} SVWZ+ GUTSCHRIFT",
+        f"UEBERWEISUNG CRED+{creditor(1)}",
+    ],
+)
+def test_a_creditor_id_the_bank_did_not_write_is_still_read(memo: str) -> None:
+    # A known limit of the trust rule, pinned so that a change to it is deliberate: where
+    # the bank wrote no `CRED+`, the value of `EREF+` or untagged text can supply one.
+    assert mining().read_creditor_id(memo) == creditor(1)
+    assert mining().creditor_id_refusal(memo) is None
+
+
+@pytest.mark.parametrize(
+    "memo",
+    [
+        # Upper-cased, each value would be a German identifier of 18 characters.
+        "CRED+DE00Zß00000000001 SVWZ+ X",
+        "CRED+DE00Z\u017f000000000001 SVWZ+ X",  # long s
+        "CRED+DE00Z\u0131000000000001",  # dotless i
+        # The next tag begins inside the `SS` that `ß` becomes.
+        "CRED+DE00ZZZ0000000000ßVWZ+ X",
+        # Non-ASCII text in front moves the positions.
+        "STRAßE CRED+DE00Z\u017f000000000001 SVWZ+ X",
+    ],
+)
+def test_a_creditor_id_with_a_non_ascii_character_is_malformed(
+    memo: str, tmp_path: Path
+) -> None:
+    assert mining().read_creditor_id(memo) is None
+    assert mining().creditor_id_refusal(memo) == "malformed"
+
+    data = corpus(row("ALPHA", STROM, 2025, 1, 3), row(memo, STROM, 2025, 2, 3))
+    report = run(data, tmp_path)
+
+    assert report["creditor_id_refused"] == {
+        "multiple": 0,
+        "after_purpose": 0,
+        "malformed": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    "memo",
+    [
+        f"STRAßE CRED+{creditor(1)} SVWZ+ CAFÉ",
+        # Two ligatures, and a long s that makes the `SVWZ+` tag.
+        f"\ufb06\ufb06 CRED+{creditor(1)}\u017fVWZ+ CAFÉ",
+        f"straße cred+{creditor(1).lower()} svwz+ café",
+    ],
+)
+def test_non_ascii_text_outside_the_creditor_id_changes_nothing(memo: str) -> None:
+    assert mining().read_creditor_id(memo) == creditor(1)
+    assert mining().creditor_id_refusal(memo) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        f"{creditor(1)} RECHNUNG 4711",
+        f"{creditor(1)} MAX MUSTERMANN",
+        f"{creditor(1)} 4711",
+        creditor(1)[:-1],
+    ],
+)
+def test_a_german_creditor_id_that_is_not_18_characters_is_malformed(value: str) -> None:
+    for memo in (f"CRED+{value}", f"CRED+{value} SVWZ+ X"):
+        assert mining().read_creditor_id(memo) is None
+        assert mining().creditor_id_refusal(memo) == "malformed"
+    assert not mining().is_creditor_id(value.replace(" ", ""))
+
+
+def test_an_18_character_german_creditor_id_may_be_split_by_layout() -> None:
+    cid = creditor(1)
+    assert len(cid) == 18
+    memo = f"CRED+ {cid[:2]} {cid[2:9]}\r\n{cid[9:]} \nSVWZ+ X"
+
+    assert mining().read_creditor_id(memo) == cid
+    assert mining().is_creditor_id(cid)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("AT00ZZZ0000000001", "AT00ZZZ0000000001"),
+        ("NL00ZZZ000000000001", "NL00ZZZ000000000001"),
+        # A known limit: untagged text after another country's identifier is glued to it.
+        ("AT00ZZZ00000000001 RECHNUNG 4711", "AT00ZZZ00000000001RECHNUNG4711"),
+    ],
+)
+def test_only_a_german_creditor_id_has_its_length_checked(value: str, expected: str) -> None:
+    assert len(expected) != 18
+
+    assert mining().read_creditor_id(f"CRED+{value} SVWZ+ X") == expected
+    assert mining().creditor_id_refusal(f"CRED+{value} SVWZ+ X") is None
+    assert mining().is_creditor_id(expected)
+
+
+def test_a_german_creditor_id_too_short_takes_the_text_that_completes_it() -> None:
+    # The other known limit: 17 characters and one of untagged text make 18.
+    assert mining().read_creditor_id("CRED+DE00ZZZ0000000001 X") == "DE00ZZZ0000000001X"
 
 
 def test_a_creditor_id_in_the_purpose_text_mines_no_creditor_rule(tmp_path: Path) -> None:
