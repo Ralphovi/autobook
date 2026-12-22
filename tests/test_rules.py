@@ -923,6 +923,18 @@ def test_a_bad_rule_refuses_the_whole_file(tmp_path: Path, case: str) -> None:
     assert CREDITOR not in message.upper()
 
 
+def test_a_german_creditor_id_of_17_characters_is_refused(tmp_path: Path) -> None:
+    short = CREDITOR[:-1]
+    assert (short[:2], len(short)) == ("DE", 17)
+    table = rule("strom", creditor=short, target=STROM)
+
+    message = refusal(write(tmp_path, "version = 1\n" + table))
+
+    assert message.startswith('rule[1] (id "strom"): match.creditor_id: ')
+    assert "a German ID has 18 characters" in message
+    assert short not in message.upper()
+
+
 def test_a_duplicate_id_is_refused(tmp_path: Path) -> None:
     table = rule("rewe", pattern="^A", target=STROM)
     other = rule("other", pattern="^B", target=STROM)

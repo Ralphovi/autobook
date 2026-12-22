@@ -439,7 +439,7 @@ def _match(entry: dict[str, Any], where: str) -> tuple[RulePattern | None, str |
     if not isinstance(creditor_id, str) or not is_creditor_id(creditor_id):
         raise RulesError(
             f"{where}: match.creditor_id: not a SEPA creditor identifier (upper case, no "
-            "spaces)"
+            "spaces; a German ID has 18 characters)"
         )
     return None, creditor_id
 
