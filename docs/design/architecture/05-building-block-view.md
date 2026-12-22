@@ -1442,11 +1442,13 @@ fixes is fixed here:
   `[]` where none is shown. `reviews.baselines` is the specification's (R3).
 
 **As built (#194, #195).** `autobook decide --from FILE [--check] [--config PATH]` first
-checks the file handed back (`pipeline/handback.py`, below), then loads the main
-ledger as `propose` does, for its chart of accounts, reads the file, and records its
-decisions to staging in one `BEGIN IMMEDIATE` transaction begun before the first staging
-read. It writes no ledger. `--check` does everything but the write. It exits 0 when the
-decisions are recorded; 3 for a file with no header, with a header that names no recorded
+checks the file handed back (`pipeline/handback.py`, below), then loads the main ledger as
+`propose` does, for its chart of accounts, reads the file, and records its decisions to
+staging in one `BEGIN IMMEDIATE` transaction begun before the first staging read. In it, a
+store that belongs to another owned file than the configuration's is refused (exit 2, *One
+store per owned file*) before any row is read; `decide` never binds an unbound store. It
+writes no ledger. `--check` does everything but the write. It exits 0 when the decisions
+are recorded; 3 for a file with no header, with a header that names no recorded
 review, or with a row that is not in that review or was proposed again since; 5 for a file
 that does not parse or a decision R4 refuses, with the line number (the row ID where the
 refusal is of a row the file does not list) or that the hand-back check refuses, with the
@@ -1646,7 +1648,8 @@ a refusal exits 2 with no `--out`.
   unless the rules file holds that rule and it is stale (below).
 - **The store** may be missing, empty or at version 1: it then holds no record. Version 2
   holds no acceptance or rejection record either, version 3 holds both and no correction
-  count, and version 4 holds the counts as well. It is read as it is and never upgraded.
+  count, and version 4 and later hold the counts as well. It is read as it is and never
+  upgraded.
   One that cannot be read (not private, an unknown version) refuses the run with its fixed
   reason, for going on would offer rejected candidates again without saying so.
 - **Stale rules** (`autobook.pipeline.rule_staleness`, proposal 0004 §4, "Rules go
@@ -1810,8 +1813,9 @@ it was: written `auto = false`, or kept suspended (below).
   rule the file lacks is appended with `auto = false`. No later acceptance lifts it
   either: each is held to the bars of the one before, back to these. Where the numbers
   meet both bars, standard error says that the rule stays suspended, naming its ID only.
-- **Staging** (version 4) records, in one transaction, each accepted rule (rule ID,
-  candidate ID, held-out numbers, bars, `mined_cutoff`, the rule's correction count it saw,
+- **Staging** (version 4 and later) records, in one transaction, each accepted rule (rule
+  ID, candidate ID, held-out numbers, bars, `mined_cutoff`, the rule's correction count it
+  saw,
   whether it keeps a suspension, sequence and time) and each rejected candidate (candidate
   ID, coverage, correct count). Accepting a candidate drops its rejection. A store that is
   missing, empty or at version 1 or 2 holds no record; one at version 3 holds the records
@@ -2102,6 +2106,10 @@ rule_corrections(rule_id PK,             -- version 4: the corrections review re
           corrections)                    -- against the rule; never lowered
                                           -- rule_acceptances gains corrections_baseline
                                           -- (the count it saw) and suspended (0 | 1)
+
+owned_file(id PK,                        -- version 5: 1; at most one row, none while unbound
+          path)                           -- BLOB: the owned file the store belongs to
+                                          -- (*One store per owned file*, below)
 ```
 
 `line_key` is the bank-supplied line ID, or for sources whose IDs are
@@ -2129,7 +2137,7 @@ Amounts are integer cents. Document fields are IDs and counts, never content.
 
 **As built (#160, #31).** `staging.py` creates or opens SQLite at
 `$XDG_DATA_HOME/autobook/staging.sqlite3` (`~/.local/share/…` without it) with `PRAGMA
-user_version = 4`, and holds every table and column of the block above except the three
+user_version = 5`, and holds every table and column of the block above except the three
 document columns (`doc_id`, `doc_match`, `doc_candidates`), which come with proposal 0002's
 linking. `proposals` has the primary key `(source_account, line_key)`, so a line cannot be
 staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the line facts,
@@ -2139,7 +2147,8 @@ standard library, `revision` 0 and `ts`; no disposition yet) and `correction_hol
 same row). `review-file` writes one `reviews` row per run, and `decide` writes the decision
 columns of the listed `proposals` (*Review file*, above), and counts in `rule_corrections`
 each correction against a rule in the same transaction (version 4). `rules accept` writes
-`rule_acceptances` and `rule_rejections` (version 3, with version 4's two columns).
+`rule_acceptances` and `rule_rejections` (version 3, with version 4's two columns). The
+first `propose` that commits writes `owned_file` (version 5).
 `clearing_accounts`, `transfers_pending`, `operations` and `preimages` are created empty and
 nothing writes them yet, and no assertion is recorded.
 
@@ -2148,15 +2157,56 @@ completion, the bookmark directive and the removal of completed statements — a
 dropping of `released_entry` and of `match_source = rebound`, which the built store
 still has.
 
-**Upgrade.** An older store (version 1, the four tables `propose` wrote first, version 2 or
-version 3) is upgraded in place: columns and tables are added in one transaction, and no row is dropped
-or changed. `propose` and `review-file` upgrade it as they open it, and that upgrade is
-committed before the call judges any file, so it stands even if the call then fails.
-`rules accept` upgrades it in the transaction that records, so a call that records nothing
-leaves its version as it was. `decide` and `trial mine` read a version 2 or 3 store as it
-is; `decide` refuses on one, with exit 2 and the store unchanged (`--check` too), a decision
-that would record a correction against a rule, which it could not count, and decides any
-other as before. A new store has the same schema as an upgraded one.
+**Upgrade.** An older store (version 1, the four tables `propose` wrote first, or version
+2 to 4) is upgraded in place: columns and tables are added in one transaction, and no row
+is dropped or changed. `propose` and `review-file` upgrade it as they open it, and that
+upgrade is committed before the call judges any file, so it stands even if the call then
+fails. `rules accept` upgrades it in the transaction that records, so a call that records
+nothing leaves its version as it was. `decide` and `trial mine` read a version 2 to 4
+store as it is; `decide` refuses on a version 2 or 3 one, with exit 2 and the store
+unchanged (`--check` too), a decision that would record a correction against a rule, which
+it could not count, and decides any other as before. A new store has the same schema as an
+upgraded one. An upgrade adds `owned_file` empty: the store stays unbound until a
+`propose` commits.
+
+**One store per owned file** (proposal 0005 §11.1; interim until `autobook init` (#38)
+binds the two by the store's UUID). The default store is one per user, whatever ledger the
+configuration names, so it records which owned file it belongs to:
+
+- Every `propose` that commits binds an unbound store to its configuration's `[ledger]
+  owned`, in the call's one transaction: exit 0, also when every file is `skipped`, and
+  exit 7, also when every file is rejected, since rejections are that ledger's rows too. A
+  call that ends in exit 2 or 3 leaves an unbound store unbound.
+- `propose` and `decide` (`--check` too) refuse a configuration naming another owned file
+  with exit 2, before any row is read or written. The message names both ways out and no
+  path: for another ledger, an `XDG_DATA_HOME` of its own, as an absolute path (a relative
+  value is ignored, which leads back to the same store); for an owned file that was moved or
+  renamed, its old path again, since a new store would leave the pending rows and decisions
+  behind.
+- The owned file is known by its directory entry: the parent directory resolved, plus the
+  file name as given, never following a link at the name itself (the reader's rule). So a
+  relative and an absolute spelling, `..` and a symlinked directory are one file; the file
+  need not exist, and `[ledger] main` is not compared. The path is stored as bytes, since a
+  directory's name need not be UTF-8. Where the path must be recorded or compared and the
+  file system's encoding cannot write it (`Łedger/` in an ASCII locale), the call is refused
+  with exit 2 and a message that names no path.
+- The record is a property of the store, not data about a statement: removing completed
+  statements (*The ledger leads*) must not remove it.
+
+Its limits:
+
+- The first `propose` decides which ledger an existing store belongs to. A store that
+  already mixes two ledgers is not detected.
+- Moving the owned file changes its path, so the store refuses it until `autobook init`
+  exists. Pointing the configuration back at the old path works.
+- Only one direction is checked: one store, two owned files. Two stores used for one owned
+  file, which proposal 0005 §11.1 also wants refused, need the UUID in the owned file (#38).
+- An owned path that is itself a symbolic link is known by the link's own path. The link and
+  its target count as two owned files, and pointing the link at another file is not noticed
+  (#110).
+- `decide` on a store that no `propose` has bound yet cannot check anything.
+- `review-file` reads no configuration: it lists the rows of whichever store
+  `XDG_DATA_HOME` selects. `rules accept` and `trial mine` name no owned file either.
 
 **Queries.** `pending_queue(store)` is the pending review queue and `status_counts(store)`
 the number of proposals per status. Both leave out rows dispositioned `out_of_scope`
@@ -2354,7 +2404,7 @@ Exit codes (proposal 0005 §4.3):
 |------|---------|---------|
 | 0 | Done | as the command says |
 | 1 | Nothing to do | nothing |
-| 2 | Usage or configuration error | nothing |
+| 2 | Usage or configuration error, a staging store that belongs to another owned file included | nothing |
 | 3 | The batch gate or the version gate refused | nothing, except the source holds a refused `propose` records (proposal 0005 §9.3) |
 | 4 | The ledger is not writable as expected: the owned file is not included, its root-name options differ from the main file's, a ledger file changed during the run, another Autobook run holds the writer lock — or a **conflict**: the owned file was saved, or its permissions changed, during the write | nothing, in a refusal. In a conflict, staging records nothing as applied, but the entries may still be in the ledger (a save that kept them, such as an edited narration, stays at the owned path): the user's saved version is at the owned path, every displaced version is kept as a file beside the journal, and `autobook status` names them; the driver reports a conflict for the user to resolve, not a clean refusal, and must not retry until `autobook status` shows it resolved |
 | 5 | The review file, or the candidate file of `rules accept`, did not parse, or is not private (proposal 0005 §12); the line number or the reason is on standard error | nothing from the review file; for `apply`, a journal recovery that ran before the parse stands and is reported |
@@ -2377,10 +2427,11 @@ autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -
 ```
 
 It reads the configuration (`$XDG_CONFIG_HOME/autobook/config.toml`, or `--config`), opens
-the staging store (`$XDG_DATA_HOME/autobook/staging.sqlite3`), loads the ledger the
-configuration names through the reader as `export` does (for the `coa`), and admits each
-`FILE` as *Admission and dedup* describes. It writes staging only: never the ledger. It
-starts no editor or other program.
+the staging store (`$XDG_DATA_HOME/autobook/staging.sqlite3`), checks that the store
+belongs to the configuration's owned file, binding one that is unbound (*One store per
+owned file*), loads the ledger the configuration names through the reader as `export` does
+(for the `coa`), and admits each `FILE` as *Admission and dedup* describes. It writes
+staging only: never the ledger. It starts no editor or other program.
 
 - `--producer FILE STRING` attaches a producer string to the `FILE` argument of the same path
   string, and `--originals-from -` reads the original checksums from standard input as
@@ -2406,9 +2457,12 @@ starts no editor or other program.
   tells what admission did.
 - **Exit codes:** 0 when nothing is rejected (a call whose files are all skipped included); 7
   when any statement is rejected, the others of the call proceeding and every decision
-  committed once; 2 for a usage, configuration or store error and for a ledger that does not
-  load (provisional, above). In exit 2 the store's rows are left as they were (a version 1
-  store may already have been upgraded, *Staging store*).
+  committed once; 3 for a gate that refuses the run (a source's `periodless` setting that is
+  not the one its admitted statements record); 2 for a usage, configuration or store error,
+  a store that belongs to another owned file, and for a ledger that does not load
+  (provisional, above). In exit 2 the store's rows are left as they were (an older store may
+  already have been upgraded, *Staging store*). On a refused store nothing is printed on
+  standard output, with `--json` too.
 
 ### `autobook export`
 
