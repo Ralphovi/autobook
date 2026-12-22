@@ -370,8 +370,8 @@ def test_a_file_whose_acl_cannot_be_read_is_refused(
     handed.refused("cannot be checked")
 
 
-# A file at the path that `lstat` cannot inspect: refused, unlike one that is not there,
-# which stays a usage error (exit 2, `tests/test_decide.py`).
+# Every `lstat` error but ENOENT, ENOTDIR and ENAMETOOLONG is a refusal. Those three are a
+# usage error (exit 2, below).
 @pytest.mark.parametrize(
     "number", [errno.EACCES, errno.EIO, errno.ELOOP], ids=errno.errorcode.get
 )
@@ -492,6 +492,12 @@ def _removed(handed: Handed) -> None:
     handed.path.unlink()
 
 
+def _directory_now_a_file(handed: Handed) -> None:
+    """The path now runs through a regular file: its `lstat` fails with ENOTDIR."""
+    handed.path.parent.rename(handed.world.root / "old")
+    handed.path.parent.write_bytes(b"")
+
+
 CHANGES: dict[Callable[[Handed], None], str] = {
     _rewritten: "changed after",
     _moved_in_time: "changed after",
@@ -502,6 +508,7 @@ CHANGES: dict[Callable[[Handed], None], str] = {
     _directory_swapped: "replaced after",
     _linked_to_itself: "replaced after",
     _removed: "cannot be checked again",
+    _directory_now_a_file: "cannot be checked again",
 }
 
 
@@ -555,3 +562,92 @@ def test_decide_refuses_a_file_replaced_while_it_loads_the_ledger(
     assert (code, handed.world.digest()) == (5, before), err
     assert "the review file is refused: " in err
     assert "nothing was recorded" in err
+
+
+# --- nothing handed back ------------------------------------------------------------------
+
+
+def _missing(handed: Handed) -> Path:
+    return handed.path.with_name("missing")
+
+
+def _under_a_file(handed: Handed) -> Path:
+    """Through the saved review file itself, which is a regular file: ENOTDIR."""
+    return handed.path / "x"
+
+
+def _name_too_long(handed: Handed) -> Path:
+    longest = os.pathconf(handed.path.parent, "PC_NAME_MAX")
+    return handed.path.with_name("x" * (longest + 1))
+
+
+# The `lstat` errors that count as no file handed back.
+NOTHING_THERE: dict[Callable[[Handed], Path], int] = {
+    _missing: errno.ENOENT,
+    _under_a_file: errno.ENOTDIR,
+    _name_too_long: errno.ENAMETOOLONG,
+}
+
+
+def _nothing_at(handed: Handed, make: Callable[[Handed], Path]) -> str:
+    """Point ``handed`` at such a path, a real one; the system's words for its error."""
+    handed.path = make(handed)
+    words = os.strerror(NOTHING_THERE[make])
+    with pytest.raises(OSError, match=words) as found:
+        os.lstat(handed.path)
+    assert found.value.errno == NOTHING_THERE[make]
+    return words
+
+
+@pytest.mark.parametrize("options", [(), ("--check",)], ids=["decide", "decide --check"])
+@pytest.mark.parametrize("make", NOTHING_THERE, ids=lambda make: make.__name__[1:])
+def test_a_path_with_no_file_to_hand_back_is_a_usage_error_of_decide(
+    handed: Handed, make: Callable[[Handed], Path], options: tuple[str, ...]
+) -> None:
+    words = _nothing_at(handed, make)
+    before = handed.world.digest()
+
+    code, err = handed.decide(*options)
+
+    assert (code, handed.world.digest()) == (2, before), err
+    assert err == f"error: cannot read the review file: {words}\n"
+
+
+@pytest.mark.parametrize("make", NOTHING_THERE, ids=lambda make: make.__name__[1:])
+def test_a_path_with_no_file_to_hand_back_is_a_usage_error_of_rules_accept(
+    handed: Handed, make: Callable[[Handed], Path]
+) -> None:
+    words = _nothing_at(handed, make)
+    cli = importlib.import_module("autobook.cli")
+    root = handed.world.root
+    rules = root / "rules.yaml"  # neither is made or read
+    coa = root / "coa.json"
+    before = handed.world.digest()
+    argv = ["rules", "accept", "--from", str(handed.path), "--coa", str(coa)]
+
+    code = cli.main([*argv, "--rules", str(rules)])
+
+    out, err = handed.world.capsys.readouterr()
+    assert (code, out, handed.world.digest()) == (2, "", before), err
+    assert err == f"error: cannot read the candidate file: {words}\n"
+    assert not rules.exists()
+
+
+def test_a_close_that_fails_after_the_read_is_no_usage_error_of_rules_accept(
+    handed: Handed,
+) -> None:
+    cli = importlib.import_module("autobook.cli")
+    real = os.close
+
+    def close(descriptor: int) -> None:
+        real(descriptor)
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    argv = ["rules", "accept", "--from", str(handed.path), "--coa", str(handed.path)]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "close", close)
+        # The file was there and was read: the error is not reported as a missing file.
+        with pytest.raises(OSError, match=os.strerror(errno.EIO)):
+            cli.main(argv)
+
+    assert handed.world.capsys.readouterr() == ("", "")
