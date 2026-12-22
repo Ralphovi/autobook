@@ -27,13 +27,16 @@ from pathlib import Path
 from types import TracebackType
 from typing import Final
 
-__all__ = ["HandedBack", "RefusedError", "check", "read"]
+__all__ = ["HandedBack", "NothingHandedBackError", "RefusedError", "check", "read"]
 
 # The accepted file systems, as the kernel names them; tmpfs is what $XDG_RUNTIME_DIR is.
 # Any other, a network, FUSE or overlay mount included, is refused.
 _ACCEPTED_TYPES: Final = frozenset({"tmpfs", "ext2", "ext3", "ext4", "xfs", "btrfs"})
 
 _STDERR: Final = 2  # the highest standard descriptor
+
+# With one of these, the first `lstat` counts as nothing handed back.
+_NOTHING_THERE: Final = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG})
 
 _ACCESS_ACL: Final = "system.posix_acl_access"
 _NFS4_ACL: Final = "system.nfs4_acl"
@@ -52,6 +55,11 @@ class RefusedError(Exception):
     def __init__(self, reason: str) -> None:
         self.reason = reason
         super().__init__(f"the review file is refused: {reason}; nothing was recorded")
+
+
+class NothingHandedBackError(OSError):
+    """The first ``lstat`` of :func:`check` found no file. Nothing else raises it, so a
+    caller cannot take a later error for this one."""
 
 
 @dataclass(frozen=True)
@@ -102,13 +110,15 @@ def check(path: Path) -> HandedBack:
     """Open ``path`` if it is a private regular file of the user's; the first step.
 
     Raises :class:`RefusedError` for any other file and for one that cannot be checked,
-    and :class:`FileNotFoundError` only where there is no file at ``path`` to check.
+    and :class:`NothingHandedBackError` only where the first ``lstat`` fails with
+    ``ENOENT``, ``ENOTDIR`` or ``ENAMETOOLONG``.
     """
     try:
         found = os.lstat(path)
-    except FileNotFoundError:
-        raise
-    except OSError as exc:  # a file may be there, but it cannot be told what it is
+    except OSError as exc:
+        if exc.errno in _NOTHING_THERE:
+            raise NothingHandedBackError(exc.errno, exc.strerror) from None
+        # A file may be there, but it cannot be told what it is.
         raise RefusedError(f"it cannot be checked: {_why(exc)}") from None
     # Before the open, so that a device is never opened.
     _require_regular(found)
