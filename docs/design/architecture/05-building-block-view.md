@@ -1409,7 +1409,7 @@ gate result, no kind of no-create row and no number of currencies to show it wit
 `auto: false` rule, no ambiguity flag, not queued), the method is `rule` or `knn`, every
 destination is named (not empty) and is not the source account, the source is known to
 hold one currency, and the row is `pending` or `approved`. The account `a` approves is the
-one the file shows, so a row is `?` where escaping (below) would show the destination, a
+one the file shows, so a row is `?` where escaping (R11) would show the destination, a
 split posting's account, the source account, a kNN candidate or the currency other than as
 proposed, or where an account reads as one of the account column's placeholders
 (`(none)`, `(split)`, `(orphaned match)`). It never does for a split the rules tier did
@@ -1429,38 +1429,14 @@ assertion, because `decide` takes the judgement lines from that record.
 It reads none: it shows what staging records, and `decide`'s strict parser checks every
 saved account against the live chart.
 
-The format is proposal 0005 §12's with the review-file specification's rows. What neither
-fixes is fixed here:
+The format is proposal 0005 §12's; every rule of its bytes and lines is the
+[review-file specification](../specs/review-file/v1.md)'s: framing and encoding (R7), the
+header (R8), row IDs (R9), columns and layout (R10), echoed text (R11), the comment lines
+(R12) and errors (R13). The limits are `MAX_FILE_BYTES` and `MAX_LINE_BYTES` in
+`pipeline/review_file.py`, which the parser reads. Where the code differs from it, or does
+what it leaves undecided, its *Open questions* say so (37 to 43, 50), but for the document
+hint: the renderer takes numbers only, and D3 (#41) brings it to the form that R12 gives.
 
-- **Row ID.** The last 6 characters of the proposal ID, more (the same number for every
-  row) where two rows of the review would share them. Not the first ones: a ULID starts
-  with its time, which rows of one run share. `reviews.row_revisions` maps back:
-  `{"<proposal_id>": {"row_id": "…", "revision": 0}}`.
-- **Layout.** Line 1 is `# autobook-review <ULID>`, line 2 a comment naming the columns:
-  ID, status, date, amount, account, description. Columns are separated by two or more
-  spaces and padded to their widest value in the file; a row, candidate or posting line has
-  no trailing space. An amount is right-aligned: `-` where negative, no `+`, no thousands
-  separator, a decimal comma, one space and the currency. Accounts are colon-form. Before
-  the description, the only white space inside a column is that one space in an amount and
-  the one in the specification's `(orphaned match)`; the description is the rest of the
-  line. A posting line has `>` as its status and no
-  date. Rows are in the pending queue's order (date, then proposal ID), a row's candidate
-  lines by date and ID.
-- **Comment lines** above a row, in this order, each `#   …`, each where it applies: the
-  method (`rule <rule_id>`; `knn: <account> .81 | <account> .07`, the top candidates; `llm`);
-  the document hint (`doc <id>`, `doc candidates: <n>`: a number, never a document's
-  title, correspondent or text); `queued: <reason>`; the fixed trade line; `FX gate:
-  <account> <currency>: <result>; …`; then the specification's pause comment, held-match
-  comment and no-create or evidence-only comment, the last directly above the row. A
-  no-create row's gate results stand in that last comment. A candidate line's count and
-  destination-only comments are one line directly above it.
-- **Echoed text** (the name, a candidate's narration, a rule ID, a queue reason, a gate
-  result, and any account or currency): each control character (line breaks, tab and NUL
-  included), format character (the bidi controls), surrogate and line or paragraph
-  separator is shown as U+FFFD, and so is white space in a column before the description.
-  Text stays on its line and can forge no other; a parser takes structure from the columns
-  before the description only. A description that would make its line longer than half
-  the parser's line limit is cut short with `…` (#194, *Framing and encoding*, below).
 - **`reviews.gate_results`** is keyed by proposal ID, one list per listed row with one
   object per FX leg the file shows: `{"account": […], "currency": "…", "result": "…"}`;
   `[]` where none is shown. `reviews.baselines` is the specification's (R3).
@@ -1509,10 +1485,11 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
   for a rebind, `applied_entry`. A row the file omits, or no longer marks, is withdrawn
   only where it is `approved`.
 - An account column left as `review-file` wrote it is the staged account, never the shown
-  text read back, which escaping may have changed. `a` with the row's account typed over
-  is a create to the typed account, never a confirm of the match the review proposed
-  (the specification, C129), and that account must be open on the row's date and allow
-  its currency (L1).
+  text read back, which escaping may have changed; the parts of a split the user writes are
+  read as text (the specification, R11). `a` with the row's account typed over is a create
+  to the typed account, never a confirm of the match the review proposed (the
+  specification, C129), and that account must be open on the row's date and allow its
+  currency (L1).
 - A **split the user writes** (proposal 0005 section 12) is `(split)` in a row's account
   column with posting lines that are not a proposed split's as staged: the `.0` source
   posting exactly as staged, then two parts or more numbered without gaps, each a
@@ -1539,20 +1516,6 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
 - `decide.corrected_rows` gives the `approved` and `applied` rows whose saved destination
   is not the proposed one as kNN index rows with provenance `corrected`. A split has no
   one destination and gives none. Nothing feeds an index with them yet.
-
-**Framing and encoding**, which neither proposal 0005 nor the specification fixes: the file
-is UTF-8 without a byte order mark; every line ends with LF, the last one included (CRLF is
-refused); it holds at most 4 MiB, and a line at most 8192 bytes (`review_file.MAX_FILE_BYTES`
-and `MAX_LINE_BYTES`, which the parser reads). `review-file` writes no file over them: it
-cuts a description short with `…` where the line would be longer than 4096 bytes, half the
-limit, which leaves the user room to type over an account, and it refuses (exit 2, nothing
-recorded) a review whose file would still be over either limit; no control or format
-character (NUL, tab, CR and the bidi controls included), surrogate or line or paragraph
-separator stands anywhere in it, in the description and comments too, as the renderer
-writes none. Line 1 is the header. Columns are separated by one or more spaces. A line
-starting with `#` and a blank line are skipped. A posting number is 0 or up to four digits
-without a leading zero. Accounts, IDs, dates and amounts are compared byte for byte, as
-`review-file` writes them: nothing is normalised, so a homoglyph is another account.
 
 **What `decide` does not do yet.**
 
@@ -1772,11 +1735,11 @@ unproven ones included:
   column whose sign and check columns do not hold a sign and a check value has had its
   columns moved (one split in two, a word added at its end) and does not parse. It
   catches an editor's slip; it is not a signature.
-- **Parsing is strict.** The framing limits are the review file's. A changed checked
-  column, bar or cutoff, an unknown status, an ID twice or a line that does not parse
-  refuses the whole file, with the line number and a fixed reason. A line starting with
-  `#` and a blank line are comments. `trial mine` parses its own output before it replaces
-  `--out`.
+- **Parsing is strict.** The framing limits are the review file's (the review-file
+  specification, R7). A changed checked column, bar or cutoff, an unknown status, an ID
+  twice or a line that does not parse refuses the whole file, with the line number and a
+  fixed reason. A line starting with `#` and a blank line are comments. `trial mine`
+  parses its own output before it replaces `--out`.
 
 **`autobook rules accept --from FILE --coa FILE [--rules FILE] [--check]`**
 (`autobook.pipeline.rule_accept`) is the only route of a mined rule into the rules file.
