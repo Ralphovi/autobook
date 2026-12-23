@@ -17,4 +17,4 @@ See [ADR-0004](../adr/0004-proposal-and-spec-process.md) for the process and
 
 | Domain | Version | Status | Specification |
 |--------|---------|--------|---------------|
-| Review file | v1 | draft | [Review file, review part](review-file/v1.md) |
+| Review file | v1 | draft | [Review file](review-file/v1.md) |
