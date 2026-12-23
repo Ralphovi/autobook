@@ -186,7 +186,19 @@ def _checked(descriptor: int) -> os.stat_result:
     mode = stat.S_IMODE(info.st_mode)
     if mode & 0o077:
         raise RefusedError(f"group or others have access to it (mode {mode:04o}, not 0600)")
-    if _has_acl(descriptor):
+    try:
+        has_acl = _has_acl(descriptor)
+    except OSError as exc:
+        if exc.errno != errno.EOPNOTSUPP:
+            raise
+        # Every file there ends here, so say what to change. The type is not checked yet,
+        # and $XDG_RUNTIME_DIR may report no ACLs either: a tmpfs can be built without.
+        raise RefusedError(
+            "it cannot be checked: its file system does not report ACLs; save it on one "
+            "that does and is tmpfs, ext2, ext3, ext4, xfs or btrfs, for example under "
+            "$XDG_RUNTIME_DIR if that one does"
+        ) from None
+    if has_acl:
         raise RefusedError("it has an access control list (ACL)")
     if filesystem_type(descriptor) not in _ACCEPTED_TYPES:
         raise RefusedError("its file system is not tmpfs, ext2, ext3, ext4, xfs or btrfs")

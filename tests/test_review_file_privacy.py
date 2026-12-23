@@ -79,8 +79,9 @@ class Handed:
         assert self.decide() == (0, "")
         assert self.world.row(self.proposal)["status"] == "approved"
 
-    def refused(self, reason: str, *options: str) -> None:
+    def refused(self, reason: str, *options: str) -> str:
         """``decide`` refuses the file: exit 5, staging unchanged, the file never parsed.
+        Returns what it wrote to standard error.
 
         The parser is watched, not stopped: ``decide`` runs to its end whatever it does
         with the file, and what it did is then held against a refusal. Where it believes
@@ -108,6 +109,7 @@ class Handed:
         assert reason in err
         assert "nothing was recorded" in err
         assert not [secret for secret in (base.MEMO, base.NAME) if secret in err], err
+        return err
 
 
 @pytest.fixture
@@ -354,20 +356,83 @@ def test_a_file_whose_file_system_type_cannot_be_looked_up_is_refused(
     handed.refused("cannot be checked")
 
 
-# ENOTSUP is EOPNOTSUPP on Linux.
-@pytest.mark.parametrize("number", [errno.EOPNOTSUPP, errno.EIO], ids=errno.errorcode.get)
-def test_a_file_whose_acl_cannot_be_read_is_refused(
-    handed: Handed, monkeypatch: pytest.MonkeyPatch, number: int
-) -> None:
-    real = os.getxattr
+# The two calls that read the ACL.
+ACL_READS = ["listxattr", "getxattr"]
 
-    def failing(target: Any, attribute: str) -> bytes:
-        if attribute == ACCESS_ACL:
+# What only the refusal for a file system without ACLs says.
+NO_ACLS = "does not report ACLs"
+
+
+def _fail_the_acl_read(monkeypatch: pytest.MonkeyPatch, call: str, number: int) -> None:
+    """Make ``os.listxattr``, or the ``os.getxattr`` of the access ACL, fail."""
+    real = getattr(os, call)
+
+    def failing(target: Any, *attribute: str) -> Any:
+        if call == "listxattr" or attribute == (ACCESS_ACL,):
             raise OSError(number, os.strerror(number))
-        return real(target, attribute)
+        return real(target, *attribute)
 
-    monkeypatch.setattr(os, "getxattr", failing)
-    handed.refused("cannot be checked")
+    monkeypatch.setattr(os, call, failing)
+
+
+def _assert_says_what_to_change(err: str) -> None:
+    assert "refused: it cannot be checked: " in err  # the reason starts with it
+    assert f"its file system {NO_ACLS}" in err
+    assert "save it on one that does" in err
+    assert not [found for found in ACCEPTED_TYPES if found not in err], err
+    # Only an example, and only under the condition: it may not report ACLs either.
+    assert "for example under $XDG_RUNTIME_DIR if that one does" in err
+
+
+# ENOTSUP is EOPNOTSUPP on Linux.
+@pytest.mark.parametrize("call", ACL_READS)
+def test_a_file_on_a_file_system_without_acls_is_refused_saying_what_to_change(
+    handed: Handed, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    _fail_the_acl_read(monkeypatch, call, errno.EOPNOTSUPP)
+    _assert_says_what_to_change(handed.refused("cannot be checked"))
+
+
+def test_rules_accept_says_what_to_change_on_a_file_system_without_acls(
+    handed: Handed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli = importlib.import_module("autobook.cli")
+    root = handed.world.root
+    rules = root / "rules.yaml"  # neither is made or read
+    coa = root / "coa.json"
+    before = handed.world.digest()
+    argv = ["rules", "accept", "--from", str(handed.path), "--coa", str(coa)]
+    _fail_the_acl_read(monkeypatch, "getxattr", errno.EOPNOTSUPP)
+
+    code = cli.main([*argv, "--rules", str(rules)])
+
+    out, err = handed.world.capsys.readouterr()
+    assert (code, out, handed.world.digest()) == (5, "", before), err
+    assert "the candidate file is refused: " in err
+    _assert_says_what_to_change(err)
+    assert "nothing was recorded" in err
+    assert "review file" not in err
+    assert not rules.exists()
+
+
+@pytest.mark.parametrize("call", ACL_READS)
+def test_a_file_whose_acl_cannot_be_read_is_refused(
+    handed: Handed, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    _fail_the_acl_read(monkeypatch, call, errno.EIO)
+    err = handed.refused(f"it cannot be checked: {os.strerror(errno.EIO)}; ")
+    assert NO_ACLS not in err
+
+
+def test_the_advice_about_acls_is_for_the_acl_read_only(
+    handed: Handed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(descriptor: int) -> str:
+        raise OSError(errno.EOPNOTSUPP, os.strerror(errno.EOPNOTSUPP))
+
+    _inject(monkeypatch, "filesystem_type", failing)
+    err = handed.refused(f"it cannot be checked: {os.strerror(errno.EOPNOTSUPP)}; ")
+    assert NO_ACLS not in err
 
 
 # Every `lstat` error but ENOENT, ENOTDIR and ENAMETOOLONG is a refusal. Those three are a
