@@ -114,6 +114,41 @@ _TRACEBACK: Final = re.compile(
 # frame's line goes on: `File "…", line N, in <function>`.
 _LOCATION: Final = re.compile(r'File ".*", line \d+')
 
+# What `review-file --help` says above its options. It is printed as written
+# (RawDescriptionHelpFormatter), so that each command on a line of its own can be copied.
+_REVIEW_FILE_HELP: Final = """\
+Write the review file of the pending rows to standard output.
+
+The file holds counterparty names, so it must be private to you: mode 0600 and
+no access control list (ACL). `autobook decide --from FILE` refuses one that
+group or others have access to. Under the usual umask 022 a plain `> FILE`
+makes it 0644. This command makes it 0600:
+
+  (umask 077 && autobook review-file > FILE)
+
+FILE must be a new file, as a redirection keeps the mode of an existing one.
+For a file that exists already, run `chmod 600 FILE`; if others could write to
+it, delete it and create it again.
+
+Create it in a directory of your own with mode 0700 on tmpfs, ext2/3/4, xfs or
+btrfs, such as $XDG_RUNTIME_DIR if that is set, never in a shared or synced
+folder. No other user can reach a file in there, whatever its mode.
+
+A default ACL of the directory overrides the umask, so check the file before
+you edit it. This records nothing:
+
+  autobook decide --check --from FILE
+
+`decide` names the reason when it refuses the file. For its mode, or if you
+cannot open or write the file, run `chmod 600 FILE`. For an ACL, run
+`setfacl -b FILE && chmod 600 FILE`, as `chmod` alone does not remove one. For
+its file system, or where these do not help, copy the file to another directory
+as described above, and delete the original.
+
+When you have edited the file, hand it back with `autobook decide --from FILE`
+and then delete it.
+"""
+
 
 def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
     """The command line. ``trial_options`` adds the options of ``trial backtest`` and
@@ -170,7 +205,12 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
     propose.add_argument("files", nargs="+", metavar="FILE", help="an OFX statement")
     commands.add_parser(
         "review-file",
-        help="write the review file of the pending rows; writes staging, never the ledger",
+        help=(
+            "write the review file of the pending rows (keep it private: see its --help);"
+            " writes staging, never the ledger"
+        ),
+        description=_REVIEW_FILE_HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     decide_command = commands.add_parser(
         "decide",
@@ -182,7 +222,10 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
         required=True,
         type=Path,
         metavar="FILE",
-        help="the saved review file",
+        help=(
+            "the saved review file; it must be private to you (mode 0600, no ACL):"
+            " see `autobook review-file --help`"
+        ),
     )
     decide_command.add_argument(
         "--check", action="store_true", help="parse and validate only; record nothing"
