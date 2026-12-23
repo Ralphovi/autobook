@@ -1362,7 +1362,9 @@ be private to the user and short-lived; `decide` and `apply` refuse (exit 5)
 a review file that is not a regular file owned by the user with no group, other
 or ACL access, on a tmpfs, ext2/3/4, xfs or btrfs file system, that is a symbolic
 link, that changes or is replaced between the check and the read, or whose check
-cannot be made (proposal 0005 §12). Each row has a status: `a` accept, `?`
+cannot be made (proposal 0005 §12). How a user who runs the commands by hand
+creates such a file is in [6.1](06-runtime-view.md#61-an-interactive-booking-run).
+Each row has a status: `a` accept, `?`
 needs a decision, `s` skip, `x` reject (recorded as a negative example), and
 `m` on a listed candidate line for a chosen match: a row the
 trade screens queued, a §7 FX confirmation, or any line of a multi-currency
