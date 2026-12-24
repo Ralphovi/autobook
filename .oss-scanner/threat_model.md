@@ -867,7 +867,10 @@ the properties a finding breaks.
     and in `autobook resolve`, its recorded identity must resolve to exactly one entry
     that passes the full predicate, is unclaimed by another row, and still has the
     **review fingerprint** the review showed (its date, flag, payee, narration, tags,
-    links and postings, §18.1), also for an entry Autobook created. An entry edited
+    links and postings, §18.1), also for an entry Autobook created. The one
+    exception, at `decide` only, is a match the review recorded as held: its identity
+    may resolve to the entry and the identical copies of it that the review showed, at
+    least one and no more than shown, each with that fingerprint (§8.2). An entry edited
     since is not the match the user approved, even one that keeps its `autobook-id`,
     date and source movement while another posting changes; another entry never takes
     its place.
