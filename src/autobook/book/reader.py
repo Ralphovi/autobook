@@ -62,6 +62,7 @@ and a caller decides where they go.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import decimal
 import errno
 import glob
@@ -78,7 +79,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from beancount import loader
-from beancount.core import data
+from beancount.core import account, data
 from beancount.core.amount import Amount
 from beancount.core.position import Cost
 from beancount.parser import parser
@@ -86,7 +87,10 @@ from beancount.utils import encryption
 
 from autobook.book import identity
 from autobook.contracts import (
+    _SHA256,
     PROPOSAL_ID,
+    Bookmark,
+    BookmarkFault,
     Candidate,
     CoaAccount,
     CoaContract,
@@ -102,6 +106,7 @@ from autobook.contracts import (
     ExistingRequest,
     ExistingRootNames,
     ExistingSearch,
+    InvalidBookmark,
     NetMovement,
     Occurrence,
     Root,
@@ -111,6 +116,7 @@ from autobook.contracts import (
     SettlementResult,
     SettlementWindow,
     decimal_cents,
+    is_identity,
 )
 
 __all__ = [
@@ -137,6 +143,9 @@ _ROOT_OPTIONS: Final[tuple[tuple[Root, str], ...]] = (
     ("income", "name_income"),
     ("expenses", "name_expenses"),
 )
+
+# The type of the custom directive that is a bookmark (proposal 0005 section 11.3).
+_BOOKMARK: Final = "autobook-reconciled"
 
 # Only a confirmed transaction is history to learn from: "!" marks one the user has
 # not confirmed, and the loader's own transactions (padding "P", summarisation "S",
@@ -228,6 +237,8 @@ class Reading:
     _loaded: dict[str, _Read] = field(default_factory=dict, repr=False, compare=False)
     # The loaded entries, for ``existing``; like ``coa``, only from a clean load.
     _entries: tuple[data.Directive, ...] | None = field(default=None, repr=False, compare=False)
+    # The configured statement accounts, joined: only these can have a bookmark.
+    _sources: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
 
     def coa(self) -> CoaContract:
         if self.errors or self._coa is None:
@@ -245,7 +256,8 @@ class Reading:
         Built from the loaded entries, never by reading a file again. A net
         movement is summed exactly, whatever the caller's decimal context. Which
         commodities are securities, for the trade-evidence flag, is what this load
-        declares (:func:`_securities`).
+        declares (:func:`_securities`). The bookmarks do not depend on the request,
+        and no search is narrowed by them: that is the pipeline's step.
 
         The request fails rather than be answered without an entry it must hold
         (ch.5 section 5.1): a net movement it sums that needs more than 100 digits
@@ -258,6 +270,7 @@ class Reading:
         counts = Counter(row.autobook_id for row in rows if row.autobook_id is not None)
         roots = self.root_names
         rules = _TradeRules.of(request, _securities(self._entries))
+        bookmarks, invalid = _bookmarks(self._entries, self.coa(), self._sources)
         return ExistingContract(
             root_names=ExistingRootNames(
                 assets=roots.assets,
@@ -291,6 +304,8 @@ class Reading:
                 SettlementResult(window=window, entries=tuple(_settlement(rows, window, rules)))
                 for window in request.settlement_windows
             ),
+            bookmarks=bookmarks,
+            invalid_bookmarks=invalid,
         )
 
     def _load_error(self) -> LedgerLoadError:
@@ -302,7 +317,8 @@ def read(main: Path, source_accounts: Collection[tuple[str, ...]]) -> Reading:
     """Load the ledger whose main file is ``main`` and build its contracts.
 
     ``source_accounts`` are the configured source accounts, as component tuples;
-    they decide which transactions are corpus rows. Raises
+    they decide which transactions are corpus rows, and which accounts can have a
+    bookmark. Raises
     :class:`RefusedLedgerError` for a ledger the reader will not load.
     """
     main = _absolute(main)
@@ -328,6 +344,7 @@ def read(main: Path, source_accounts: Collection[tuple[str, ...]]) -> Reading:
         else None,
         _loaded=snapshot,
         _entries=tuple(entries) if clean else None,
+        _sources=frozenset(sources),
     )
 
 
@@ -926,13 +943,13 @@ def _position(entry: data.Directive) -> tuple[object, object]:
     return entry.meta.get("filename"), entry.meta.get("lineno")
 
 
-def _meta_file(entry: data.Transaction) -> str | None:
+def _meta_file(entry: data.Transaction | data.Custom) -> str | None:
     """The entry's file as the load gives it, or None where a plugin gave none."""
     value = entry.meta.get("filename")
     return value if isinstance(value, str) else None
 
 
-def _meta_line(entry: data.Transaction) -> int | None:
+def _meta_line(entry: data.Transaction | data.Custom) -> int | None:
     """The entry's line as the load gives it: a plugin's may be -1, 0 or missing."""
     value = entry.meta.get("lineno")
     # bool is a subclass of int, so isinstance() would let True through.
@@ -1154,6 +1171,151 @@ def _existing_amount(amount: Amount | None) -> ExistingAmount:
     return ExistingAmount(
         number=identity.number_text(amount.number, "amount"), currency=amount.currency
     )
+
+
+# --- bookmarks ---------------------------------------------------------------------
+
+
+def _bookmarks(
+    entries: Iterable[data.Directive], coa: CoaContract, sources: frozenset[str]
+) -> tuple[tuple[Bookmark, ...], tuple[InvalidBookmark, ...]]:
+    """Each account's bookmark, and the directives that do not count (section 11.3).
+
+    Per account and currency the newest valid directive is the bookmark. Where two
+    different ones share that date, neither counts and the next older date is
+    judged the same way. What is older than the bookmark is superseded and is not
+    judged for a tie. Copies are the same directive: the bookmark is the one at
+    the first file and line.
+    """
+    opened = {SEPARATOR.join(found.path): found for found in coa.accounts}
+    valid: dict[tuple[tuple[str, ...], str], dict[datetime.date, list[Bookmark]]] = {}
+    invalid: list[InvalidBookmark] = []
+    for entry in entries:
+        if not isinstance(entry, data.Custom) or entry.type != _BOOKMARK:
+            continue
+        mark = _bookmark(entry, opened, sources)
+        if isinstance(mark, Bookmark):
+            dated = valid.setdefault((mark.account, mark.currency), {})
+            dated.setdefault(mark.through_date, []).append(mark)
+        else:
+            invalid.append(InvalidBookmark(_meta_file(entry), _meta_line(entry), mark))
+    bookmarks = []
+    for key in sorted(valid):
+        for through_date in sorted(valid[key], reverse=True):
+            copies = valid[key][through_date]
+            if len({_states(mark) for mark in copies}) == 1:
+                bookmarks.append(min(copies, key=_place))
+                break
+            invalid.extend(InvalidBookmark(mark.file, mark.line, "tie") for mark in copies)
+    return tuple(bookmarks), tuple(sorted(invalid, key=_place))
+
+
+def _states(mark: Bookmark) -> tuple[int, int, frozenset[str], str]:
+    """What two directives of one account, currency and date must agree on."""
+    return (
+        mark.bank_balance_cents,
+        mark.ledger_balance_cents,
+        frozenset(mark.in_transit),
+        mark.statement_sha256,
+    )
+
+
+def _place(found: Bookmark | InvalidBookmark) -> tuple[bool, str, int]:
+    """By file path, then line; a directive with no file sorts after those with one."""
+    return found.file is None, found.file or "", found.line or 0
+
+
+def _bookmark(
+    entry: data.Custom, opened: dict[str, CoaAccount], sources: frozenset[str]
+) -> Bookmark | BookmarkFault:
+    """The directive as a bookmark, or why it does not count.
+
+    Beancount checks nothing about a ``custom`` directive, so everything is checked
+    here. A directive with no values loads with ``None`` for them.
+    """
+    values = entry.values or []
+    # A plugin's values may be anything; the parser's carry their type.
+    types = [getattr(value, "dtype", None) for value in values]
+    if types != [account.TYPE, Amount] or not isinstance(values[1].value, Amount):
+        return "not an account and an amount"
+    name, balance = values[0].value, values[1].value
+    fault = _account_fault(name, balance.currency, entry.date, opened, sources)
+    if fault is not None:
+        return fault
+    bank = _signed_cents(balance, balance.currency)
+    if bank is None:
+        return "bank balance is not whole cents"
+    recorded = _recorded(entry.meta, balance.currency)
+    if isinstance(recorded, str):
+        return recorded
+    ledger, in_transit, statement = recorded
+    return Bookmark(
+        account=opened[name].path,
+        currency=balance.currency,
+        through_date=entry.date,
+        bank_balance_cents=bank,
+        ledger_balance_cents=ledger,
+        in_transit=in_transit,
+        statement_sha256=statement,
+        file=_meta_file(entry),
+        line=_meta_line(entry),
+    )
+
+
+def _account_fault(
+    name: str,
+    currency: str,
+    on: datetime.date,
+    opened: dict[str, CoaAccount],
+    sources: frozenset[str],
+) -> BookmarkFault | None:
+    """Why ``name`` cannot have a bookmark in ``currency`` dated ``on``, if it cannot."""
+    if name not in sources:
+        return "not a statement account"
+    # Open for a transaction that day: Beancount sorts a day's open before its
+    # transactions and its close after them.
+    found = opened.get(name)
+    if found is None or on < found.open or (found.close is not None and on > found.close):
+        return "account not open on this date"
+    if found.currencies and currency not in found.currencies:
+        return "currency not allowed by the account's open"
+    return None
+
+
+def _recorded(
+    meta: data.Meta, currency: str
+) -> tuple[int, tuple[str, ...], str] | BookmarkFault:
+    """The ledger balance, in-transit identities and checksum the metadata records."""
+    ledger = _signed_cents(meta.get("autobook-ledger-balance"), currency)
+    if ledger is None:
+        return (
+            "autobook-ledger-balance is missing or not whole cents in the directive's currency"
+        )
+    statement = meta.get("autobook-statement")
+    if not isinstance(statement, str) or not _SHA256.fullmatch(statement):
+        return "autobook-statement is missing or not 64 lowercase hex digits"
+    in_transit: tuple[str, ...] = ()
+    # Absent when there are none, so a key that names none is malformed.
+    if "autobook-in-transit" in meta:
+        written = meta["autobook-in-transit"]
+        if isinstance(written, str):
+            in_transit = tuple(part for part in written.split(" ") if part)
+        if not in_transit or not all(map(is_identity, in_transit)):
+            return "autobook-in-transit is not canonical identities"
+    return ledger, in_transit, statement
+
+
+def _signed_cents(amount: object, currency: str) -> int | None:
+    """``amount`` in signed cents, or None unless it is whole cents of ``currency``."""
+    if not isinstance(amount, Amount) or amount.currency != currency:
+        return None
+    number = amount.number
+    if not isinstance(number, Decimal):
+        return None
+    cents = _whole_cents(number)
+    if cents is None:
+        return None
+    return -cents if number < 0 else cents
 
 
 # --- helpers -----------------------------------------------------------------------
