@@ -368,7 +368,11 @@ stays in staging only.
 0005 §12: a refusal there is exit 5 and touches nothing; the file is read
 later, under the lock, and refused if it changed since), then takes the writer lock (step 0), recovers any
 journal and checks the kept pre-images (see *Recovery*), and only then does what
-`decide` does (6.1, step 5) and books the approved rows (§10.3). A run that
+`decide` does (6.1, step 5), in this order: it parses the saved file strictly,
+makes the version gate and current-review checks (§10.3), reads the ledger
+(step 1), runs the FX-leg gate once more on that snapshot (§7), checks the saved
+decisions against it (§8.2, §12) and, last, records them to staging. The
+remaining steps book the approved rows (§10.3). A run that
 cannot take the lock, or refuses in recovery or the pre-image check, changes
 nothing, staging included. A batch is booked
 whole or not at all.
@@ -383,6 +387,22 @@ whole or not at all.
    the main file's, and every kept pre-image must still have its recorded hash
    (a changed one is a displaced save). Otherwise: exit code 4, nothing
    written.
+   If the read passes, the ledger package returns the `coa` and `existing`
+   contracts to the `apply` command (proposal 0005 §4.4), `existing` with every
+   loaded file's SHA-256; the ledger's text stays in the ledger package. With
+   them, and **before any decision of the file is recorded**, the command runs
+   the FX-leg gate once more on this step 1 snapshot (§7) and checks the saved
+   decisions against it, such as a created row's accounts (§12) and a chosen
+   match (§8.2, §18.1). Only then are the decisions recorded, and the writer
+   gets the approved rows, the gate's per-leg results and every other check
+   input in `apply-in` (§4.4), and goes on with step 2. Proposal 0005 (§7, §8.2,
+   §12, §18.1) says what a failed check or a changed gate result does:
+   - Some refuse the whole file (exit code 5, no decision recorded), for example
+     a chosen match whose entry was edited since the review, or an ordinary
+     created row whose destination is no longer open on the row's date.
+   - Others leave out or queue single rows, and the rest of the batch goes on.
+     For example, a created row with no account typed over is left out, and
+     reported, if its gate result is not the one the review showed.
 2. **Filter.** Drop `create` rows whose proposal ID is already in the ledger.
    Only a value in `autobook-id` that matches the proposal-ID pattern counts.
    Drop `match_existing` rows that already have an `applied_entry` still

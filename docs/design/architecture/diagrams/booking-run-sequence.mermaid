@@ -68,7 +68,7 @@ sequenceDiagram
         else created rows
             L->>L: 4 render the entries
             L->>F: 5 compare all hashes<br/>and kept pre-images<br/>(a change is exit 4),<br/>write the journal and<br/>the temporary file,<br/>compare again, checked<br/>atomic exchange with<br/>the owned file
-            L->>F: 6 read back, every created ID<br/>exactly once as approved,<br/>every matched entry<br/>still the only candidate
+            L->>F: 6 read back, every created ID<br/>exactly once as approved,<br/>every matched entry<br/>still the only candidate<br/>(a chosen match: still passes<br/>the match predicate, still has<br/>the review fingerprint shown,<br/>no other row of its source<br/>account and currency claims it,<br/>other candidates may remain)<br/>and, chosen or not, the only<br/>entry in the whole ledger<br/>with its identity,<br/>trade-screen rows by the<br/>counts of 0005 §18.1
         end
         L->>L: 7 assert (no new load error,<br/>nothing else changed,<br/>balances moved by the postings<br/>written, each stated closing<br/>balance unless deferred,<br/>kept pre-images unchanged)
         alt the owned file was saved after the exchange
