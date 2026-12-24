@@ -2307,8 +2307,8 @@ two decimals; a float never reaches `Decimal`. The currency is read from the
 statement and checked against both accounts' `open` directives; none is
 hard-coded. A linked bill adds `autobook-doc: "<URL>"`. The exact bytes (key
 names, ordering, quoting, the header of the owned file) are a contract with
-other tools and with undo; they get a specification under `docs/design/specs/`
-when the writer is built.
+other tools and with undo; the draft
+[entry-format specification](../specs/entry-format/v1.md) fixes them.
 
 **Why the writer checks the sum itself.** Beancount's own balance check is
 tolerant: it infers a tolerance of half the last printed digit, so two-decimal

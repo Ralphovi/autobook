@@ -26,9 +26,9 @@ contract between what writes the review file and what reads it back. The class
 (ADR-0004) is also for formats that must outlive the software that wrote them.
 Under proposal 0005 Autobook writes entries into a plain-text ledger that the
 user, Beancount and Fava also read, and its own undo depends on their exact
-form. That format is specified when the ledger writer is built. The staging
-table stays internal and disposable. A shareable rule-pack format would be a
-later candidate.
+form. The [entry-format specification](specs/entry-format/v1.md), also a draft,
+fixes that form. The staging table stays internal and disposable. A shareable
+rule-pack format would be a later candidate.
 
 ### 1. Decision records (`adr/`)
 
