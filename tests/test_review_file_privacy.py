@@ -36,7 +36,18 @@ NO_ID = 0xFFFFFFFF
 
 # File-system types, as /proc/self/mountinfo names them.
 ACCEPTED_TYPES = ["tmpfs", "ext2", "ext3", "ext4", "xfs", "btrfs"]
-REFUSED_TYPES = ["nfs4", "cifs", "overlay", "fuse.sshfs", "fuseblk", "zfs", "ramfs"]
+REFUSED_TYPES = [
+    "nfs4",
+    "cifs",
+    "overlay",
+    "fuse.sshfs",
+    "fuseblk",
+    "zfs",
+    "ramfs",
+    "f2fs",
+    "bcachefs",
+    "ecryptfs",
+]
 
 
 descriptor_1_restored = base.descriptor_1_restored
@@ -338,12 +349,57 @@ def test_anything_but_a_regular_file_is_refused_unopened(
     assert handed.path not in opened, "it was opened"
 
 
+# What only the refusal for a file system without ACLs says.
+NO_ACLS = "does not report ACLs"
+
+
+def _assert_says_where_to_save(err: str) -> None:
+    assert "refused: its file system is not " in err  # the reason starts with it
+    assert not [accepted for accepted in ACCEPTED_TYPES if accepted not in err], err
+    assert "save it on one of them" in err
+    # Only an example, and only under the condition: it may be on a refused type too.
+    assert "for example under $XDG_RUNTIME_DIR if that is on one of them" in err
+    assert NO_ACLS not in err
+
+
+def _refused_by_rules_accept(handed: Handed) -> str:
+    """Hand the file to ``rules accept``, which must refuse it as a candidate file and
+    record nothing; what it wrote to standard error."""
+    cli = importlib.import_module("autobook.cli")
+    root = handed.world.root
+    rules = root / "rules.yaml"  # neither is made or read
+    coa = root / "coa.json"
+    before = handed.world.digest()
+    argv = ["rules", "accept", "--from", str(handed.path), "--coa", str(coa)]
+
+    code = cli.main([*argv, "--rules", str(rules)])
+
+    out, err = handed.world.capsys.readouterr()
+    assert (code, out, handed.world.digest()) == (5, "", before), err
+    assert "the candidate file is refused: " in err
+    assert "nothing was recorded" in err
+    assert "review file" not in err
+    assert not rules.exists()
+    return err
+
+
 @pytest.mark.parametrize("found", REFUSED_TYPES)
-def test_a_file_on_another_file_system_type_is_refused(
+def test_a_file_on_another_file_system_type_is_refused_saying_where_to_save(
     handed: Handed, monkeypatch: pytest.MonkeyPatch, found: str
 ) -> None:
     _inject(monkeypatch, "filesystem_type", lambda descriptor: found)
-    handed.refused("its file system is not")
+    err = handed.refused("its file system is not")
+    _assert_says_where_to_save(err)
+    assert found not in err  # whoever mounted a FUSE file system chose its name
+
+
+def test_rules_accept_says_where_to_save_on_another_file_system_type(
+    handed: Handed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _inject(monkeypatch, "filesystem_type", lambda descriptor: "zfs")
+    err = _refused_by_rules_accept(handed)
+    _assert_says_where_to_save(err)
+    assert "zfs" not in err
 
 
 def test_a_file_whose_file_system_type_cannot_be_looked_up_is_refused(
@@ -358,9 +414,6 @@ def test_a_file_whose_file_system_type_cannot_be_looked_up_is_refused(
 
 # The two calls that read the ACL.
 ACL_READS = ["listxattr", "getxattr"]
-
-# What only the refusal for a file system without ACLs says.
-NO_ACLS = "does not report ACLs"
 
 
 def _fail_the_acl_read(monkeypatch: pytest.MonkeyPatch, call: str, number: int) -> None:
@@ -396,23 +449,8 @@ def test_a_file_on_a_file_system_without_acls_is_refused_saying_what_to_change(
 def test_rules_accept_says_what_to_change_on_a_file_system_without_acls(
     handed: Handed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cli = importlib.import_module("autobook.cli")
-    root = handed.world.root
-    rules = root / "rules.yaml"  # neither is made or read
-    coa = root / "coa.json"
-    before = handed.world.digest()
-    argv = ["rules", "accept", "--from", str(handed.path), "--coa", str(coa)]
     _fail_the_acl_read(monkeypatch, "getxattr", errno.EOPNOTSUPP)
-
-    code = cli.main([*argv, "--rules", str(rules)])
-
-    out, err = handed.world.capsys.readouterr()
-    assert (code, out, handed.world.digest()) == (5, "", before), err
-    assert "the candidate file is refused: " in err
-    _assert_says_what_to_change(err)
-    assert "nothing was recorded" in err
-    assert "review file" not in err
-    assert not rules.exists()
+    _assert_says_what_to_change(_refused_by_rules_accept(handed))
 
 
 @pytest.mark.parametrize("call", ACL_READS)
