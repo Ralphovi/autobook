@@ -609,7 +609,11 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   - The **reader** (`book/reader`, built; `autobook export` in `cli.py`, built) loads
     the ledger and never writes: it emits the chart of accounts, the corpus and
     `existing`, whose IDs, candidates and `settlement` section carry ledger payee and
-    narration to the pipeline, in process, and hashes every file it loaded. It calls
+    narration to the pipeline, in process, and hashes every file it loaded. Its
+    `bookmarks` section carries each statement account's reconciled date, balances,
+    in-transit identities and statement checksum; Beancount checks nothing about the
+    directive it comes from, so the reader validates each one, counts none it cannot
+    vouch for, and lists it with a reason (proposal 0005 §11.3). It calls
     Beancount's uncached loader, so its own load reads, writes and removes no pickle
     cache; a plugin that calls `loader.load_file` itself can still use Beancount's cache
     for that second ledger, an accepted risk (chapter 14 §14.4). Before
