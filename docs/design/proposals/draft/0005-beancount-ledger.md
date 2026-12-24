@@ -1537,7 +1537,9 @@ Autobook cannot tell which entry the edited one is, and it does not try:
 **Choosing between candidates.** Where the user, not the search, picks the
 entry, the row is shown with one line per entry that passes the row's match
 predicate (source account, amount, currency, date window, after the bookmark,
-not claimed for that account by another row). Each line shows the entry's
+not claimed for that account by another row). Entries with the same review
+fingerprint (§18.1) share one line, whatever their identity, and `m` on that
+line aborts the parse (exit 5). Each line shows the entry's
 date, amount, other account and narration, and its ID is the row's ID, `.m`
 and the first 12 hex digits of the entry's content hash
 (`9de441.m3fa9c2e1b7d0`), so it is parsed by ID, never by position:
@@ -1561,11 +1563,31 @@ prefix only selects the line. A chosen match's recorded identity must resolve
 to exactly one entry that passes the match predicate, is unclaimed by another
 row and still has the review fingerprint the review showed, at `decide`, at
 apply, in the read-back, in recovery and in `autobook resolve`; other
-candidates may remain. The same choice seen again is a no-op on an applied
+candidates may remain. One exception to that count, at `decide` only, is a
+chosen match the review recorded as **held** (*A held match*, below). The
+same choice seen again is a no-op on an applied
 row, or that row's approval on one not yet applied; a different one on an
 applied row needs `autobook undo`. An `m` on a candidate line of any other
 row aborts the parse (exit 5). `x` on the row rejects it: Autobook does not
 book the line, and the user books it by hand (§11.2).
+
+**A held match.** A review records an `approved` row's chosen match as held
+where exactly one line of a match candidate shows an entry of the match's
+identity, and that line also stands for another entry, such as an identical
+copy: no line can then carry the row's `m`. While the row keeps the revision
+the review recorded (§10.3), a file that leaves the row as written, or leaves
+it out, keeps the match without an `m`, as the same choice seen again; `a`,
+`s`, `x` or an `m` on another line decides the row as usual. On a row not yet
+applied, `decide` refuses (exit 5, nothing recorded) a file that keeps the
+match, unless the row is still `approved` with that match and the match's
+identity resolves to the entry and the identical copies of it that the review
+showed: at least one and no more than shown, each with the review fingerprint
+shown. An entry of another identity on that line does not count. So a further
+copy, an edit that changes the fingerprint but keeps the `autobook-id`, or an
+edit or deletion that leaves no entry of the match's identity refuses such a
+file, and so does a later decision that changed the row's status or match: a
+held match is kept, never chosen again. Apply, the read-back, recovery and
+`autobook resolve` still require exactly one entry.
 
 ### 9. Trial and production
 
@@ -1751,18 +1773,25 @@ one alone; the rows become `rejected`, their claims released, the entries
 left as the user's), recorded before batch
 selection and never part of the write batch (after an `a` or `m` the row
 stays `unverified` until `resolve` passes) — plus every **chosen match**
-(§8.2) marked `m` in it — a trade-screen choice (§18.1), a §7 FX
+(§8.2) marked `m` in it, or kept by it as a held match, also by leaving the
+row out (§8.2, *A held match*) — a trade-screen choice (§18.1), a §7 FX
 confirmation or the match of a line of a multi-currency source account,
 whatever the candidate's currencies: an `m` on a candidate is that row's
 approval of the match, so `apply --from FILE` validates a choice from the
-same file. A row that an
+same file. A held match in the batch is queued at apply while an identical copy
+exists; once none does, it is checked like any other chosen match, §18.1's
+screens included, and accepted if it passes. A row that an
 earlier `decide` left `approved` but that this file omits or no longer marks
 `a` is not booked, and returns to `pending` — the same for a match an
 earlier `decide` recorded from an `m` that this file no longer carries: the
-recorded match is cleared and the row is decided by this file alone. This
+recorded match is cleared and the row is decided by this file alone. Neither
+rule withdraws a held match the file keeps (§8.2): the file names the review
+that recorded the match as held, so it decides that row too. This
 implicit withdrawal applies only to provisional approvals (`approved`
 rows); an `unverified` row omitted from the file keeps its match, its
-claim and its state until `resolve` validates or rejects it. A stored
+claim and its state until `resolve` validates or rejects it, also where the
+file's review held that match: the row has had a new revision since (§10.4),
+so the file does not decide it. A stored
 approval is never a substitute for the file being applied. It holds the lock until staging is
 updated after step 7 or 8. A run that cannot take the lock, or refuses in recovery or the pre-image
 check, changes nothing, staging included.
@@ -3629,16 +3658,18 @@ to the review-file specification (below).
   in the read-back and in recovery: the chosen entry must pass the ordinary predicate, be unclaimed
   by another row, still have the review fingerprint the review showed, and be the
   only entry with that identity (an identical second entry makes the choice
-  ambiguous and queues the row). The candidate's review fingerprint as shown
+  ambiguous: at apply it queues the row while the copy exists, and the row
+  stays `approved`). The candidate's review fingerprint as shown
   must still match when `decide` records it; the hash prefix only selects
-  the line. `decide` runs the same check under the writer
-  lock before it records the choice, so a candidate edited since the review
-  aborts the parse; and it checks the
+  the line. `decide` runs the same check, with §8.2's exception for a held
+  match, under the writer lock before it records the choice, so a candidate
+  edited since the review aborts the parse; and it checks the
   file's choices **together**, with every release and replacement they
   make, before recording any of them: two `m` on one entry in one account
   and currency abort the parse. Uniqueness among
   candidates and the trade predicate apply only to automatic matches; a
-  chosen identity must still resolve to exactly one entry (§8.2). On a row
+  chosen identity must still resolve to exactly one entry, except a held
+  match's at `decide` (§8.2). On a row
   whose proposal is an automatic trade match, `a` confirms that match (a
   candidate with movements in more than one currency, or any candidate of
   a line on a multi-currency source account, is never one: §7
