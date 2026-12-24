@@ -84,8 +84,8 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   - Built under `pipeline/`: the **normaliser** (`normaliser`), and the OFX parser
     (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
     admission*, below). Nothing runs the normaliser on admitted lines yet.
-  - `correlator`, `disposition`, `batch_gate` and `model_adapter` under `pipeline/`
-    are stubs.
+  - `disposition`, `batch_gate` and `model_adapter` under `pipeline/` are stubs. Of
+    `correlator`, only the `match_existing` search is built (*Correlation pass*, below).
 - **paperless-ngx client** (`pipeline/paperless`, built; its one caller is the linkage
   backtest, below): reads
   bill metadata, document history and a count of visible documents from the user's
@@ -358,10 +358,36 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     skipped; a rejected one is checked again when handed over again. Autobook never
     sees the original and cannot verify the value, so the original checksum is used
     only to reject a file, never to admit or skip one.
-- **Correlation pass** (designed only; `pipeline/correlator` is a stub): pairs the two
-  sides of transfers between the user's own accounts so each transfer is booked once: a
-  source-account `match_existing` search runs before classification, and an unmatched
-  second side queues as "pending transfer".
+- **Correlation pass** (`pipeline/correlator`): pairs the two sides of transfers between
+  the user's own accounts so each transfer is booked once: a source-account
+  `match_existing` search runs before classification, and an unmatched second side queues
+  as "pending transfer".
+  - Built: the search (`match_existing`), which nothing calls yet. It writes nothing. Its
+    claims are the staging store's, those of created entries included, and those of the
+    matches it has just made, whatever the row's status, so two lines of one account and
+    currency never get the same entry. It applies the account's bookmark itself: an entry
+    dated on or before it is a candidate only if the bookmark lists it as in transit, by
+    its `autobook-id` or its content hash (proposal 0005 §11.3). Every line of a source
+    account with more than one currency is queued, whatever the ledger holds (§7). Any
+    other line is queued, not matched, if several candidates are left, or a content hash
+    (in a claim or in the bookmark's list) leaves open which of several identical entries
+    it names; if a candidate, claimed or not, has an `autobook-id` that is on more than one
+    entry (an entry copied with its ID), or is claimed by another row that is `unverified`;
+    and, until the steps that own them are built, if the one candidate moves more than one
+    currency or is trade evidence. A queue reason is fixed text, with nothing from a
+    statement or the ledger.
+  - Limits of what is built, which count once something acts on a result. A claim is found
+    only by its key, on the entries searched: an edit that changes a hand-written entry's
+    hash, a removed `autobook-id`, and a changed amount or date each release it, the hold
+    of an `unverified` row included (proposal 0005 §8.2). Nothing sets that status yet;
+    what the hold covers is #302's, and the writer applies it (#38). The bookmark's list
+    is believed as written, and nothing writes one yet (#274): a transfer is safe across a
+    bookmark only if the list also names a counterpart posting no line has matched yet
+    (§11.3), and a listed entry that is edited, or loses its `autobook-id`, is no longer
+    recognised, so its line gets no match. "No match" is not leave to create: the claim
+    that hides the entry may not be validated, so apply screens created rows again (§10.3
+    step 3, #38).
+  - Designed only: transfer pairing and "pending transfer".
 - **Bill matcher** (`pipeline/bill_matcher`, built; its one caller is the linkage
   backtest, below, which writes no link): links a bank
   row to a paperless bill only on an exact amount in cents, a date window and a
