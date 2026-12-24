@@ -63,8 +63,12 @@ so that the shell keeps its umask:
 one. For a file that exists already, run `chmod 600 FILE`; if others could write
 to it, delete it and create it again. Keep the file in `$XDG_RUNTIME_DIR`. Where
 that is unset, or on a file system `decide` refuses, first make a fresh directory
-of the user's own with mode `0700`, on tmpfs, ext2/3/4, xfs or btrfs. This makes
-one in `/dev/shm`, normally a tmpfs, and enters it:
+of the user's own with mode `0700`, on tmpfs, ext2/3/4, xfs or btrfs. That list
+is closed on purpose: saving the file is the approval, so a type is accepted only
+once it is established that the mode and the ACL describe its permissions. A type
+that is not on the list is refused, which does not mean that it is known to be
+unsafe. The command below makes such a directory in `/dev/shm`, normally a tmpfs,
+and enters it:
 
 ```sh
 DIR=$(mktemp -d /dev/shm/review.XXXXXX) && chmod 700 "$DIR" && cd "$DIR"

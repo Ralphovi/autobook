@@ -201,7 +201,11 @@ def _checked(descriptor: int) -> os.stat_result:
     if has_acl:
         raise RefusedError("it has an access control list (ACL)")
     if filesystem_type(descriptor) not in _ACCEPTED_TYPES:
-        raise RefusedError("its file system is not tmpfs, ext2, ext3, ext4, xfs or btrfs")
+        # Without the type that was found: whoever mounted a FUSE file system chose its name.
+        raise RefusedError(
+            "its file system is not tmpfs, ext2, ext3, ext4, xfs or btrfs; save it on one "
+            "of them, for example under $XDG_RUNTIME_DIR if that is on one of them"
+        )
     return info
 
 
