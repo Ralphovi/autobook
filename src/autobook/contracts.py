@@ -14,7 +14,7 @@ integer ``version``; a reader accepts only a name and version it knows::
 
     {"contract": "corpus", "version": 1, "rows": [...]}
     {"contract": "coa", "version": 2, "accounts": [...]}
-    {"contract": "existing", "version": 2, "root_names": {...}, "files": [...], ...}
+    {"contract": "existing", "version": 3, "root_names": {...}, "files": [...], ...}
 
 Three rules hold for every contract. ``parse_*`` rejects a document that breaks
 one with :class:`ContractError`, and so does building a contract object directly,
@@ -48,7 +48,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Final, Literal, NoReturn, TypeVar
+from typing import Any, Final, Literal, NoReturn, TypeVar, get_args
 
 __all__ = [
     "COA_NAME",
@@ -59,6 +59,8 @@ __all__ = [
     "EXISTING_VERSION",
     "PROPOSAL_ID",
     "ROOTS",
+    "Bookmark",
+    "BookmarkFault",
     "Candidate",
     "CoaAccount",
     "CoaContract",
@@ -75,6 +77,7 @@ __all__ = [
     "ExistingRequest",
     "ExistingRootNames",
     "ExistingSearch",
+    "InvalidBookmark",
     "NetMovement",
     "Occurrence",
     "ScreenResult",
@@ -91,6 +94,7 @@ __all__ = [
     "decimal_cents",
     "existing_from_json",
     "existing_to_json",
+    "is_identity",
     "parse_coa",
     "parse_corpus",
     "parse_existing",
@@ -106,8 +110,9 @@ COA_NAME: Final = "coa"
 # with what a Beancount ledger declares (proposal 0005 section 4.4).
 COA_VERSION: Final = 2
 EXISTING_NAME: Final = "existing"
-# Version 2 added each candidate's trade_evidence flag and the settlement section.
-EXISTING_VERSION: Final = 2
+# Version 2 added each candidate's trade_evidence flag and the settlement section;
+# version 3 added the bookmarks and the invalid bookmarks.
+EXISTING_VERSION: Final = 3
 
 # An ``autobook-id`` of this form is Autobook's; any other value belongs to the
 # user. Match it with ``fullmatch``.
@@ -456,10 +461,7 @@ class ExistingId:
 
     def __post_init__(self) -> None:
         _proposal_id(self.autobook_id, "autobook_id")
-        _optional_text(self.file, "file")
-        # bool is a subclass of int, so isinstance() would let True through.
-        if self.line is not None and type(self.line) is not int:
-            _fail("line", f"expected an integer or null, got {type(self.line).__name__}")
+        _position(self.file, self.line)
         _integer(self.count, "count", minimum=1)
         _instance(self.entry, "entry", ExistingEntry)
 
@@ -586,6 +588,76 @@ class ExistingFile:
 
 
 @dataclass(frozen=True)
+class Bookmark:
+    """A statement account reconciled with the bank through the end of ``through_date``.
+
+    The newest valid ``custom "autobook-reconciled"`` directive of the account and
+    currency (proposal 0005 section 11.3). Both balances are signed: what the bank
+    stated, and what the ledger held then, which differs by the postings in transit.
+    ``in_transit`` holds their canonical identities as the directive writes them.
+    ``file`` and ``line`` are as for :class:`ExistingId`.
+    """
+
+    account: tuple[str, ...]
+    currency: str
+    through_date: datetime.date
+    bank_balance_cents: int
+    ledger_balance_cents: int
+    in_transit: tuple[str, ...]
+    statement_sha256: str
+    file: str | None
+    line: int | None
+
+    def __post_init__(self) -> None:
+        _account(self.account, "account")
+        _text(self.currency, "currency", non_empty=True)
+        _plain_date(self.through_date, "through_date")
+        _integer(self.bank_balance_cents, "bank_balance_cents")
+        _integer(self.ledger_balance_cents, "ledger_balance_cents")
+        _texts(self.in_transit, "in_transit")
+        for i, identity in enumerate(self.in_transit):
+            if not is_identity(identity):
+                _fail(f"in_transit[{i}]", f"not a canonical identity: {identity!r}")
+        _digest(self.statement_sha256, "statement_sha256")
+        _position(self.file, self.line)
+
+
+# Why a ``custom "autobook-reconciled"`` directive does not count (proposal 0005
+# section 11.3). "tie": two different ones share an account, currency and date.
+BookmarkFault = Literal[
+    "not an account and an amount",
+    "not a statement account",
+    "account not open on this date",
+    "currency not allowed by the account's open",
+    "bank balance is not whole cents",
+    "autobook-ledger-balance is missing or not whole cents in the directive's currency",
+    "autobook-statement is missing or not 64 lowercase hex digits",
+    "autobook-in-transit is not canonical identities",
+    "tie",
+]
+
+
+@dataclass(frozen=True)
+class InvalidBookmark:
+    """An ``autobook-reconciled`` directive that does not count, and why.
+
+    ``file`` and ``line`` are as for :class:`ExistingId`.
+    """
+
+    file: str | None
+    line: int | None
+    reason: BookmarkFault
+
+    def __post_init__(self) -> None:
+        _position(self.file, self.line)
+        if _text(self.reason, "reason") not in get_args(BookmarkFault):
+            _fail(
+                "reason",
+                f"expected one of {list(get_args(BookmarkFault))}, got {self.reason!r}",
+            )
+
+
+@dataclass(frozen=True)
 class ExistingContract:
     """What is already in the ledger, for one request."""
 
@@ -597,6 +669,10 @@ class ExistingContract:
     candidates: tuple[SearchResult, ...]
     screen: tuple[ScreenResult, ...]
     settlement: tuple[SettlementResult, ...]
+    # One per account and currency that has one, and every directive that does not
+    # count. Neither depends on the request.
+    bookmarks: tuple[Bookmark, ...]
+    invalid_bookmarks: tuple[InvalidBookmark, ...]
 
     def __post_init__(self) -> None:
         _instance(self.root_names, "root_names", ExistingRootNames)
@@ -610,6 +686,11 @@ class ExistingContract:
         _items(self.candidates, "candidates", SearchResult)
         _items(self.screen, "screen", ScreenResult)
         _items(self.settlement, "settlement", SettlementResult)
+        _items(self.bookmarks, "bookmarks", Bookmark)
+        _items(self.invalid_bookmarks, "invalid_bookmarks", InvalidBookmark)
+        marked = {(mark.account, mark.currency) for mark in self.bookmarks}
+        if len(marked) != len(self.bookmarks):
+            _fail("bookmarks", "an account and currency is listed twice")
         counts = Counter(found.autobook_id for found in self.ids)
         for i, found in enumerate(self.ids):
             if found.count != counts[found.autobook_id]:
@@ -676,11 +757,11 @@ def _text(value: object, where: str, *, non_empty: bool = False) -> str:
     return value
 
 
-def _integer(value: object, where: str, *, minimum: int) -> int:
+def _integer(value: object, where: str, *, minimum: int | None = None) -> int:
     # bool is a subclass of int, so isinstance() would let True through.
     if type(value) is not int:
         _fail(where, f"expected an integer, got {type(value).__name__}")
-    if value < minimum:
+    if minimum is not None and value < minimum:
         _fail(where, f"must be at least {minimum}, got {value}")
     return value
 
@@ -778,6 +859,23 @@ def decimal_cents(cents: int) -> Decimal:
     """
     sign, digits, _ = Decimal(cents).as_tuple()
     return Decimal((sign, digits, -2))
+
+
+def _position(file: object, line: object) -> None:
+    """Where the load says a directive is; either part is None where it gives none."""
+    _optional_text(file, "file")
+    # bool is a subclass of int, so isinstance() would let True through.
+    if line is not None and type(line) is not int:
+        _fail("line", f"expected an integer or null, got {type(line).__name__}")
+
+
+def is_identity(text: str) -> bool:
+    """Whether ``text`` is a canonical identity (proposal 0005 section 8.2).
+
+    The content hash of a hand-written entry, or the ``autobook-id`` of an entry
+    Autobook created.
+    """
+    return bool(PROPOSAL_ID.fullmatch(text) or _SHA256.fullmatch(text))
 
 
 def _proposal_id(value: object, where: str) -> None:
@@ -969,6 +1067,8 @@ _EXISTING_KEYS: Final = (
     "candidates",
     "screen",
     "settlement",
+    "bookmarks",
+    "invalid_bookmarks",
 )
 _FILE_KEYS: Final = ("path", "sha256")
 _ID_KEYS: Final = ("autobook_id", "file", "line", "count", "entry")
@@ -989,6 +1089,18 @@ _SEARCH_KEYS: Final = ("account", "currency", "amount_cents", "date_from", "date
 _WINDOW_KEYS: Final = ("account", "currency", "sign", "date_from", "date_to")
 _OCCURRENCE_KEYS: Final = ("autobook_id", "review_fingerprint", "count")
 _SETTLEMENT_WINDOW_KEYS: Final = ("account", "date_from", "date_to")
+_BOOKMARK_KEYS: Final = (
+    "account",
+    "currency",
+    "through_date",
+    "bank_balance_cents",
+    "ledger_balance_cents",
+    "in_transit",
+    "statement_sha256",
+    "file",
+    "line",
+)
+_INVALID_BOOKMARK_KEYS: Final = ("file", "line", "reason")
 
 
 def parse_existing(document: object) -> ExistingContract:
@@ -1006,6 +1118,10 @@ def parse_existing(document: object) -> ExistingContract:
         candidates=_each(body["candidates"], f"{where}.candidates", _parse_search_result),
         screen=_each(body["screen"], f"{where}.screen", _parse_screen_result),
         settlement=_each(body["settlement"], f"{where}.settlement", _parse_settlement_result),
+        bookmarks=_each(body["bookmarks"], f"{where}.bookmarks", _parse_bookmark),
+        invalid_bookmarks=_each(
+            body["invalid_bookmarks"], f"{where}.invalid_bookmarks", _parse_invalid_bookmark
+        ),
     )
 
 
@@ -1146,6 +1262,24 @@ def _parse_settlement_result(raw: object, where: str) -> SettlementResult:
     )
 
 
+def _parse_bookmark(raw: object, where: str) -> Bookmark:
+    mark = _mapping(raw, where, _BOOKMARK_KEYS)
+    return _build(
+        where,
+        Bookmark,
+        **{
+            **mark,
+            "account": _components(mark["account"], f"{where}.account"),
+            "through_date": _date(mark["through_date"], f"{where}.through_date"),
+            "in_transit": tuple(_list(mark["in_transit"], f"{where}.in_transit")),
+        },
+    )
+
+
+def _parse_invalid_bookmark(raw: object, where: str) -> InvalidBookmark:
+    return _build(where, InvalidBookmark, **_mapping(raw, where, _INVALID_BOOKMARK_KEYS))
+
+
 def serialise_existing(existing: ExistingContract) -> dict[str, Any]:
     """The canonical document for ``existing``; ``parse_existing`` reads it back."""
     roots = existing.root_names
@@ -1208,6 +1342,24 @@ def serialise_existing(existing: ExistingContract) -> dict[str, Any]:
                 "entries": [_candidate_document(found) for found in result.entries],
             }
             for result in existing.settlement
+        ],
+        "bookmarks": [
+            {
+                "account": list(mark.account),
+                "currency": mark.currency,
+                "through_date": mark.through_date.isoformat(),
+                "bank_balance_cents": mark.bank_balance_cents,
+                "ledger_balance_cents": mark.ledger_balance_cents,
+                "in_transit": list(mark.in_transit),
+                "statement_sha256": mark.statement_sha256,
+                "file": mark.file,
+                "line": mark.line,
+            }
+            for mark in existing.bookmarks
+        ],
+        "invalid_bookmarks": [
+            {"file": bad.file, "line": bad.line, "reason": bad.reason}
+            for bad in existing.invalid_bookmarks
         ],
     }
 
