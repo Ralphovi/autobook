@@ -13,10 +13,12 @@ graph TB
 
         subgraph pipeline["Pipeline — never imports beancount"]
             norm["Normaliser<br/>(profile per source account)"]
-            corr["Correlator<br/>(match_existing search before classification;<br/>transfer pairing incl. transfers_pending after the FX-leg gate;<br/>payment providers per mode)"]
+            corr["Correlator: match_existing search<br/>(in the source account,<br/>provisional until the FX-leg gate;<br/>payment providers per mode)"]
             docs["Bill matcher<br/>(exact amount, confirmed correspondent, batch-wide)"]
             cls["Classifier<br/>rules → kNN → LLM (one precedence table)"]
             adapter["Model adapter<br/>(redaction boundary, account indices,<br/>local by default)"]
+            fxgate["FX-leg gate<br/>(checks the proposed postings and a matched entry's;<br/>decides which rows may be paired)"]
+            pair["Correlator: transfer pairing<br/>(side choice and reservations,<br/>incl. transfers_pending)"]
             disp["Disposition<br/>create · create_split · match_existing · out_of_scope · queue"]
             gate["Batch gate<br/>(drift, version tuple)"]
             review["Review file<br/>pre-marked a / ?, save = approval, strict parse"]
@@ -38,7 +40,7 @@ graph TB
 
     driver --> cli
     cli --> ofx
-    ofx --> adm --> norm --> corr --> docs --> cls --> disp --> gate --> staging
+    ofx --> adm --> norm --> corr --> docs --> cls --> fxgate --> pair --> disp --> gate --> staging
     cls --> adapter
     staging --> review
     review --> staging
@@ -49,6 +51,8 @@ graph TB
     reader -->|"corpus"| cls
     reader -->|"corpus"| trial
     reader -->|"existing"| corr
+    reader -->|"coa, existing"| fxgate
+    reader -->|"existing"| pair
     staging -->|"apply-in: approved rows"| writer
     writer -->|"apply-out: proposal_id, entry, status;<br/>assertion results"| staging
     writer -->|"read-back and assertions"| reader
