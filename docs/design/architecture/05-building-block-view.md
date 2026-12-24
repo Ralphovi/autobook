@@ -200,7 +200,8 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
     with several faults has the first of these that applies. A tie older than
     the bookmark is superseded and not listed.
   - The reader only reports bookmarks: no search, screen window or settlement
-    window is narrowed by them, which is the pipeline's step (not built).
+    window is narrowed by them, which is the pipeline's step (built for the
+    `match_existing` search only: *Correlator*, section 5.2).
   - An `entry` has every field the content hash covers: `date`, `flag`, `payee`,
     `narration`, `tags`, `links` and `postings` (`account`, `flag`, `units`,
     `cost`, `price`). The entry's `flag`, `payee` and `narration` are `null` where
@@ -834,6 +835,52 @@ the canonical side is applied; `transfers_pending` is recorded at proposal, and
 apply queues the second of two created rows in one batch that are the same
 transfer. Without it every transfer is booked twice.
 
+Built so far: the `match_existing` search (`correlator.match_existing`, proposal
+0005 §8.2). It writes nothing and nothing calls it yet; transfer pairing is a
+stub. Per line it returns `match_existing` with the entry's claim key, `queue`
+with a reason, or no match, which leaves the line to classification.
+
+- Every line of a source account with more than one currency is queued, whatever the
+  ledger holds, and claims nothing. Either leg of a conversion looks like an ordinary
+  line, so the user decides each one (proposal 0005 §7).
+- The candidates of any other line are the `existing` candidates of its source account
+  within ±5 days, less those the account's bookmark in the line's currency rules out and
+  those another row claims. The bookmark rules out every entry dated on or before it,
+  except one it lists as in transit, by its `autobook-id` or its content hash (proposal
+  0005 §11.3). So where the bank credits a transfer only after the bookmark, its second
+  side still finds the entry, once.
+- The claims are the staging store's: per source account and currency, the entry a
+  row matched, or the entry it created, by its proposal ID. Lines are searched by
+  post date, then proposal ID, and a match claims its entry for the lines after
+  it. So does that of a skipped or rejected row, which is proposed again with the
+  match (proposal 0005 §11.2).
+- Several candidates are an ambiguous match. So are identical entries where a content
+  hash, in another row's claim or in the bookmark's list, leaves open which of them it
+  names.
+- Two holds cover the claimed candidates as well, so that the line is queued and
+  not left to be created: an `autobook-id` that is on more than one entry in the
+  ledger (a copied entry never hides behind the original's claim), and a claim by
+  another row that is `unverified`, of any account.
+- Until the steps that own them are built, a single candidate is queued too where
+  it moves more than one currency or is trade evidence.
+
+What it does not do yet, which matters once something acts on its results:
+
+- It finds a claim only by its key, on the entries it searches. An edit that
+  changes a hand-written entry's hash, a removed `autobook-id`, and a changed
+  amount or date each release the hold of an `unverified` row, which should
+  outlast them (proposal 0005 §8.2). No row can be `unverified` yet: the writer will
+  set that status and apply the hold (#38), once the recovery specification has
+  settled what the hold covers (#302).
+- It relies on the bookmark's list, which nothing writes yet (#274). A transfer is
+  safe across a bookmark only if the list also names a counterpart posting that no
+  line has matched yet (proposal 0005 §11.3). And a listed entry that is edited, or
+  loses its `autobook-id`, is no longer recognised: its line gets no match, and the
+  bookmark check, which compares balances, does not report the edit.
+- "No match" means that no entry is free for the line, not that the ledger holds
+  none: the entry may be claimed by a row that is not validated. Apply, which screens
+  created rows for such an entry again (proposal 0005 §10.3 step 3), is not built (#38).
+
 Transfers also span batches. Every transfer row first goes through a
 `match_existing` search in its **source** account, before classification: the
 second side of a transfer booked in an earlier batch resolves to the entry the
@@ -1361,12 +1408,14 @@ not exclude an entry: the first side of a transfer creates an entry that is
 claimed for its own account only, so the second side's search in the other
 account finds it and matches it once. Whether the user has asserted a balance since does not matter.
 One candidate: nothing is created, and staging records in `matched_entry` the matched entry's
-`autobook-id` if it has one, otherwise its content hash (section 5.1). No candidate or more than one: the row is queued. The search
-never guesses.
+`autobook-id` if it has one, otherwise its content hash (section 5.1). More than one: the row is queued. The search
+never guesses. None: the line goes on to classification, and the second side of a
+pending transfer is queued (*Correlator*, above).
 
 Nothing is written to a matched entry; it is in a file Autobook does not own.
-Only entries dated after the source account's **bookmark** are candidates;
-everything on or before it is already evidenced (proposal 0005 §11.3). Claims
+Only entries dated after the source account's **bookmark** are candidates, and those
+it lists as in transit; everything else on or before it is already evidenced
+(proposal 0005 §11.3). Claims
 live as long as the claiming line's statement is open. If the user edits a
 matched entry while its statement is open, its hash changes and the row no
 longer finds it: the row returns to `pending` with a new revision, its claim
@@ -1433,10 +1482,10 @@ it cannot show, with a message that quotes nothing of a row but its proposal ID,
 has one. `version_tuple` is NULL: no version gate exists yet (#46, which must treat such a
 review as stale).
 
-Nothing writes a classification or a gate result to staging yet, and correlation is not
-built, so **every row the command shows is `?`**, with `(none)` as its account and no
-candidate line. The renderer covers candidate lines, no-create, orphaned, rejected, trade
-and split rows; the command cannot feed it those yet. A row dispositioned `out_of_scope`
+Nothing writes a classification, a match or a gate result to staging yet, so **every
+row the command shows is `?`**, with `(none)` as its account and no candidate line. The
+renderer covers candidate lines, no-create, orphaned, rejected, trade and split rows; the
+command cannot feed it those yet. A row dispositioned `out_of_scope`
 is not listed, although the review-file specification shows one for `m`: staging holds no
 gate result, no kind of no-create row and no number of currencies to show it with (#128).
 
@@ -1555,8 +1604,8 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
 **What `decide` does not do yet.**
 
 - It refuses (exit 5) a file with a candidate line, so no `m` or `u`: no review written
-  from staging shows one before correlation is built, and the approved candidate set (R3)
-  and the judgement (R5) that `reviews.baselines` would hold are not written.
+  from staging shows one while no match is recorded there, and the approved candidate
+  set (R3) and the judgement (R5) that `reviews.baselines` would hold are not written.
   `decide.record` takes typed decisions and records a match or a rebind.
 - No version gate (#46): `version_tuple` is NULL and nothing is compared.
 - The checks that need the ledger's entries are not made: no claim is found orphaned, a
