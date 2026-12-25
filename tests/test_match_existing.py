@@ -1053,15 +1053,6 @@ def test_a_matched_rows_claim_is_what_it_was(world: World) -> None:
     _refuses_a_second_claim(world, applied, taker, keys[applied])
 
 
-# --- transfer pairing is not built --------------------------------------------------------
-
-
-def test_transfer_pairing_is_still_a_stub() -> None:
-    # Returning would read as "no transfer found".
-    with pytest.raises(NotImplementedError):
-        correlator.correlate_transfers()
-
-
 # --- the bookmark, and the postings it lists as in transit --------------------------------
 
 

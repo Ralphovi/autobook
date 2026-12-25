@@ -85,7 +85,8 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
     admission*, below). Nothing runs the normaliser on admitted lines yet.
   - `disposition`, `batch_gate` and `model_adapter` under `pipeline/` are stubs. Of
-    `correlator`, only the `match_existing` search is built (*Correlation pass*, below).
+    `correlator`, the `match_existing` search and the transfer pairing are built
+    (*Correlation pass*, below).
 - **paperless-ngx client** (`pipeline/paperless`, built; its one caller is the linkage
   backtest, below): reads
   bill metadata, document history and a count of visible documents from the user's
@@ -362,7 +363,8 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   the user's own accounts so each transfer is booked once: a source-account
   `match_existing` search runs before classification, and an unmatched second side queues
   as "pending transfer".
-  - Built: the search (`match_existing`), which nothing calls yet. It writes nothing. Its
+  - Built: the search (`match_existing`) and the transfer pairing (`correlate_transfers`),
+    neither of which anything calls yet. The search writes nothing. Its
     claims are the staging store's, those of created entries included, and those of the
     matches it has just made, whatever the row's status, so two lines of one account and
     currency never get the same entry. It applies the account's bookmark itself: an entry
@@ -387,7 +389,21 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     recognised, so its line gets no match. "No match" is not leave to create: the claim
     that hides the entry may not be validated, so apply screens created rows again (§10.3
     step 3, #38).
-  - Designed only: transfer pairing and "pending transfer".
+  - The pairing takes the `pending` and `approved` rows with their postings and eligibility
+    as its caller gives them, keeps at most one side of a pair, and replaces
+    `transfers_pending` whole in the caller's transaction; that is its only write. More than
+    one possible counterpart queues the whole group. A side that is not eligible, or of an
+    account no longer mapped, is never kept, and its counterpart is queued. A kept row
+    reserves one line in each other account of the user's that it posts into, and a line
+    that matches is queued as "pending transfer". A queue reason is fixed text.
+  - Designed only: the amount-independent screen of a line against booked entries (§7,
+    #298), which at apply also covers what the batch's other rows would write (§18.1), and
+    apply's second check (§10.3 step 3, #38). Until then a transfer whose first side was
+    booked with another amount is not caught. Neither are two staged sides, unless each is
+    proposed into the other's account or the postings of one there add up to the other's
+    amount: both stay create-eligible. A queued row reserves nothing, so a second side
+    proposed elsewhere also stays create-eligible while its first side is queued as
+    "ambiguous transfer" or "transfer amounts disagree".
 - **Bill matcher** (`pipeline/bill_matcher`, built; its one caller is the linkage
   backtest, below, which writes no link): links a bank
   row to a paperless bill only on an exact amount in cents, a date window and a
