@@ -18,8 +18,9 @@ many corrections review recorded against each rule, and how many each acceptance
 (proposal 0004 section 4, "Rules go stale"). ``propose`` writes ``statements``,
 ``statement_lines``, ``proposals`` and ``correction_holds``, ``review-file`` writes
 ``reviews``, and ``decide`` writes a proposal's decision columns (:class:`DecisionColumns`)
-and, in the same transaction, counts each correction against a rule;
-``clearing_accounts``, ``transfers_pending``, ``operations`` and ``preimages`` are created
+and, in the same transaction, counts each correction against a rule. The correlator's
+pairing pass rewrites ``transfers_pending`` whole (:meth:`Store.replace_reservations`); no
+command calls it yet. ``clearing_accounts``, ``operations`` and ``preimages`` are created
 empty and nothing writes them yet. An older store is upgraded in place: columns and tables
 are added, and no row is dropped or changed. :func:`open_store` upgrades as it opens.
 ``rules accept`` opens with :func:`open_as_is` and upgrades inside its own transaction
@@ -84,6 +85,7 @@ __all__ = [
     "DecisionColumns",
     "PendingProposal",
     "ProposalRecord",
+    "Reservation",
     "ReviewRecord",
     "RuleRecord",
     "StatementRow",
@@ -431,6 +433,20 @@ class ReviewRecord:
 
     row_revisions: dict[str, dict[str, Any]]
     baselines: dict[str, dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class Reservation:
+    """A row of ``transfers_pending``: the line that a transfer's kept side expects in
+    another of the user's accounts (proposal 0005 section 7). The account is colon-form,
+    and the amount has the sign that account's statement will show."""
+
+    counterpart_account: str
+    amount: int  # integer cents
+    currency: str
+    window_start: datetime.date
+    window_end: datetime.date
+    proposal_id: str  # of the side that is kept
 
 
 # The statuses whose matched entry is a claim (proposal 0005 section 8.2): a skipped or
@@ -849,6 +865,24 @@ class Store:
         )
         return [(r[0], r[1], r[2], r[3]) for r in rows]
 
+    def reservations(self) -> list[Reservation]:
+        """The reservations of ``transfers_pending``, by proposal ID and account."""
+        rows = self._db.execute(
+            "SELECT counterpart_account, amount, currency, window_start, window_end,"
+            " proposal_id FROM transfers_pending ORDER BY proposal_id, counterpart_account"
+        )
+        return [
+            Reservation(
+                r[0],
+                r[1],
+                r[2],
+                datetime.date.fromisoformat(r[3]),
+                datetime.date.fromisoformat(r[4]),
+                r[5],
+            )
+            for r in rows
+        ]
+
     def clearing_accounts(self) -> set[tuple[str, str, str]]:
         """Every clearing account ever configured, with its source and currency."""
         rows = self._db.execute(
@@ -1115,6 +1149,27 @@ class Store:
             " approved_splits = ?, human_correction = ?, matched_entry = ?,"
             " match_source = ?, applied_entry = ? WHERE proposal_id = ?",
             (*astuple(columns), proposal_id),
+        )
+
+    def replace_reservations(self, reservations: Iterable[Reservation]) -> None:
+        """Make ``reservations`` the whole of ``transfers_pending``, in the caller's
+        transaction. The set is computed anew on each run, never patched, so a re-pairing
+        leaves nothing behind."""
+        self._db.execute("DELETE FROM transfers_pending")
+        self._db.executemany(
+            "INSERT INTO transfers_pending (counterpart_account, amount, currency,"
+            " window_start, window_end, proposal_id) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    r.counterpart_account,
+                    r.amount,
+                    r.currency,
+                    r.window_start.isoformat(),
+                    r.window_end.isoformat(),
+                    r.proposal_id,
+                )
+                for r in reservations
+            ],
         )
 
     def record_review(

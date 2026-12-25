@@ -828,17 +828,20 @@ edit (section 8.8).
 
 The only pipeline component with a cross-account view, which staging gives it.
 Pairs the two sides of transfers between the user's own accounts and emits the
-transfer from one canonical side (the account listed first in the
-configuration). When both sides are staged before either is booked, the other
-side is queued as "pending transfer" and resolves through `match_existing` once
-the canonical side is applied; `transfers_pending` is recorded at proposal, and
-apply queues the second of two created rows in one batch that are the same
-transfer. Without it every transfer is booked twice.
+transfer from one side. When both sides are staged before either is booked, the
+side whose proposed entry represents both movements (a split with the fee, not
+the plain amount) is kept, and the configuration order only breaks a tie (the
+account listed first, proposal 0005 §7). The other side is queued as "pending
+transfer" and resolves through `match_existing` once the kept side is applied;
+`transfers_pending` is recorded at proposal, and apply queues the second of two
+created rows in one batch that are the same transfer. Without it every transfer
+is booked twice.
 
 Built so far: the `match_existing` search (`correlator.match_existing`, proposal
-0005 §8.2). It writes nothing and nothing calls it yet; transfer pairing is a
-stub. Per line it returns `match_existing` with the entry's claim key, `queue`
-with a reason, or no match, which leaves the line to classification.
+0005 §8.2) and the transfer pairing pass (`correlator.correlate_transfers`, §7,
+below). Nothing calls either yet. The search writes nothing. Per line it returns
+`match_existing` with the entry's claim key, `queue` with a reason, or no match,
+which leaves the line to classification.
 
 - Every line of a source account with more than one currency is queued, whatever the
   ledger holds, and claims nothing. Either leg of a conversion looks like an ordinary
@@ -888,6 +891,41 @@ first side created, which has a posting in both accounts. A transfer booked
 from one side records a `transfers_pending` entry (counterpart account, amount, currency,
 date window, the first side's proposal ID). An unmatched second side whose
 counterpart is pending, with the same amount and currency, is queued as "pending transfer": still classified, so both proposals can be compared, but never pre-marked or booked while the reservation stands.
+
+The pairing pass takes every `pending` and `approved` row of staging, with its
+destination postings (the saved ones of an `approved` row), its eligibility and
+whether it is `match_existing`. It keeps a row as create-eligible, queues it with a
+reason, or does not decide it:
+
+- Two rows of two of the user's accounts are a pair if each posts into the
+  other's account, in one currency, within ±5 days, with opposite-signed amounts,
+  which may differ. A row with more than one possible counterpart queues its
+  whole connected group ("ambiguous transfer").
+- A side whose postings in the other account add up to the other's amount
+  represents both movements and is kept, and the other is queued ("pending
+  transfer"). The configuration order breaks a tie. Where neither side does, both
+  are queued ("transfer amounts disagree"). The row's status plays no part.
+- A row that is not eligible (the FX-leg gate's result, an input), or is of an
+  account the configuration no longer maps, is never kept and is not decided
+  here. The other side of its pair, and any line it would have reserved, is
+  queued ("counterpart not bookable").
+- A kept row holds one reservation in `transfers_pending` for each other account of
+  the user's that it posts into: the net amount there, the currency and ±5 days. An
+  amount that no statement line can have (outside 64-bit cents) is not reserved. A
+  line that matches a reservation is queued ("pending transfer"), whatever it
+  proposes, and also without a proposal.
+- A queued row holds no reservation, so the rows are settled in rounds, and their
+  order plays no part. A ring of rows that each reserve the next is queued as a
+  whole, with any line that only its rows would reserve.
+- The reservations are computed anew from the rows on each run, in the caller's
+  transaction, so a re-pairing moves one and leaves none behind.
+
+A `match_existing` row is never paired or queued. Two staged sides of one transfer
+are caught only if each is proposed into the other's account, or if a kept row's
+postings there add up to the other's amount. Otherwise both can stay create-eligible,
+or the second side alone where the first is queued. The amount-independent screen
+against booked entries (proposal 0005 §7, *A booked side whose amount differs*) is not
+built (#298).
 
 A **payment provider** (a wallet that pays merchants and is funded from a bank
 account) is configured per provider, with the memo pattern that marks a bank line
@@ -1391,10 +1429,11 @@ evidence (no create; proposal 0005 §7, §18.1).
 and counted as outstanding in the balance check. A queued row carries its
 reason: confidence under threshold; no rule and a kNN distance over the cutoff;
 the proposed account not open on the line's date; a currency the account does
-not allow; an ambiguous match; a pending transfer. A payment whose parts change
-every period (a loan instalment's interest and principal) cannot be split from
-the statement line and is queued. If the user writes that entry by hand, the
-line resolves as `match_existing`.
+not allow; an ambiguous match; a pending transfer; "transfer amounts disagree",
+"counterpart not bookable" or "ambiguous transfer" (*Correlator*, above). A
+payment whose parts change every period (a loan instalment's interest and
+principal) cannot be split from the statement line and is queued. If the user
+writes that entry by hand, the line resolves as `match_existing`.
 
 **`match_existing`** means the line is already in the ledger: the user wrote it
 by hand, or it is the second side of a transfer. The search looks in the row's
@@ -2164,7 +2203,7 @@ reviews(review_id PK, version_tuple, row_revisions, ts,
         baselines)                        -- per row, every approval baseline shown (§18.1); kept on unverified rows for resolve
 
 transfers_pending(counterpart_account, amount, currency, window_start, window_end,
-                  proposal_id)            -- first side of a cross-batch transfer
+                  proposal_id)            -- the line a kept side expects in another of the user's accounts
 
 statement_lines(statement_checksum, ordinal,  -- PK; every line of every open statement
                 source_account, line_key, -- its proposal, also when an earlier statement staged it
@@ -2237,8 +2276,9 @@ columns of the listed `proposals` (*Review file*, above), and counts in `rule_co
 each correction against a rule in the same transaction (version 4). `rules accept` writes
 `rule_acceptances` and `rule_rejections` (version 3, with version 4's two columns). The
 first `propose` that commits writes `owned_file` (version 5).
-`clearing_accounts`, `transfers_pending`, `operations` and `preimages` are created empty and
-nothing writes them yet, and no assertion is recorded.
+The correlator's pairing pass rewrites `transfers_pending` whole, and no command calls it
+yet. `clearing_accounts`, `operations` and `preimages` are created empty and nothing writes
+them yet, and no assertion is recorded.
 
 *Not yet built (#214):* the ledger-leads model — `value_date`, `measurements`,
 completion, the bookmark directive and the removal of completed statements — and the
