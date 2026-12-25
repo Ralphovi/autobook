@@ -865,6 +865,21 @@ class Store:
         )
         return [(r[0], r[1], r[2], r[3]) for r in rows]
 
+    def validated_claims(self) -> list[tuple[str, str, str, str]]:
+        """The claims that can hide an entry from a screen: source account, currency,
+        ``applied_entry`` and ``applied_hash`` of each ``applied`` row that has both
+        (proposal 0005 section 8.2).
+
+        Such a claim is validated only while the entry is unchanged and alone under its
+        ID. The ledger is not read here, so the caller compares ``applied_hash`` with the
+        entry's review fingerprint and counts the entries."""
+        rows = self._db.execute(
+            "SELECT source_account, currency, applied_entry, applied_hash FROM proposals"
+            " WHERE status = 'applied' AND applied_entry IS NOT NULL"
+            " AND applied_hash IS NOT NULL"
+        )
+        return [(r[0], r[1], r[2], r[3]) for r in rows]
+
     def reservations(self) -> list[Reservation]:
         """The reservations of ``transfers_pending``, by proposal ID and account."""
         rows = self._db.execute(

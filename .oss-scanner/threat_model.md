@@ -85,8 +85,8 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
     admission*, below). Nothing runs the normaliser on admitted lines yet.
   - `disposition`, `batch_gate` and `model_adapter` under `pipeline/` are stubs. Of
-    `correlator`, the `match_existing` search and the transfer pairing are built
-    (*Correlation pass*, below).
+    `correlator`, the `match_existing` search, the transfer pairing and the screen of
+    creates against booked entries are built (*Correlation pass*, below).
 - **paperless-ngx client** (`pipeline/paperless`, built; its one caller is the linkage
   backtest, below): reads
   bill metadata, document history and a count of visible documents from the user's
@@ -363,9 +363,10 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   the user's own accounts so each transfer is booked once: a source-account
   `match_existing` search runs before classification, and an unmatched second side queues
   as "pending transfer".
-  - Built: the search (`match_existing`) and the transfer pairing (`correlate_transfers`),
-    neither of which anything calls yet. The search writes nothing. Its
-    claims are the staging store's, those of created entries included, and those of the
+  - Built: the search (`match_existing`), the transfer pairing (`correlate_transfers`)
+    and the amount-independent screen of creates against booked entries
+    (`screen_creates`), none of which anything calls yet (#232). The search writes
+    nothing. Its claims are the staging store's, those of created entries included, and those of the
     matches it has just made, whatever the row's status, so two lines of one account and
     currency never get the same entry. It applies the account's bookmark itself: an entry
     dated on or before it is a candidate only if the bookmark lists it as in transit, by
@@ -396,14 +397,37 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     account no longer mapped, is never kept, and its counterpart is queued. A kept row
     reserves one line in each other account of the user's that it posts into, and a line
     that matches is queued as "pending transfer". A queue reason is fixed text.
-  - Designed only: the amount-independent screen of a line against booked entries (§7,
-    #298), which at apply also covers what the batch's other rows would write (§18.1), and
-    apply's second check (§10.3 step 3, #38). Until then a transfer whose first side was
-    booked with another amount is not caught. Neither are two staged sides, unless each is
-    proposed into the other's account or the postings of one there add up to the other's
-    amount: both stay create-eligible. A queued row reserves nothing, so a second side
-    proposed elsewhere also stays create-eligible while its first side is queued as
-    "ambiguous transfer" or "transfer amounts disagree".
+  - Limits of the pairing: two staged sides are not caught unless each is proposed into
+    the other's account or the postings of one there add up to the other's amount: both
+    stay create-eligible. A queued row reserves nothing, so a second side proposed
+    elsewhere also stays create-eligible while its first side is queued as "ambiguous
+    transfer" or "transfer amounts disagree".
+  - The screen (§7, *A booked side whose amount differs*) takes the rows the pairing leaves
+    create-eligible and writes nothing. It looks in the row's source account and in each
+    other asset or liability account the row posts into, unimported ones included, for
+    entries with an `autobook-id` that move the account the same way, in the same currency,
+    within ±5 days, at any amount. One found queues the row. It leaves out only an entry
+    created from a line of the searched account itself, and one that a validated claim of
+    that account and currency accounts for: an `applied` row's claim on the entry's current
+    fingerprint, while no other entry carries its ID. An ID that staging does not hold
+    counts as another account's, so it queues the row. An entry that an `unverified` row
+    claims queues it with the hard hold, marked in the result, a validated claim beside it
+    or not. A window the ledger contract does not answer is an error, not an empty result.
+    A queue reason is fixed text. A result holds the windows searched (account, currency,
+    sign and dates) and each entry's ID, fingerprint, count and hold mark; no memo, name or
+    amount.
+  - Limits of the screen, which count once something acts on a result. It sees an entry
+    only in the window and by its `autobook-id`: an edit that moves the entry out of the
+    window, or takes its ID away, releases the finding and its hard hold (#302, #38). The
+    entry of an account's own line is no finding in that account, by design, not even
+    while its row is `unverified`. So where one side of a transfer was booked as something
+    else (as income, say), the screen does not find it for the other side.
+    It does not read the account's bookmark, so an entry that is already reconciled still
+    queues a row. Nothing writes the fingerprint a validated claim needs yet (#38), so until
+    then no claim hides an entry. The mark of a hard hold refuses nothing by itself:
+    refusing the approval is not built (#299, #38).
+  - Designed only: apply's second check (§10.3 step 3, #38), which runs the screen again
+    and there also covers what the batch's other rows would write (§18.1).
 - **Bill matcher** (`pipeline/bill_matcher`, built; its one caller is the linkage
   backtest, below, which writes no link): links a bank
   row to a paperless bill only on an exact amount in cents, a date window and a

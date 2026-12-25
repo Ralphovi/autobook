@@ -838,8 +838,9 @@ created rows in one batch that are the same transfer. Without it every transfer
 is booked twice.
 
 Built so far: the `match_existing` search (`correlator.match_existing`, proposal
-0005 §8.2) and the transfer pairing pass (`correlator.correlate_transfers`, §7,
-below). Nothing calls either yet. The search writes nothing. Per line it returns
+0005 §8.2), the transfer pairing pass (`correlator.correlate_transfers`, §7,
+below) and the screen of creates against booked entries (`correlator.screen_creates`,
+§7, below). Nothing calls any of them yet. The search writes nothing. Per line it returns
 `match_existing` with the entry's claim key, `queue` with a reason, or no match,
 which leaves the line to classification.
 
@@ -923,9 +924,20 @@ reason, or does not decide it:
 A `match_existing` row is never paired or queued. Two staged sides of one transfer
 are caught only if each is proposed into the other's account, or if a kept row's
 postings there add up to the other's amount. Otherwise both can stay create-eligible,
-or the second side alone where the first is queued. The amount-independent screen
-against booked entries (proposal 0005 §7, *A booked side whose amount differs*) is not
-built (#298).
+or the second side alone where the first is queued.
+
+The amount-independent screen (proposal 0005 §7, *A booked side whose amount differs*)
+then takes every row the pairing left create-eligible and writes nothing. It looks, in
+the row's source account and in each other account of the user's that the row posts into,
+for entries Autobook created from another account's line that move it the same way, in the
+same currency, within ±5 days, at any amount. An entry whose `autobook-id` names no
+row in staging counts too, as its origin is unknown. Until #217 settles it, that includes
+the account's own entries whose rows left staging with a completed statement. Only a
+validated claim of that account and currency hides an entry (§8.2). One found queues the
+row ("transfer amounts disagree"), or, where an `unverified` row claims it, with that hard
+hold, which the result marks. Every screened row carries what was found per account,
+nothing included. The pairing's decisions and reservations stay as they are. Refusing an
+approval over a held entry is not built (#299, #38).
 
 A **payment provider** (a wallet that pays merchants and is funded from a bank
 account) is configured per provider, with the memo pattern that marks a bank line

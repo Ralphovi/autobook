@@ -4,10 +4,11 @@ Design: `docs/design/architecture/05-building-block-view.md` and proposal 0005
 sections 7 (transfers and multi-currency sources), 8.2 (the search) and 11.3 (bookmarks).
 
 What is built: the ``match_existing`` search (:func:`match_existing`), which tells for
-each staged line whether the ledger already holds it and writes nothing; and the pairing
+each staged line whether the ledger already holds it and writes nothing; the pairing
 of the transfers that have neither side booked (:func:`correlate_transfers`), whose one
-write is staging's ``transfers_pending``. Nothing calls either yet. The
-amount-independent screen against booked entries is not built (#298).
+write is staging's ``transfers_pending``; and the amount-independent screen of the creates
+against the entries Autobook has booked (:func:`screen_creates`, with the windows it needs
+from :func:`screen_windows`), which writes nothing. Nothing calls any of them yet.
 
 Pipeline module: must never import `beancount`.
 """
@@ -15,21 +16,32 @@ Pipeline module: must never import `beancount`.
 from __future__ import annotations
 
 import datetime
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final, Literal
 
-from autobook.contracts import Bookmark, Candidate, ExistingContract
+from autobook.contracts import (
+    Bookmark,
+    Candidate,
+    ExistingContract,
+    Occurrence,
+    ScreenWindow,
+)
 from autobook.staging import Reservation, Store
 
 __all__ = [
     "Line",
     "MatchResult",
     "PairResult",
+    "ScreenFinding",
+    "ScreenedAccount",
+    "ScreenedRow",
     "TransferRow",
     "correlate_transfers",
     "match_existing",
+    "screen_creates",
+    "screen_windows",
 ]
 
 _WINDOW: Final = datetime.timedelta(days=5)  # either side of a line's post date
@@ -456,3 +468,152 @@ def _settle(waiting: set[str], expects: Mapping[str, set[str]]) -> set[str]:
         kept |= free
         waiting = waiting.difference(free, *(expects[pid] for pid in free))
     return kept
+
+
+@dataclass(frozen=True)
+class ScreenFinding:
+    """An entry that may be the first side of a transfer. ``held``: an ``unverified`` row
+    claims it, which no approval over it may override (proposal 0005 section 8.2)."""
+
+    occurrence: Occurrence
+    held: bool
+
+
+@dataclass(frozen=True)
+class ScreenedAccount:
+    """What the screen found in one account and currency, those of ``window``: one finding
+    for each copy of an entry."""
+
+    window: ScreenWindow
+    findings: tuple[ScreenFinding, ...]
+
+
+@dataclass(frozen=True)
+class ScreenedRow:
+    """One create's result: every account searched, also where nothing was found there,
+    which a review binds as its baseline too (proposal 0005 section 7)."""
+
+    accounts: tuple[ScreenedAccount, ...]
+
+    @property
+    def queue_reason(self) -> str | None:
+        """Why the screen queues the row, or None where it stays create-eligible."""
+        findings = [found for searched in self.accounts for found in searched.findings]
+        if any(found.held for found in findings):
+            return _UNVERIFIED
+        return _AMOUNTS_DISAGREE if findings else None
+
+
+def screen_windows(
+    rows: Iterable[TransferRow],
+    paired: Mapping[str, PairResult],
+    own_accounts: Collection[tuple[str, ...]],
+) -> tuple[ScreenWindow, ...]:
+    """The screen windows that :func:`screen_creates` needs ``existing`` to answer for
+    these arguments, each once."""
+    own = {":".join(account) for account in own_accounts}
+    return tuple(
+        dict.fromkeys(
+            window for row in _creates(rows, paired) for window in _screened(row, own)
+        )
+    )
+
+
+def screen_creates(
+    rows: Iterable[TransferRow],
+    paired: Mapping[str, PairResult],
+    existing: ExistingContract,
+    validated: Iterable[tuple[str, str, str, str]],
+    origins: Mapping[str, str],
+    claims: Iterable[_Claim],
+    unverified: Collection[str],
+    own_accounts: Collection[tuple[str, ...]],
+) -> dict[str, ScreenedRow]:
+    """Screen every create for a transfer that Autobook has already booked at another
+    amount (proposal 0005 section 7, *A booked side whose amount differs*); the results by
+    proposal ID, one for each row that ``paired`` leaves create-eligible. No other row is
+    screened, and nothing is written.
+
+    A create is searched in its source account, and in each other account of
+    ``own_accounts`` (the ledger's asset and liability accounts, unimported ones included)
+    that it posts into: for entries with an ``autobook-id`` that move the account the way
+    the row does, within five days, at any amount. An entry found there is a finding,
+    which queues the row, unless
+
+    * it was created from a line of the searched account itself, which cannot be the first
+      side of this one; or
+    * a validated claim of that account and currency accounts for it: an ``applied`` row's
+      claim on the entry as it is now, whose ID no other entry carries, while no
+      ``unverified`` row claims the entry.
+
+    ``existing`` must answer each window of :func:`screen_windows`; ``validated`` is what
+    :meth:`~autobook.staging.Store.validated_claims` returns; ``origins`` gives the source
+    account, colon-form, of each of the contract's IDs that staging holds
+    (:meth:`~autobook.staging.Store.proposals`); ``claims`` and ``unverified`` are as for
+    :func:`match_existing`.
+
+    :raises ValueError: ``existing`` answers no window that a create needs.
+    """
+    own = {":".join(account) for account in own_accounts}
+    answered = {result.window: result.occurrences for result in existing.screen}
+    accounted = set(validated)
+    # deferred: #302, #38 - the hold is on what the screen finds: an edit that takes the
+    # entry out of the window, or a removed ID, releases it. No row can be `unverified`
+    # before #38.
+    waiting = {entry for _, _, entry, proposal in claims if proposal in unverified}
+    results: dict[str, ScreenedRow] = {}
+    for row in _creates(rows, paired):
+        searched: list[ScreenedAccount] = []
+        for window in _screened(row, own):
+            if window not in answered:
+                # An empty result for a search nobody made would let the row be booked.
+                raise ValueError("`existing` answers no screen window that a create needs")
+            findings = _findings(window, answered[window], origins, accounted, waiting)
+            searched.append(ScreenedAccount(window, tuple(findings)))
+        results[row.proposal_id] = ScreenedRow(tuple(searched))
+    return results
+
+
+def _creates(
+    rows: Iterable[TransferRow], paired: Mapping[str, PairResult]
+) -> list[TransferRow]:
+    return [row for row in rows if paired[row.proposal_id].outcome == "create"]
+
+
+def _screened(row: TransferRow, own: Collection[str]) -> list[ScreenWindow]:
+    """The windows of one create: its source account, and each other account of ``own``
+    that it posts into, with the sign of the row's net movement there. An account that the
+    row does not move has no sign and needs none."""
+    moved = {row.source_account: row.amount_cents, **_movements(row, own)}
+    first, last = _window(row.post_date)
+    return [
+        ScreenWindow(
+            tuple(account.split(":")),
+            row.currency,
+            "debit" if cents < 0 else "credit",
+            first,
+            last,
+        )
+        for account, cents in moved.items()
+        if cents != 0
+    ]
+
+
+def _findings(
+    window: ScreenWindow,
+    occurrences: Iterable[Occurrence],
+    origins: Mapping[str, str],
+    accounted: Collection[tuple[str, str, str, str]],
+    waiting: set[str],
+) -> Iterator[ScreenFinding]:
+    """Those of the window's ``occurrences`` that may be a first side."""
+    account = ":".join(window.account)
+    for found in occurrences:
+        # Compared with the searched account, not the create's source. An ID that staging
+        # does not hold has an unknown origin, which may be any account.
+        if origins.get(found.autobook_id) == account:
+            continue
+        held = not waiting.isdisjoint((found.autobook_id, found.review_fingerprint))
+        claim = (account, window.currency, found.autobook_id, found.review_fingerprint)
+        if held or found.count > 1 or claim not in accounted:
+            yield ScreenFinding(found, held)
