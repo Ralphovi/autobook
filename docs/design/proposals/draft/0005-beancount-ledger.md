@@ -1550,10 +1550,23 @@ and the first 12 hex digits of the entry's content hash
 ```
 
 This applies to a row the trade screens of §18.1 queued, to a row §7 offers
-a candidate as its match because the candidate moves more than one currency
-or the FX-leg gate holds the row back, and to a line of a multi-currency
+a candidate as its match because the candidate moves more than one currency,
+because the FX-leg gate would hold back the candidate's own postings, or
+because that gate holds the row back, and to a line of a multi-currency
 source account (§7). `m` on exactly one candidate line is that row's match
-decision, a **chosen match** (`match_source = chosen`). `decide`, under the
+decision, a **chosen match** (`match_source = chosen`). Where §7 offers a
+candidate only because of the candidate itself, `m` is accepted on that
+candidate's line alone. There are two such grounds: the candidate moves more
+than one currency, or the FX-leg gate would hold back the candidate's own
+postings, even where it moves a single currency. The row's candidates without
+such a ground keep the ordinary rules, so a new choice by `m` on one of their
+lines aborts the parse (exit 5), like an `m` on any other row. The same choice
+seen again is not a new one, on whichever line it stands, and is treated as
+said below. Where the FX-leg gate holds the row back, `m` is accepted on any
+of the row's candidate lines, as on a row the trade screens queued and on a
+line of a multi-currency source account, also where a candidate has a ground
+of its own. "Holds the row back" means here the gate's verdict on the
+postings proposed for the row, not on a candidate's own. `decide`, under the
 writer lock, runs the predicate again on the loaded ledger: the chosen entry
 must still pass it, and its hash prefix must name exactly one candidate;
 otherwise the parse aborts (exit 5) and nothing is recorded. On success
@@ -3059,8 +3072,8 @@ never booked. The entry is read from the ledger, which leads: a statement
 completed long ago still supplies it.
 Status: `a` accept, `?` needs a decision, `s` skip, `x` reject (recorded as a
 negative example), and `m` on a candidate line under a row the trade
-screens queued, a §7 FX confirmation or any line of a multi-currency source
-account (§7), which matches it
+screens queued, a §7 FX confirmation (there only on the lines §8.2 names) or
+any line of a multi-currency source account (§7), which matches it
 (§18.1; the review-file specification fixes the details); a row takes one
 decision. Change an account by typing over it — except a recognised trade
 line's clearing destination, which an edit aborts the parse for (§18.1). Rows that passed the
