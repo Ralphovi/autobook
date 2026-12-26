@@ -16,8 +16,11 @@ that its ``auto`` no longer stands, without anyone editing the rules file:
   ``rules accept`` records so whatever the numbers.
 
 :func:`stale_rules` returns that set, for ``rules.classify(..., not_auto=…)``: passed there,
-a stale rule decides a row as before, and the row is never pre-marked. No production caller
-passes it yet (#232). ``trial mine`` offers each stale rule again (``stale:N:C``,
+a stale rule decides a row as before, and the row is never pre-marked. ``propose`` passes
+it, from :func:`stale_from` over the store it has open
+(:mod:`autobook.pipeline.disposition`). It changes only what may be pre-marked, which no
+column of staging holds, so it takes effect once pre-marking is built (#46).
+``trial mine`` offers each stale rule again (``stale:N:C``,
 :mod:`autobook.pipeline.rule_candidates`) on numbers that count the rows of staging it
 proposed whose saved correction still disagrees with it (:func:`corrected`), and ``rules
 accept`` lifts the suspension only where those meet both bars, bars no lower than those

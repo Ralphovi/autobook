@@ -26,6 +26,7 @@ IMPLEMENTED = {
     "autobook.pipeline.classifier",
     "autobook.pipeline.correlator",
     "autobook.pipeline.decide",
+    "autobook.pipeline.disposition",
     "autobook.pipeline.handback",
     "autobook.pipeline.mining",
     "autobook.pipeline.normaliser",
