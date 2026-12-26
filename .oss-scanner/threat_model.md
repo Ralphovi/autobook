@@ -54,8 +54,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     against each rule, which `decide` writes in the transaction of the decision (version
     4). Of the section 11 tables only `statements`, `statement_lines`, `proposals` and
     `correction_holds` are written, by admission (a proposal is staged `pending`, with the
-    line's facts and an `AB-` ULID), and a pending proposal's classification columns by
-    `propose` (*Classification*, below); `reviews`, by `review-file`; and the decision
+    line's facts and an `AB-` ULID); a pending proposal's classification columns,
+    `matched_entry` and `match_source`, and `transfers_pending`, by `propose`
+    (*Classification*, below); `reviews`, by `review-file`; and the decision
     columns of `proposals` (`status`, `approved_account`, `approved_splits`,
     `human_correction`, `revision`, `matched_entry`, `match_source`, `applied_entry`), by
     `decide` (#194, *Review file*, below); the others are empty. An older store (version 1
@@ -368,7 +369,7 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   as "pending transfer".
   - Built: the search (`match_existing`), the transfer pairing (`correlate_transfers`)
     and the amount-independent screen of creates against booked entries
-    (`screen_creates`), none of which anything calls yet (#232). The search writes
+    (`screen_creates`), all of which `autobook propose` runs. The search writes
     nothing. Its claims are the staging store's, those of created entries included, and those of the
     matches it has just made, whatever the row's status, so two lines of one account and
     currency never get the same entry. It applies the account's bookmark itself: an entry
@@ -382,7 +383,7 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     and, until the steps that own them are built, if the one candidate moves more than one
     currency or is trade evidence. A queue reason is fixed text, with nothing from a
     statement or the ledger.
-  - Limits of what is built, which count once something acts on a result. A claim is found
+  - Limits of what is built. A claim is found
     only by its key, on the entries searched: an edit that changes a hand-written entry's
     hash, a removed `autobook-id`, and a changed amount or date each release it, the hold
     of an `unverified` row included (proposal 0005 §8.2). Nothing sets that status yet;
@@ -421,7 +422,7 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     A queue reason is fixed text. A result holds the windows searched (account, currency,
     sign and dates) and each entry's ID, fingerprint, count, date and hold mark; no memo,
     name or amount.
-  - Limits of the screen, which count once something acts on a result. It sees an entry
+  - Limits of the screen. It sees an entry
     only in the window and by its `autobook-id`: an edit that moves the entry out of the
     window, or takes its ID away, releases the finding and its hard hold (#302, #38). The
     entry of an account's own line is no finding in that account, by design, not even
@@ -625,10 +626,32 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     has more than one currency, and one that posts into a source account whose currencies
     are not exactly the line's (the currencies of the configuration and of every admitted
     statement). These are not the FX-leg gate (#128).
-  - Limits: no ledger search, pairing or screen runs yet (#232), so a line the ledger
-    already holds, and either side of a transfer between own accounts, can be proposed as a
-    `create`. Every row is still `?`, and nothing writes to a ledger (#38), but a row the
-    user approves meanwhile stays approved.
+  - Before it classifies, `propose` searches the ledger for every pending row but a trade
+    line and a row of a source that is not configured, finding its own earlier matches
+    again from nothing. It then pairs the transfers over the pending and approved rows,
+    which replaces `transfers_pending`, and screens the creates that remain. A matched or
+    queued result writes `disposition`, `queue_reason`, `matched_entry` and
+    `match_source` to staging; a change of any raises the `revision`. No column of an
+    approved row and no `chosen` or `rebound` row is written. An approved row is taken as
+    booked: its reservations stand whatever the pairing says of it, and a pending row whose
+    line it reserves, or that would reserve its line, is queued, also where the approved
+    row is booked to an expense account. A row the search queued keeps the search's reason.
+    A ledger that cannot answer the search or the screen (a sum that cannot be added
+    exactly, an unbooked cost a plugin left) ends the call with exit 2, a fixed message and
+    nothing recorded.
+  - Limits: a match is only proposed. No candidate line shows its entry and nothing
+    confirms it (#299), so the row stays `pending`; a comment says the line is already in
+    the ledger, and `a` with an account typed over it is still approved as a create, which
+    apply has to search again (#38). An account typed over in the review is not searched in
+    the ledger (#317). A new line with an earlier date can take a match nobody has
+    confirmed. A transfer into an account of several currencies, or another one, is `queue`
+    rather than `out_of_scope` (#128). The other side of a transfer can still be proposed as
+    a `create` where the first side matched an entry that the other side's search does not
+    find (one the user booked as an expense, or dated more than five days from the other
+    side's line), or where the first side, approved to an expense account, is `applied`:
+    only an `approved` row holds it. The screen runs for pending rows only, and its
+    findings are not stored. Every row is still `?`, and nothing writes to a ledger (#38),
+    but a row the user approves meanwhile stays approved.
   - The rules file is TOML in `$XDG_CONFIG_HOME`. It is refused before it is parsed
     unless it is a regular file of the user with no group or other permission, checked
     and read through one descriptor. Any fault refuses the whole file, and no error
