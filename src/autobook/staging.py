@@ -880,6 +880,16 @@ class Store:
         )
         return [(r[0], r[1], r[2], r[3]) for r in rows]
 
+    def first_unapplied(self) -> dict[tuple[str, str], datetime.date]:
+        """For each source account and currency with a line that is not ``applied``, the
+        date of the earliest one. A bookmark dated on or after it does not bound the
+        transfer screen (``correlator.screen_creates``)."""
+        rows = self._db.execute(
+            "SELECT source_account, currency, min(post_date) FROM proposals"
+            " WHERE status != 'applied' GROUP BY source_account, currency"
+        )
+        return {(r[0], r[1]): datetime.date.fromisoformat(r[2]) for r in rows}
+
     def reservations(self) -> list[Reservation]:
         """The reservations of ``transfers_pending``, by proposal ID and account."""
         rows = self._db.execute(
