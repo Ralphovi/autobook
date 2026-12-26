@@ -876,7 +876,8 @@ is booked twice.
 Built so far: the `match_existing` search (`correlator.match_existing`, proposal
 0005 §8.2), the transfer pairing pass (`correlator.correlate_transfers`, §7,
 below) and the screen of creates against booked entries (`correlator.screen_creates`,
-§7, below). Nothing calls any of them yet. The search writes nothing. Per line it returns
+§7, below). `autobook propose` runs all three (*Disposition*). The search writes nothing.
+Per line it returns
 `match_existing` with the entry's claim key, `queue` with a reason, or no match,
 which leaves the line to classification.
 
@@ -904,7 +905,7 @@ which leaves the line to classification.
 - Until the steps that own them are built, a single candidate is queued too where
   it moves more than one currency or is trade evidence.
 
-What it does not do yet, which matters once something acts on its results:
+What it does not do yet, which matters where something acts on its results:
 
 - It finds a claim only by its key, on the entries it searches. An edit that
   changes a hand-written entry's hash, a removed `autobook-id`, and a changed
@@ -941,7 +942,8 @@ reason, or does not decide it:
 - A side whose postings in the other account add up to the other's amount
   represents both movements and is kept, and the other is queued ("pending
   transfer"). The configuration order breaks a tie. Where neither side does, both
-  are queued ("transfer amounts disagree"). The row's status plays no part.
+  are queued ("transfer amounts disagree"). The row's status plays no part here;
+  `propose` adds what an approved row needs (*Disposition*).
 - A row that is not eligible (the FX-leg gate's result, an input), or is of an
   account the configuration no longer maps, is never kept and is not decided
   here. The other side of its pair, and any line it would have reserved, is
@@ -960,7 +962,13 @@ reason, or does not decide it:
 A `match_existing` row is never paired or queued. Two staged sides of one transfer
 are caught only if each is proposed into the other's account, or if a kept row's
 postings there add up to the other's amount. Otherwise both can stay create-eligible,
-or the second side alone where the first is queued.
+or the second side alone where the first is queued. The second side can also be proposed
+as a create where the first side matched an entry that the second side's search does not
+find: one that does not move its account by the line's amount, such as a transfer the user
+booked as an expense, or one dated more than five days from the line. So can the second
+side of a transfer whose first side was approved to an expense account, once that row is
+`applied`: `propose` holds the second side only while the row is `approved`
+(*Disposition*).
 
 The amount-independent screen (proposal 0005 §7, *A booked side whose amount differs*)
 then takes every row the pairing left create-eligible and writes nothing. It looks, in
@@ -1528,11 +1536,45 @@ statement cannot complete until the user corrects the ledger. After
 completion, an edit is the user's, and `autobook status` reports that the
 reconciled period changed (proposal 0005 §8.2).
 
-**As built (#319).** `pipeline/disposition.py` classifies the pending rows, and
-`autobook propose` runs it on every call, after admission, in the same transaction and on
-the same ledger load: every `pending` row, of this call's statements or an earlier one's,
-but a row whose `match_source` is `chosen` or `rebound`. No other row is touched, and no
-decision column (`approved_account`, `approved_splits`, `human_correction`) is written.
+**As built (#319, #320).** `pipeline/disposition.py` searches, classifies, pairs and
+screens the pending rows, and `autobook propose` runs it on every call, after admission, in
+the same transaction and on the same ledger load: every `pending` row, of this call's
+statements or an earlier one's, but a row whose `match_source` is `chosen` or `rebound`.
+No other row's proposal or match is written, and no decision column (`approved_account`,
+`approved_splits`, `human_correction`) is written.
+
+- **The order** (proposal 0005 §7). (1) *Search* (*Correlator*): the rows above, without
+  trade lines and rows of a source account that is not configured, each for its account,
+  currency and amount within ±5 days, cut to the calendar. An earlier `search` match of
+  any row above is dropped first, and the claims of those rows are left out, so their
+  matches are found again from nothing and the result does not depend on an earlier run;
+  so a new line with an earlier date can take a match nobody has confirmed. One candidate
+  gives `match_existing`, with `matched_entry`, `match_source = search` and no proposal.
+  A row the search queues is classified all the same, to show a proposal, and keeps the
+  search's reason. Only the trade rules are read before the search, to tell the trade
+  lines. (2) *Classify* every row that is not matched. (3) *Pair* every
+  `pending` and `approved` row, a pending one with its proposed postings and an approved
+  one with those the user saved, which replaces `transfers_pending`. A row queued with a
+  proposal, a trade line, and a row whose source account, or a source account it posts
+  into, has other currencies than exactly the line's are not eligible. A `queue` result
+  replaces a pending row's disposition and reason and keeps its proposal. A row the search
+  queued is not eligible either, also without a proposal, so it keeps the search's reason.
+  The pairing gives a status no part, but an approved row is to be booked whatever the
+  pairing says of it, and nothing is written to it. So the reservations of an approved row
+  that is eligible, of a configured account, stand also where the pairing queues it. And an
+  eligible pending row is "pending transfer" if an approved row reserves its line, or if
+  it would itself reserve the line of an approved row, whatever account that one is
+  approved to: booking both would move that account twice for one line. Such a pending row
+  reserves nothing, and the other rows are paired without it. A reason of the pairing
+  itself, such as "transfer amounts disagree", comes first. (4) *Screen* the
+  pending rows left create-eligible: a finding replaces `create` with `queue` and the
+  screen's reason, and keeps the proposal and the reservations. An approved row is not
+  screened here; apply screens again (#38).
+- **The ledger.** `cli.py` hands the step `Reading.existing` of its one load, which it asks
+  for the search and again for the screen's windows. A request it cannot answer (a sum
+  that cannot be added exactly, or an entry it cannot carry, such as one with an unbooked
+  cost) is exit 2, with a fixed message and nothing recorded. The request names no
+  clearing or settlement account before #127.
 
 - **Inputs, read before the staging store is opened and the ledger loads.** The rules file
   at its default path (none there means no rules) and the normaliser profiles. One that is
@@ -1551,8 +1593,9 @@ decision column (`approved_account`, `approved_splits`, `human_correction`) is w
   and NULL for a rule. `pre_markable` has no column: the stale set, a rule's `auto` and the
   ambiguity flag of a row that is proposed are not recorded, and take effect once
   pre-marking is built (#46).
-- **Holds** replace the disposition and the reason and keep the proposal. The first that
-  applies counts. (1) The source account is not configured, though staging holds admitted
+- **Holds** replace the disposition and the reason of a row that is not matched and keep
+  the proposal. The first that applies counts. (1) The source account is not configured,
+  though staging holds admitted
   statements for it: "the source account is not configured". A proposal such a row already
   has is left as it is, since the ledger is read for the configured sources only. (2) The
   source account has more than one currency: "the source account has more than one
@@ -1565,7 +1608,8 @@ decision column (`approved_account`, `approved_splits`, `human_correction`) is w
   statements (declared, balance and line currencies; proposal 0005 §7). These are not the
   FX-leg gate, which makes such rows `out_of_scope` (#128).
 - **Revisions.** A change of `disposition`, `queue_reason`, `proposed_account`,
-  `proposed_splits`, `method` or `rule_id`, NULL included, raises the row's `revision`, so
+  `proposed_splits`, `method`, `rule_id`, `matched_entry` or `match_source`, NULL
+  included, raises the row's `revision`, so
   a review written before it cannot approve the row. A change of `confidence` or of a
   version alone is written without one. A run with nothing changed changes no proposal.
 - **Versions.** `normaliser_version` is `Normaliser.version`. `classifier_version` is
@@ -1573,9 +1617,12 @@ decision column (`approved_account`, `approved_splits`, `human_correction`) is w
   decided, and the digits are of a SHA-256 over the rules file's bytes and the kNN
   settings, the half-life included.
 
-Not built: the ledger search, the transfer pairing and the screen (#232), so until then a
-line the ledger already holds, and either side of a transfer, can be proposed as a
-`create`; the LLM tail (#45); `out_of_scope` (#128); payment providers (#233).
+Not built: the LLM tail (#45); `out_of_scope` (#128), so a transfer into an account with
+several currencies, or another one, is `queue`, and a matched row is not classified, which
+the FX-leg gate will need (proposal 0005 §7); the trade screens (#127); payment providers
+(#233); candidate lines in the review file (#299), so nothing lets the user confirm a
+proposed match and a matched row stays `pending`; and a search for an account typed over
+in the review (#317). The screen's findings are not stored.
 
 ### Batch gate
 
@@ -1634,9 +1681,12 @@ it cannot show, with a message that quotes nothing of a row but its proposal ID,
 has one. `version_tuple` is NULL: no version gate exists yet (#46, which must treat such a
 review as stale).
 
-`propose` writes a classification to staging (*Disposition*), but nothing writes a match or
+`propose` writes a classification or a match to staging (*Disposition*), but nothing writes
 a gate result yet, so **every row the command shows is `?`**, with its proposed account,
-`(split)` with its postings, or `(none)`, and no candidate line. The renderer covers
+`(split)` with its postings, or `(none)`, and no candidate line. A matched row is `(none)`
+with the comment "already in the ledger: typing an account and marking it a would book it
+twice", which names no entry. That comment is the only warning: `decide` approves a create
+typed over a matched row, and apply has to search again (#38). The renderer covers
 candidate lines, no-create, orphaned, rejected, trade and split rows; of these the command
 can feed it split rows only. A row dispositioned `out_of_scope`
 is not listed, although the review-file specification shows one for `m`: staging holds no
@@ -1671,8 +1721,10 @@ The format is proposal 0005 §12's; every rule of its bytes and lines is the
 header (R8), row IDs (R9), columns and layout (R10), echoed text (R11), the comment lines
 (R12) and errors (R13). The limits are `MAX_FILE_BYTES` and `MAX_LINE_BYTES` in
 `pipeline/review_file.py`, which the parser reads. Where the code differs from it, or does
-what it leaves undecided, its *Open questions* say so (37 to 43, 50), but for the document
-hint: the renderer takes numbers only, and D3 (#41) brings it to the form that R12 gives.
+what it leaves undecided, its *Open questions* say so (37 to 43, 50), but for two things.
+The renderer takes numbers only for the document hint, and D3 (#41) brings it to the form
+that R12 gives. And the comment on a matched row, written after the `queued:` line's place,
+is not one the specification lists: it is interim until #299 shows the candidate line.
 
 - **`reviews.gate_results`** is keyed by proposal ID, one list per listed row with one
   object per FX leg the file shows: `{"account": […], "currency": "…", "result": "…"}`;
@@ -1757,8 +1809,8 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
 **What `decide` does not do yet.**
 
 - It refuses (exit 5) a file with a candidate line, so no `m` or `u`: no review written
-  from staging shows one while no match is recorded there, and the approved candidate
-  set (R3) and the judgement (R5) that `reviews.baselines` would hold are not written.
+  from staging shows one yet (#299), and the approved candidate set (R3) and the
+  judgement (R5) that `reviews.baselines` would hold are not written.
   `decide.record` takes typed decisions and records a match or a rebind.
 - No version gate (#46): `version_tuple` is NULL and nothing is compared.
 - The checks that need the ledger's entries are not made: no claim is found orphaned, a
@@ -1767,9 +1819,9 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
   unresolved rows together (proposal 0005 section 10.3) is the extension the S2 step must
   add.
 - R3's *A destination typed over* applies where the review record holds `shown` for the
-  row. A review written from staging ran no search, so `a` on an account typed over there
-  is recorded as usual; proposal 0005 section 10.3 has `apply`, not built yet, search the
-  destination again.
+  row. A review written from staging records no search result there, so `a` on an account
+  typed over is recorded as usual; proposal 0005 section 10.3 has `apply`, not built yet,
+  search the destination again.
 - A split the user writes leaves `disposition` and `method` as `propose` wrote them;
   `create_split` and `user_split` (proposal 0005 section 12) need a staging migration,
   since `method` allows neither.
@@ -2393,8 +2445,9 @@ columns of the listed `proposals` (*Review file*, above), and counts in `rule_co
 each correction against a rule in the same transaction (version 4). `rules accept` writes
 `rule_acceptances` and `rule_rejections` (version 3, with version 4's two columns). The
 first `propose` that commits writes `owned_file` (version 5).
-The correlator's pairing pass rewrites `transfers_pending` whole, and no command calls it
-yet. `clearing_accounts`, `operations` and `preimages` are created empty and nothing writes
+The correlator's pairing pass, which `propose` runs, rewrites `transfers_pending` whole;
+`propose` writes `matched_entry` and `match_source` for the matches its search finds.
+`clearing_accounts`, `operations` and `preimages` are created empty and nothing writes
 them yet, and no assertion is recorded.
 
 *Not yet built (#214):* the ledger-leads model — `value_date`, `measurements`,
@@ -2676,8 +2729,9 @@ rules file and the normaliser profiles, opens the staging store
 (`$XDG_DATA_HOME/autobook/staging.sqlite3`), checks that the store belongs to the
 configuration's owned file, binding one that is unbound (*One store per owned file*),
 loads the ledger the configuration names through the reader as `export` does (for the
-`coa` and the `corpus`), admits each `FILE` as *Admission and dedup* describes, and
-classifies every pending row through the rules file and then kNN (*Disposition*), all in
+`coa`, the `corpus` and `existing`), admits each `FILE` as *Admission and dedup* describes,
+and then, for the pending rows, searches the ledger, classifies them through the rules file
+and then kNN, pairs their transfers and screens their creates (*Disposition*), all in
 one transaction. It writes staging only: never the ledger. It starts no editor or other
 program.
 
@@ -2708,7 +2762,8 @@ program.
   committed once; 3 for a gate that refuses the run (a source's `periodless` setting that is
   not the one its admitted statements record); 2 for a usage, configuration or store error
   (a rules file or normaliser profile that is not accepted included), a store that belongs
-  to another owned file, and for a ledger that does not load (provisional, above). In
+  to another owned file, for a ledger that does not load (provisional, above), and for one
+  the search or the screen cannot be answered from (*Disposition*). In
   exit 2 the store's rows are left as they were (an older store may already have been
   upgraded, *Staging store*, but not where the configuration, the rules file or a profile
   is refused). On a refused store nothing is printed on
