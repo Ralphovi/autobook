@@ -55,6 +55,7 @@ S2 = "2" * 64
 S3 = "3" * 64
 ID_A = "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKA"
 ID_B = "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKB"
+ID_C = "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKC"
 HASH = "0123456789abcdef" * 4
 
 
@@ -153,6 +154,8 @@ def test_the_newest_directive_of_each_account_and_currency_is_the_bookmark(
             (ID_A, HASH),
             S2,
             *place(tmp_path, "autobook.beancount", "2026-03-31"),
+            0,
+            (contracts.InTransit(ID_A, 0, 0), contracts.InTransit(HASH, 0, 0)),
         ),
         contracts.Bookmark(
             ZWEIT,
@@ -163,6 +166,8 @@ def test_the_newest_directive_of_each_account_and_currency_is_the_bookmark(
             (),
             S3,
             *place(tmp_path, "main.beancount", "2026-04-30"),
+            0,
+            (),
         ),
         contracts.Bookmark(
             ZWEIT,
@@ -173,6 +178,8 @@ def test_the_newest_directive_of_each_account_and_currency_is_the_bookmark(
             (),
             S1,
             *place(tmp_path, "autobook.beancount", "2026-03-31", 1),
+            0,
+            (),
         ),
     )
     assert all(
@@ -556,6 +563,125 @@ def test_the_bookmark_filters_no_candidate(tmp_path: Path) -> None:
     assert [candidate.entry.date for candidate in result.candidates] == [date(2026, 2, 2)]
 
 
+# --- what the load holds of the reconciled period ----------------------------------
+
+
+def paid(on: str, cents: str, *, meta: str = "", narration: str = "synthetic") -> str:
+    """An entry moving the Girokonto by ``cents`` EUR."""
+    other = cents[1:] if cents.startswith("-") else f"-{cents}"
+    return (
+        f'{on} * "{narration}"\n{meta}'
+        f"  Aktiva:Bank:Girokonto  {cents} EUR\n"
+        f"  Ausgaben:Lebensmittel  {other} EUR\n"
+    )
+
+
+def carried(autobook_id: str) -> str:
+    return f'  autobook-id: "{autobook_id}"\n'
+
+
+def test_the_balance_is_the_accounts_own_at_the_end_of_the_date(tmp_path: Path) -> None:
+    main = (
+        "2020-01-01 open Aktiva:Bank:Zweitkonto:Fach\n"
+        + paid("2026-02-27", "-10.00")
+        + paid("2026-02-28", "-2.50")
+        + paid("2026-03-01", "-100.00")  # after the date
+        + '2026-02-02 * "other currencies and accounts"\n'
+        "  Aktiva:Bank:Zweitkonto       5.00 USD\n"
+        "  Aktiva:Bank:Zweitkonto       7.00 EUR\n"
+        "  Aktiva:Bank:Zweitkonto:Fach  9.00 EUR\n"
+        "  Aktiva:Tresor              -16.00 EUR\n"
+        "  Ausgaben:Lebensmittel       -5.00 USD\n"
+    )
+    zweit = "Aktiva:Bank:Zweitkonto 0.00 EUR"
+
+    existing = answer(
+        read(
+            tmp_path,
+            main=main,
+            owned=directive("2026-02-28")
+            + directive("2026-02-28", values=zweit, ledger="0.00 EUR"),
+        )
+    )
+
+    assert [mark.loaded_balance_cents for mark in existing.bookmarks] == [-1250, 700]
+
+
+def in_transit(tmp_path: Path) -> contracts.ExistingContract:
+    """A bookmark with these in transit: an ID; the hash its entry has beside the ID; an ID
+    on two entries; the hash of three alike, one of them with an ID, which the search finds;
+    and a hash on none."""
+    once = paid("2026-02-02", "-1.00", meta=carried(ID_A), narration="once")
+    twice = paid("2026-02-03", "-2.00", meta=carried(ID_B), narration="twice")
+    alike = paid("2026-02-04", "-4.00", narration="alike")
+    with_id = paid("2026-02-04", "-4.00", meta=carried(ID_C), narration="alike")
+    body = once + twice + twice + alike + alike + with_id
+    search = contracts.ExistingSearch(GIRO, "EUR", -400, date(2026, 2, 1), date(2026, 3, 1))
+    unmarked = answer(read(tmp_path, main=body), search)
+    hashes = {found.autobook_id: found.content_hash for found in unmarked.ids}
+    named = (ID_A, hashes[ID_A], ID_B, hashes[ID_C], HASH, ID_A)
+    owned = directive("2026-02-28", in_transit=f'"{" ".join(named)}"')
+    return answer(read(tmp_path, main=body, owned=owned), search)
+
+
+def test_each_identity_is_counted_and_summed(tmp_path: Path) -> None:
+    (mark,) = in_transit(tmp_path).bookmarks
+    assert [found.identity for found in mark.loaded_in_transit] == list(mark.in_transit[:-1])
+    assert [(found.count, found.moved_cents) for found in mark.loaded_in_transit] == [
+        (1, -100),
+        (1, 0),  # summed with the ID already
+        (2, -400),
+        (3, -1200),
+        (0, 0),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("which", "changes", "refused"),
+    [
+        (0, {"moved_cents": 0}, "moved_cents"),
+        (1, {"moved_cents": -100}, "moved_cents"),
+        (1, {"count": 0}, "count"),
+        (2, {"count": 1, "moved_cents": -200}, "count"),
+        (2, {"count": 3}, "count"),
+        # `ids` lists one of them and the search's result two more.
+        (3, {"count": 2, "moved_cents": -800}, "count"),
+        # A fourth would move as much as each of the others.
+        (3, {"count": 4}, "moved_cents"),
+        (4, {"moved_cents": 100}, "moved_cents"),
+    ],
+)
+def test_parse_refuses_what_the_entries_listed_contradict(
+    tmp_path: Path, which: int, changes: dict[str, int], refused: str
+) -> None:
+    found = contracts.serialise_existing(in_transit(tmp_path))
+    found["bookmarks"][0]["loaded_in_transit"][which].update(changes)
+
+    message = rf"loaded_in_transit\[{which}\]\.{refused}: not as the entries listed show"
+    with pytest.raises(contracts.ContractError, match=message):
+        contracts.parse_existing(found)
+
+
+@pytest.mark.parametrize(
+    ("which", "changes"),
+    [
+        (0, {"moved_cents": None}),
+        # A copy without the ID, which the search does not look for.
+        (1, {"count": 2, "moved_cents": -100}),
+        (4, {"count": 1, "moved_cents": 700}),  # an entry that no section lists
+    ],
+)
+def test_parse_takes_what_the_entries_listed_do_not_contradict(
+    tmp_path: Path, which: int, changes: dict[str, int | None]
+) -> None:
+    found = contracts.serialise_existing(in_transit(tmp_path))
+    found["bookmarks"][0]["loaded_in_transit"][which].update(changes)
+
+    parsed = contracts.parse_existing(found)
+
+    assert contracts.serialise_existing(parsed) == found
+
+
 # --- the wire -----------------------------------------------------------------------
 
 
@@ -568,12 +694,12 @@ def document(tmp_path: Path) -> dict[str, Any]:
     return contracts.serialise_existing(answer(reading))
 
 
-def test_the_document_is_version_3_and_carries_both_lists(tmp_path: Path) -> None:
+def test_the_document_is_version_4_and_carries_both_lists(tmp_path: Path) -> None:
     found = document(tmp_path)
     file, first = place(tmp_path, "autobook.beancount", "2026-02-28")
     _, second = place(tmp_path, "autobook.beancount", "2026-03-31")
 
-    assert found["version"] == 3
+    assert found["version"] == 4
     assert found["bookmarks"] == [
         {
             "account": ["Aktiva", "Bank", "Girokonto"],
@@ -585,6 +711,8 @@ def test_the_document_is_version_3_and_carries_both_lists(tmp_path: Path) -> Non
             "statement_sha256": S1,
             "file": file,
             "line": first,
+            "loaded_balance_cents": 0,
+            "loaded_in_transit": [{"identity": ID_A, "count": 0, "moved_cents": 0}],
         }
     ]
     assert found["invalid_bookmarks"] == [{"file": file, "line": second, "reason": STATEMENT}]
@@ -614,12 +742,18 @@ def test_a_version_2_document_is_refused() -> None:
 
 
 BOOKMARK = ("bookmarks", 0)
+HELD = (*BOOKMARK, "loaded_in_transit", 0)
 
 
 @pytest.mark.parametrize(
     ("path", "value", "message"),
     [
-        (("version",), 2, "unsupported version 2"),
+        (("version",), 3, "unsupported version 3"),
+        ((*BOOKMARK, "loaded_balance_cents"), 0.0, "expected an integer"),
+        ((*HELD, "identity"), "abc", "not a canonical identity"),
+        ((*HELD, "identity"), ID_B, "does not list each identity"),
+        ((*HELD, "count"), -1, "must be at least 0"),
+        ((*HELD, "moved_cents"), True, "expected an integer"),
         ((*BOOKMARK, "bank_balance_cents"), 1234.56, "expected an integer"),
         ((*BOOKMARK, "ledger_balance_cents"), True, "expected an integer"),
         ((*BOOKMARK, "account"), ["Aktiva:Bank:Girokonto"], "may not contain"),

@@ -1265,3 +1265,53 @@ def test_another_accounts_bookmark_filters_nothing(world: World) -> None:
     assert [mark.account for mark in existing.bookmarks] == [("Assets", "Savings")]
 
     assert world.search(line) == {line: matched(world.only_key(line))}
+
+
+# --- the ends of the calendar -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("on", "booked", "first", "last"),
+    [
+        (
+            datetime.date(1, 1, 3),
+            datetime.date.min,
+            datetime.date.min,
+            datetime.date(1, 1, 8),
+        ),
+        (
+            datetime.date(9999, 12, 29),
+            datetime.date.max,
+            datetime.date(9999, 12, 24),
+            datetime.date.max,
+        ),
+    ],
+    ids=["the first days", "the last days"],
+)
+def test_a_line_near_an_end_of_the_calendar_is_searched(
+    world: World,
+    on: datetime.date,
+    booked: datetime.date,
+    first: datetime.date,
+    last: datetime.date,
+) -> None:
+    # `date.__str__` writes the year with four digits, as a ledger needs it.
+    header = HEADER.replace("2020-01-01", str(datetime.date.min))
+    world.ledger.write_text(header + spent(on=booked), encoding="utf-8")
+    account = tuple(CHECKING.split(":"))
+    existing = world.reading().existing(
+        ExistingRequest(
+            searches=(ExistingSearch(account, "EUR", -4290, first, last),),
+            screen_windows=(),
+            clearing_accounts=(),
+            settlement_accounts=(),
+            known_currencies=("EUR",),
+            settlement_windows=(),
+        )
+    )
+    (candidate,) = existing.candidates[0].candidates
+    line = correlator.Line(SOME_ID, CHECKING, on, -4290, "EUR")
+
+    results = correlator.match_existing((line,), existing, (), set(), set())
+
+    assert results == {SOME_ID: correlator.MatchResult("match_existing", candidate.claim_key)}
