@@ -16,7 +16,8 @@ rules: ``rule_acceptances`` and
 and ``rule_corrections`` with the two columns version 4 adds to ``rule_acceptances``: how
 many corrections review recorded against each rule, and how many each acceptance saw
 (proposal 0004 section 4, "Rules go stale"). ``propose`` writes ``statements``,
-``statement_lines``, ``proposals`` and ``correction_holds``, ``review-file`` writes
+``statement_lines``, ``proposals`` and ``correction_holds``, and classifies the pending
+proposals (:class:`ProposalColumns`), ``review-file`` writes
 ``reviews``, and ``decide`` writes a proposal's decision columns (:class:`DecisionColumns`)
 and, in the same transaction, counts each correction against a rule. The correlator's
 pairing pass rewrites ``transfers_pending`` whole (:meth:`Store.replace_reservations`); no
@@ -75,7 +76,7 @@ import sqlite3
 import stat
 import time
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
@@ -84,6 +85,7 @@ __all__ = [
     "BalanceCheck",
     "DecisionColumns",
     "PendingProposal",
+    "ProposalColumns",
     "ProposalRecord",
     "Reservation",
     "ReviewRecord",
@@ -91,6 +93,7 @@ __all__ = [
     "StatementRow",
     "Store",
     "StoreError",
+    "UnclassifiedProposal",
     "default_path",
     "dump_splits",
     "load_splits",
@@ -378,6 +381,37 @@ class PendingProposal:
     method: str | None
     confidence: float | None
     rule_id: str | None
+
+
+@dataclass(frozen=True)
+class ProposalColumns:
+    """The columns of a proposal that classification writes (proposal 0005 sections 6, 8
+    and 11), as stored: accounts colon-form, ``proposed_splits`` JSON
+    (:func:`dump_splits`). None is NULL."""
+
+    disposition: str | None = None
+    queue_reason: str | None = None
+    proposed_account: str | None = None
+    proposed_splits: str | None = None
+    method: str | None = None
+    rule_id: str | None = None
+    confidence: float | None = None
+    classifier_version: str | None = None
+    normaliser_version: str | None = None
+
+
+@dataclass(frozen=True)
+class UnclassifiedProposal:
+    """A pending proposal that classification may write: the line facts and what is
+    stored of an earlier classification."""
+
+    proposal_id: str
+    source_account: str
+    post_date: datetime.date
+    amount: int  # integer cents
+    currency: str
+    raw_memo: str = field(repr=False)
+    stored: ProposalColumns = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -792,6 +826,48 @@ class Store:
             found.setdefault(checksum, []).append(line)
         return found
 
+    def open_proposals(self) -> list[UnclassifiedProposal]:
+        """The pending proposals that classification may write, oldest line first: every
+        pending row but one whose match the user chose or rebound (``match_source``), of
+        which classification changes nothing."""
+        rows = self._db.execute(
+            "SELECT proposal_id, source_account, post_date, amount, currency, raw_memo,"
+            " disposition, queue_reason, proposed_account, proposed_splits, method,"
+            " rule_id, confidence, classifier_version, normaliser_version FROM proposals"
+            " WHERE status = 'pending'"
+            " AND (match_source IS NULL OR match_source NOT IN ('chosen', 'rebound'))"
+            " ORDER BY post_date, proposal_id"
+        )
+        return [
+            UnclassifiedProposal(
+                r[0],
+                r[1],
+                datetime.date.fromisoformat(r[2]),
+                r[3],
+                r[4],
+                r[5],
+                ProposalColumns(*r[6:]),
+            )
+            for r in rows
+        ]
+
+    def held_currencies(self) -> dict[str, set[str]]:
+        """For each source account with an admitted statement, every currency staging
+        holds for it from those statements: declared, balance and line currencies
+        (proposal 0005 section 7)."""
+        rows = self._db.execute(
+            "WITH admitted AS (SELECT * FROM statements WHERE status = 'admitted')"
+            " SELECT source_account, statement_currency FROM admitted"
+            " UNION SELECT source_account, balance_currency FROM admitted"
+            # Every proposal is a line of an admitted statement.
+            " UNION SELECT source_account, currency FROM proposals"
+        )
+        found: dict[str, set[str]] = {}
+        for source, currency in rows:
+            if currency is not None:  # NULL: the statement states no balance
+                found.setdefault(source, set()).add(currency)
+        return found
+
     def periodless_modes(self) -> dict[str, set[bool]]:
         """For each source account with an admitted statement, the ``periodless`` modes
         its admitted statements record."""
@@ -1174,6 +1250,41 @@ class Store:
             " approved_splits = ?, human_correction = ?, matched_entry = ?,"
             " match_source = ?, applied_entry = ? WHERE proposal_id = ?",
             (*astuple(columns), proposal_id),
+        )
+
+    def classify_row(self, proposal_id: str, columns: ProposalColumns) -> None:
+        """Record what classification found for a proposal; no decision column is written
+        (:meth:`decide_row` writes those).
+
+        ``revision`` goes up by one where ``disposition``, ``queue_reason``,
+        ``proposed_account``, ``proposed_splits``, ``method`` or ``rule_id`` differs from
+        what is stored, NULL included: an approval binds to those. ``confidence``, which a
+        review shows too, and the two versions are written without it: a review that shows
+        an older confidence can still approve the row."""
+        bound = (
+            columns.disposition,
+            columns.queue_reason,
+            columns.proposed_account,
+            columns.proposed_splits,
+            columns.method,
+            columns.rule_id,
+        )
+        self._db.execute(
+            # Each expression of an UPDATE reads the row as it was before.
+            "UPDATE proposals SET revision = revision + (disposition IS NOT ?"
+            "  OR queue_reason IS NOT ? OR proposed_account IS NOT ?"
+            "  OR proposed_splits IS NOT ? OR method IS NOT ? OR rule_id IS NOT ?),"
+            " disposition = ?, queue_reason = ?, proposed_account = ?,"
+            " proposed_splits = ?, method = ?, rule_id = ?, confidence = ?,"
+            " classifier_version = ?, normaliser_version = ? WHERE proposal_id = ?",
+            (
+                *bound,
+                *bound,
+                columns.confidence,
+                columns.classifier_version,
+                columns.normaliser_version,
+                proposal_id,
+            ),
         )
 
     def replace_reservations(self, reservations: Iterable[Reservation]) -> None:
