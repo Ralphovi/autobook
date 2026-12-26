@@ -62,6 +62,7 @@ and a caller decides where they go.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime
 import decimal
 import errno
@@ -88,6 +89,7 @@ from beancount.utils import encryption
 from autobook.book import identity
 from autobook.contracts import (
     _SHA256,
+    _SUM_CONTEXT,
     PROPOSAL_ID,
     Bookmark,
     BookmarkFault,
@@ -106,17 +108,18 @@ from autobook.contracts import (
     ExistingRequest,
     ExistingRootNames,
     ExistingSearch,
+    InTransit,
     InvalidBookmark,
     NetMovement,
-    Occurrence,
     Root,
     ScreenResult,
-    ScreenWindow,
     SearchResult,
     SettlementResult,
     SettlementWindow,
     decimal_cents,
+    exact_sum,
     is_identity,
+    occurrences,
 )
 
 __all__ = [
@@ -256,8 +259,9 @@ class Reading:
         Built from the loaded entries, never by reading a file again. A net
         movement is summed exactly, whatever the caller's decimal context. Which
         commodities are securities, for the trade-evidence flag, is what this load
-        declares (:func:`_securities`). The bookmarks do not depend on the request,
-        and no search is narrowed by them: that is the pipeline's step.
+        declares (:func:`_securities`). The bookmarks, and what the load holds of
+        each one's reconciled period, do not depend on the request, and no search or
+        screen is narrowed by them: that is the pipeline's step.
 
         The request fails rather than be answered without an entry it must hold
         (ch.5 section 5.1): a net movement it sums that needs more than 100 digits
@@ -271,6 +275,20 @@ class Reading:
         roots = self.root_names
         rules = _TradeRules.of(request, _securities(self._entries))
         bookmarks, invalid = _bookmarks(self._entries, self.coa(), self._sources)
+        ids = tuple(
+            ExistingId(
+                autobook_id=row.autobook_id,
+                file=_meta_file(row.entry),
+                line=_meta_line(row.entry),
+                count=counts[row.autobook_id],
+                # Before the hash, so an unbooked cost is refused with the reader's
+                # reason (_candidate).
+                entry=_existing_entry(row.entry),
+                content_hash=identity.content_hash(row.entry),
+            )
+            for row in rows
+            if row.autobook_id is not None
+        )
         return ExistingContract(
             root_names=ExistingRootNames(
                 assets=roots.assets,
@@ -281,30 +299,20 @@ class Reading:
             ),
             files=tuple(ExistingFile(path=str(f.path), sha256=f.sha256) for f in self.files),
             errors=self.errors,
-            ids=tuple(
-                ExistingId(
-                    autobook_id=row.autobook_id,
-                    file=_meta_file(row.entry),
-                    line=_meta_line(row.entry),
-                    count=counts[row.autobook_id],
-                    entry=_existing_entry(row.entry),
-                )
-                for row in rows
-                if row.autobook_id is not None
-            ),
+            ids=ids,
             candidates=tuple(
                 SearchResult(search=search, candidates=tuple(_candidates(rows, search, rules)))
                 for search in request.searches
             ),
             screen=tuple(
-                ScreenResult(window=window, occurrences=tuple(_screen(rows, window, counts)))
+                ScreenResult(window=window, occurrences=occurrences(ids, window))
                 for window in request.screen_windows
             ),
             settlement=tuple(
                 SettlementResult(window=window, entries=tuple(_settlement(rows, window, rules)))
                 for window in request.settlement_windows
             ),
-            bookmarks=bookmarks,
+            bookmarks=_with_loaded(bookmarks, self._entries, rows),
             invalid_bookmarks=invalid,
         )
 
@@ -898,23 +906,6 @@ def _whole_cents(number: Decimal) -> int | None:
 
 # --- existing ----------------------------------------------------------------------
 
-# Net movements are summed exactly, whatever the caller's decimal context: Inexact
-# and Rounded are trapped, so a sum is exact or an error, never a rounded value. The
-# precision is finite, so one addition never takes more than 100 digits of memory,
-# whatever exponent a number has (a plugin can give 0E-10000000000); a statement
-# amount, up to 2**63 cents, takes 21. _exact_sum keeps zeros and numbers that cancel
-# out away from it. Every setting is given, as for _LOAD_CONTEXT.
-_SUM_CONTEXT: Final = decimal.Context(
-    prec=100,
-    rounding=decimal.ROUND_HALF_EVEN,
-    Emin=decimal.MIN_EMIN,
-    Emax=decimal.MAX_EMAX,
-    capitals=1,
-    clamp=0,
-    flags=[],
-    traps=[decimal.Inexact, decimal.Rounded, decimal.InvalidOperation, decimal.Overflow],
-)
-
 
 @dataclass(frozen=True)
 class _ExistingRow:
@@ -974,31 +965,6 @@ def _units(entry: data.Transaction) -> dict[tuple[str, str], list[Decimal]]:
     return units
 
 
-def _exact_sum(numbers: Iterable[Decimal]) -> Decimal:
-    """The exact sum of ``numbers``, or an error from ``_SUM_CONTEXT``; never rounded.
-
-    A zero adds nothing, and nor do numbers that cancel out, but adding one at its
-    exponent can take more digits than any precision holds. So zeros are left out,
-    the numbers of each magnitude are added first, where numbers that cancel meet,
-    and the rest are added from the largest magnitude down, leaving out a part or a
-    partial sum that comes to zero. A sum of nothing but zeros is ``0``.
-    """
-    by_magnitude: dict[int, Decimal] = {}
-    for number in numbers:
-        if number:
-            # The exponent of its leading digit, which a number and its negation share
-            # however each is written: 1E+3, -1000 and -1000.00 all have 3.
-            key = number.adjusted()
-            found = by_magnitude.get(key)
-            by_magnitude[key] = number if found is None else _SUM_CONTEXT.add(found, number)
-    total = Decimal(0)
-    for key in sorted(by_magnitude, reverse=True):
-        part = by_magnitude[key]
-        if part:
-            total = _SUM_CONTEXT.add(total, part) if total else part
-    return total if total else Decimal(0)
-
-
 @dataclass(frozen=True)
 class _TradeRules:
     """What makes an entry trade evidence (proposal 0005 section 18.1)."""
@@ -1053,7 +1019,7 @@ def _candidates(
             continue
         units = _units(row.entry)
         # The other accounts are summed only for a candidate, which carries them.
-        if searched not in units or _exact_sum(units[searched]) != wanted:
+        if searched not in units or exact_sum(units[searched]) != wanted:
             continue
         yield _candidate(row, units, rules)
 
@@ -1089,35 +1055,12 @@ def _candidate(
             NetMovement(
                 account=tuple(account.split(SEPARATOR)),
                 currency=currency,
-                amount=identity.number_text(_exact_sum(numbers), "net movement"),
+                amount=identity.number_text(exact_sum(numbers), "net movement"),
             )
             for (account, currency), numbers in units.items()
         ),
         trade_evidence=rules.flags(entry),
     )
-
-
-def _screen(
-    rows: list[_ExistingRow], window: ScreenWindow, counts: Counter[str]
-) -> Iterator[Occurrence]:
-    """Autobook's entries moving the account in the window's direction, at any amount."""
-    searched = (SEPARATOR.join(window.account), window.currency)
-    for row in rows:
-        if row.autobook_id is None:
-            continue
-        if not window.date_from <= row.entry.date <= window.date_to:
-            continue
-        found = _units(row.entry).get(searched)
-        if found is None:
-            continue
-        moved = _exact_sum(found)
-        if moved == 0 or (moved < 0) != (window.sign == "debit"):
-            continue
-        yield Occurrence(
-            autobook_id=row.autobook_id,
-            review_fingerprint=identity.content_hash(row.entry),
-            count=counts[row.autobook_id],
-        )
 
 
 def _existing_entry(entry: data.Transaction) -> ExistingEntry:
@@ -1259,6 +1202,9 @@ def _bookmark(
         statement_sha256=statement,
         file=_meta_file(entry),
         line=_meta_line(entry),
+        # Of the load, not the directive: _with_loaded fills them in for the bookmark.
+        loaded_balance_cents=None,
+        loaded_in_transit=(),
     )
 
 
@@ -1316,6 +1262,94 @@ def _signed_cents(amount: object, currency: str) -> int | None:
     if cents is None:
         return None
     return -cents if number < 0 else cents
+
+
+def _with_loaded(
+    bookmarks: tuple[Bookmark, ...],
+    entries: Iterable[data.Directive],
+    rows: list[_ExistingRow],
+) -> tuple[Bookmark, ...]:
+    """``bookmarks`` with what this load holds of each one's reconciled period.
+
+    The balance is over every transaction up to ``through_date``, the loader's padding
+    included, of the account itself and none below it. Identities are looked for in
+    ``rows``, so never on a padding transaction.
+    """
+    transactions = [entry for entry in entries if isinstance(entry, data.Transaction)]
+    carriers = _carriers(rows, {name for mark in bookmarks for name in mark.in_transit})
+    found = []
+    for mark in bookmarks:
+        account, currency = SEPARATOR.join(mark.account), mark.currency
+        until = (entry for entry in transactions if entry.date <= mark.through_date)
+        counted: set[int] = set()  # the entries summed for an identity, by object
+        in_transit = []
+        for name in dict.fromkeys(mark.in_transit):
+            fresh = [entry for entry in carriers[name] if id(entry) not in counted]
+            counted.update(map(id, fresh))
+            moved = _moved_cents(fresh, account, currency)
+            in_transit.append(InTransit(name, len(carriers[name]), moved))
+        found.append(
+            dataclasses.replace(
+                mark,
+                loaded_balance_cents=_moved_cents(until, account, currency),
+                loaded_in_transit=tuple(in_transit),
+            )
+        )
+    return tuple(found)
+
+
+def _carriers(rows: list[_ExistingRow], names: set[str]) -> dict[str, list[data.Transaction]]:
+    """The entries that carry each identity of ``names``, as their ``autobook-id`` or as
+    their content hash, which an entry keeps when it gains an ID."""
+    found: dict[str, list[data.Transaction]] = {name: [] for name in names}
+    hashes = any(not PROPOSAL_ID.fullmatch(name) for name in names)
+    for row in rows:
+        if row.autobook_id in found:
+            found[row.autobook_id].append(row.entry)
+        if not hashes:
+            continue
+        # An entry a plugin made that cannot be hashed (an unbooked cost, say) has no
+        # content hash. It must not fail a request that does not carry it.
+        try:
+            digest = identity.content_hash(row.entry)
+        except (TypeError, ValueError):
+            continue
+        if digest in found:
+            found[digest].append(row.entry)
+    return found
+
+
+def _moved_cents(
+    entries: Iterable[data.Transaction], account: str, currency: str
+) -> int | None:
+    """What ``entries`` move in ``account`` and ``currency``, in signed cents.
+
+    None where that cannot be given exactly: a posting to the account without a finite
+    number, a sum that ``_SUM_CONTEXT`` cannot hold, or one that is not whole cents. It
+    raises for none of these, since the bookmarks are in every answer.
+    """
+    numbers = []
+    for entry in entries:
+        for posting in entry.postings:
+            if posting.account != account:
+                continue
+            units = posting.units
+            if not isinstance(units, Amount):
+                return None
+            if units.currency != currency:
+                continue
+            if not isinstance(units.number, Decimal) or not units.number.is_finite():
+                return None
+            numbers.append(units.number)
+    try:
+        total = exact_sum(numbers)
+        # Beyond this, int() of a plugin's 1E+999999999 would take that many digits.
+        if total.adjusted() >= _SUM_CONTEXT.prec:
+            return None
+        cents = _SUM_CONTEXT.scaleb(total, 2)
+    except decimal.DecimalException:
+        return None
+    return int(cents) if cents == cents.to_integral_value() else None
 
 
 # --- helpers -----------------------------------------------------------------------
