@@ -151,7 +151,8 @@ def _search(
     match, the reason to queue the line, or None for no match. A row's own claim neither
     excludes nor holds its candidate."""
     others = [claim for claim in held if claim[3] != line.proposal_id]
-    found, mark = _in_window(line, existing), _bookmark(line, existing)
+    account = tuple(line.source_account.split(":"))
+    found, mark = _in_window(line, existing), _bookmark(account, line.currency, existing)
     candidates = [entry for entry in found if not _evidenced(entry, mark)]
     free, unclear = _unclaimed(line, found, mark, others)
     if unclear or len(free) > 1:
@@ -226,7 +227,7 @@ def _in_window(line: Line, existing: ExistingContract) -> list[Candidate]:
     if line.amount_cents == 0:
         return []  # `existing` takes no search for it, and it moves nothing
     account = tuple(line.source_account.split(":"))
-    first, last = line.post_date - _WINDOW, line.post_date + _WINDOW
+    first, last = _window(line.post_date)
     for result in existing.candidates:
         search = result.search
         if (
@@ -240,11 +241,12 @@ def _in_window(line: Line, existing: ExistingContract) -> list[Candidate]:
     raise ValueError("`existing` answers no search that covers a line's window")
 
 
-def _bookmark(line: Line, existing: ExistingContract) -> Bookmark | None:
-    """The bookmark of the line's account in its currency: the contract holds one at most."""
-    account = tuple(line.source_account.split(":"))
+def _bookmark(
+    account: tuple[str, ...], currency: str, existing: ExistingContract
+) -> Bookmark | None:
+    """The bookmark of the account in the currency: the contract holds one at most."""
     for mark in existing.bookmarks:
-        if (mark.account, mark.currency) == (account, line.currency):
+        if (mark.account, mark.currency) == (account, currency):
             return mark
     return None
 
@@ -256,12 +258,39 @@ def _evidenced(candidate: Candidate, mark: Bookmark | None) -> bool:
     content hash may have gained an ID since."""
     # deferred: #274 - the list is believed: a counterpart posting the writer leaves off it
     # is taken as evidenced, and so is a listed entry that was edited or lost its ID since.
-    return (
-        mark is not None
-        and candidate.entry.date <= mark.through_date
-        and candidate.claim_key not in mark.in_transit
-        and candidate.content_hash not in mark.in_transit
-    )
+    identities = (candidate.claim_key, candidate.content_hash)
+    return mark is not None and _accounted_for(candidate.entry.date, identities, mark)
+
+
+def _accounted_for(day: datetime.date, identities: tuple[str, str], mark: Bookmark) -> bool:
+    """Whether an entry of ``day``, known by ``identities``, is dated on or before the
+    bookmark, which names it by neither as in transit."""
+    return day <= mark.through_date and set(mark.in_transit).isdisjoint(identities)
+
+
+def _unchanged(mark: Bookmark, unapplied: Mapping[tuple[str, str], datetime.date]) -> bool:
+    """Whether the reconciled period is still as the bookmark says (``apply-in``,
+    *Searches and screens*). False where a fact that would show it is missing.
+
+    The ledger's balance at the end of the bookmark's date is the one it records; each
+    identity in transit is on exactly one entry, and that balance less what these entries
+    move is the bank's; and no line up to that date is other than ``applied``.
+    """
+    first = unapplied.get((":".join(mark.account), mark.currency))
+    if first is not None and first <= mark.through_date:
+        return False
+    balance = mark.loaded_balance_cents
+    if balance is None or balance != mark.ledger_balance_cents:
+        return False
+    if [held.identity for held in mark.loaded_in_transit] != list(
+        dict.fromkeys(mark.in_transit)
+    ):
+        return False
+    for held in mark.loaded_in_transit:
+        if held.count != 1 or held.moved_cents is None:
+            return False
+        balance -= held.moved_cents
+    return balance == mark.bank_balance_cents
 
 
 @dataclass(frozen=True)
@@ -524,6 +553,7 @@ def screen_creates(
     paired: Mapping[str, PairResult],
     existing: ExistingContract,
     validated: Iterable[tuple[str, str, str, str]],
+    unapplied: Mapping[tuple[str, str], datetime.date],
     origins: Mapping[str, str],
     claims: Iterable[_Claim],
     unverified: Collection[str],
@@ -541,13 +571,19 @@ def screen_creates(
     which queues the row, unless
 
     * it was created from a line of the searched account itself, which cannot be the first
-      side of this one; or
+      side of this one;
     * a validated claim of that account and currency accounts for it: an ``applied`` row's
-      claim on the entry as it is now, whose ID no other entry carries, while no
-      ``unverified`` row claims the entry.
+      claim on the entry as it is now, whose ID no other entry carries; or
+    * the bookmark of that account and currency accounts for it: it is dated on or before
+      the bookmark, which does not name it as in transit, and the reconciled period is
+      unchanged (:func:`_unchanged`).
+
+    An entry that an ``unverified`` row claims is a finding all the same, with the hard
+    hold (proposal 0005 section 8.2).
 
     ``existing`` must answer each window of :func:`screen_windows`; ``validated`` is what
-    :meth:`~autobook.staging.Store.validated_claims` returns; ``origins`` gives the source
+    :meth:`~autobook.staging.Store.validated_claims` returns; ``unapplied`` is what
+    :meth:`~autobook.staging.Store.first_unapplied` returns; ``origins`` gives the source
     account, colon-form, of each of the contract's IDs that staging holds
     (:meth:`~autobook.staging.Store.proposals`); ``claims`` and ``unverified`` are as for
     :func:`match_existing`.
@@ -568,7 +604,10 @@ def screen_creates(
             if window not in answered:
                 # An empty result for a search nobody made would let the row be booked.
                 raise ValueError("`existing` answers no screen window that a create needs")
-            findings = _findings(window, answered[window], origins, accounted, waiting)
+            mark = _bookmark(window.account, window.currency, existing)
+            if mark is not None and not _unchanged(mark, unapplied):
+                mark = None  # it says nothing of the entries any more
+            findings = _findings(window, answered[window], origins, accounted, waiting, mark)
             searched.append(ScreenedAccount(window, tuple(findings)))
         results[row.proposal_id] = ScreenedRow(tuple(searched))
     return results
@@ -605,15 +644,20 @@ def _findings(
     origins: Mapping[str, str],
     accounted: Collection[tuple[str, str, str, str]],
     waiting: set[str],
+    mark: Bookmark | None,
 ) -> Iterator[ScreenFinding]:
-    """Those of the window's ``occurrences`` that may be a first side."""
+    """Those of the window's ``occurrences`` that may be a first side. ``mark`` is the
+    searched account's bookmark, if its reconciled period is unchanged."""
     account = ":".join(window.account)
     for found in occurrences:
         # Compared with the searched account, not the create's source. An ID that staging
         # does not hold has an unknown origin, which may be any account.
         if origins.get(found.autobook_id) == account:
             continue
-        held = not waiting.isdisjoint((found.autobook_id, found.review_fingerprint))
-        claim = (account, window.currency, found.autobook_id, found.review_fingerprint)
-        if held or found.count > 1 or claim not in accounted:
+        identities = (found.autobook_id, found.review_fingerprint)  # the latter its hash
+        held = not waiting.isdisjoint(identities)
+        claim = (account, window.currency, *identities)
+        claimed = found.count == 1 and claim in accounted
+        marked = mark is not None and _accounted_for(found.date, identities, mark)
+        if held or not (claimed or marked):
             yield ScreenFinding(found, held)
