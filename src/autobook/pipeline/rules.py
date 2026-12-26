@@ -127,6 +127,7 @@ __all__ = [
     "default_path",
     "load",
     "loads",
+    "read",
     "row_from_memo",
 ]
 
@@ -276,8 +277,18 @@ def load(
     A rule's accounts are not checked against the chart of accounts here: an account that
     is missing or closed queues the rows the rule would decide (ch.6 section 6.3).
     """
-    path = default_path() if path is None else path
-    return loads(_read_private(path, owner_of))
+    return loads(read(path, owner_of=owner_of))
+
+
+def read(
+    path: Path | None = None,
+    *,
+    owner_of: Callable[[os.stat_result], int] = _file_owner,
+) -> bytes:
+    """The bytes of the rules file at ``path`` (:func:`default_path` if None), read
+    through one descriptor after the checks :func:`load` makes of the file itself, for a
+    caller that also records which bytes it loaded (:func:`loads` checks the content)."""
+    return _read_private(default_path() if path is None else path, owner_of)
 
 
 def loads(content: bytes) -> Rules:

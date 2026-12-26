@@ -54,15 +54,17 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     against each rule, which `decide` writes in the transaction of the decision (version
     4). Of the section 11 tables only `statements`, `statement_lines`, `proposals` and
     `correction_holds` are written, by admission (a proposal is staged `pending`, with the
-    line's facts and an `AB-` ULID); `reviews`, by `review-file`; and the decision columns
-    of `proposals` (`status`, `approved_account`, `approved_splits`, `human_correction`,
-    `revision`, `matched_entry`, `match_source`, `applied_entry`), by `decide` (#194,
-    *Review file*, below); the others are empty. An older store (version 1 to 4) is
-    upgraded in place, additively, in one transaction when `propose` or `review-file`
-    opens it, or by `rules accept` in the transaction of its records; `decide` opens the
-    store as it is and never creates or upgrades one, so a refused file leaves it
-    byte-identical. On a store older than version 4 it refuses (exit 2, `--check` too) a
-    decision that would record a correction against a rule, which it could not count.
+    line's facts and an `AB-` ULID), and a pending proposal's classification columns by
+    `propose` (*Classification*, below); `reviews`, by `review-file`; and the decision
+    columns of `proposals` (`status`, `approved_account`, `approved_splits`,
+    `human_correction`, `revision`, `matched_entry`, `match_source`, `applied_entry`), by
+    `decide` (#194, *Review file*, below); the others are empty. An older store (version 1
+    to 4) is upgraded in place, additively, in one transaction when `propose` or
+    `review-file` opens it, or by `rules accept` in the transaction of its records;
+    `decide` opens the store as it is and never creates or upgrades one, so a refused file
+    leaves it byte-identical. On a store older than version 4 it refuses (exit 2,
+    `--check` too) a decision that would record a correction against a rule, which it
+    could not count.
     There is one default store per user, whatever ledger the configuration names, so the
     first `propose` that commits binds it to the configuration's owned file (version 5:
     `owned_file`, the parent directory resolved plus the file name, as bytes), and
@@ -83,8 +85,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     tables exist, and nothing writes them.
   - Built under `pipeline/`: the **normaliser** (`normaliser`), and the OFX parser
     (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
-    admission*, below). Nothing runs the normaliser on admitted lines yet.
-  - `disposition`, `batch_gate` and `model_adapter` under `pipeline/` are stubs. Of
+    admission*, below). `propose` runs the normaliser on the pending rows and, where the
+    kNN thresholds are set, on the corpus and the corrected rows.
+  - `batch_gate` and `model_adapter` under `pipeline/` are stubs. Of
     `correlator`, the `match_existing` search, the transfer pairing and the screen of
     creates against booked entries are built (*Correlation pass*, below).
 - **paperless-ngx client** (`pipeline/paperless`, built; its one caller is the linkage
@@ -584,8 +587,32 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   date, allowing its currency, and not under the Equity root. Built: the kNN tier
   (`pipeline/classifier`, `KnnIndex`), and the rules file with the rule engine
   (`pipeline/rules`: creditor-ID, memo-pattern and trade rules, the ambiguity flag, and
-  the order above with a kNN result). Nothing calls the engine from a command yet.
-  Document-keyed rules, the LLM tail and rule packs are designed only.
+  the order above with a kNN result), and `autobook propose` calls both
+  (`pipeline/disposition`). Document-keyed rules, the LLM tail and rule packs are designed
+  only.
+  - What `propose` writes: for each `pending` row but one with a `chosen` or `rebound`
+    match, `disposition` (`create`, `create_split` or `queue`), `queue_reason`,
+    `proposed_account`, `proposed_splits`, `method`, `rule_id`, `confidence` and the two
+    versions, in the transaction of the admission. It writes no decision column, no other
+    row and nothing to the ledger. A change of `disposition`, `queue_reason`,
+    `proposed_account`, `proposed_splits`, `method` or `rule_id` raises the row's
+    `revision`, so a review written before it cannot approve the row. A change of
+    `confidence` alone, which a review shows too, does not: a review with the older
+    confidence can still approve the same proposal. A queue reason is fixed text, or the
+    engine's code with rule IDs, never a memo, name, account or amount.
+  - It reads the `[knn]` thresholds, the rules file and the normaliser profiles before it
+    opens the staging store and before the ledger loads. One that is not accepted ends the
+    call with exit 2 and the store untouched (an older one is not upgraded, a missing one
+    is not made); a refused profile is not quoted. The index holds the `corpus` of the loaded
+    ledger and the rows of staging that review corrected.
+  - It queues, whatever was decided, a row of a source account that is not configured or
+    has more than one currency, and one that posts into a source account whose currencies
+    are not exactly the line's (the currencies of the configuration and of every admitted
+    statement). These are not the FX-leg gate (#128).
+  - Limits: no ledger search, pairing or screen runs yet (#232), so a line the ledger
+    already holds, and either side of a transfer between own accounts, can be proposed as a
+    `create`. Every row is still `?`, and nothing writes to a ledger (#38), but a row the
+    user approves meanwhile stays approved.
   - The rules file is TOML in `$XDG_CONFIG_HOME`. It is refused before it is parsed
     unless it is a regular file of the user with no group or other permission, checked
     and read through one descriptor. Any fault refuses the whole file, and no error
