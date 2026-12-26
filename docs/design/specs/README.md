@@ -20,3 +20,4 @@ See [ADR-0004](../adr/0004-proposal-and-spec-process.md) for the process and
 | Review file | v1 | draft | [Review file](review-file/v1.md) |
 | Entry format | v1 | draft | [Entry format](entry-format/v1.md) |
 | apply-in and apply-out | v1 | draft | [apply-in and apply-out](apply-in/v1.md) |
+| Recovery | v1 | draft | [Recovery](recovery/v1.md) |
