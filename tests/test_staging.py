@@ -696,7 +696,8 @@ COLUMNS = {
         currency name raw_memo normalised_memo disposition queue_reason proposed_account
         confidence method approved_account proposed_splits approved_splits rule_id
         matched_entry match_source revision released_entry status applied_entry
-        applied_hash batch human_correction classifier_version normaliser_version ts""",
+        applied_hash batch human_correction classifier_version normaliser_version ts
+        fx_gate match_held""",  # the last two: version 6, the FX-leg gate's
     "correction_holds": "hold_id kind balance_checksums ofx_identity checksum ts",
     "clearing_accounts": "account source_account currency state",
     "transfers_pending": """counterpart_account amount currency window_start window_end
@@ -737,8 +738,8 @@ def version(world: World) -> int:
     return int(row["user_version"])
 
 
-def assert_version_5(world: World) -> None:
-    assert version(world) == 5
+def assert_version_6(world: World) -> None:
+    assert version(world) == 6
     for table, names in COLUMNS.items():
         assert columns(world, table) == set(names.split()), table
     for table in NOT_YET_WRITTEN:
@@ -762,10 +763,10 @@ INSERT_PROPOSAL = (
 )
 
 
-def test_a_fresh_store_has_every_table_and_column_of_version_5(world: World) -> None:
+def test_a_fresh_store_has_every_table_and_column_of_version_6(world: World) -> None:
     admit(world, MARCH)
     assert world.store == world.root / "autobook" / "staging.sqlite3"
-    assert_version_5(world)
+    assert_version_6(world)
 
 
 def test_a_line_is_staged_once_by_the_primary_key(world: World) -> None:
@@ -855,7 +856,7 @@ def test_a_version_1_store_is_upgraded_in_place_with_every_row_kept(world: World
     result = world.propose(world.put(again))
     assert result.code == 0, result.err
 
-    assert_version_5(world)
+    assert_version_6(world)
     assert world.store.stat().st_ino == inode
     for table in VERSION_1_TABLES:
         assert set(before[table]) <= set(rows(world, table, names[table])), table
@@ -880,7 +881,7 @@ def test_a_failed_upgrade_leaves_the_version_1_store_as_it_was(world: World) -> 
     assert world.query("SELECT type, name, sql FROM sqlite_master ORDER BY name") == before
 
 
-@pytest.mark.parametrize("unknown", [6, 99])
+@pytest.mark.parametrize("unknown", [7, 99])
 def test_an_unknown_version_is_refused(world: World, unknown: int) -> None:
     admit(world, MARCH)
     write(world, f"PRAGMA user_version = {unknown}")
@@ -913,3 +914,38 @@ def test_out_of_scope_rows_are_in_neither_the_queue_nor_the_counts(world: World)
     assert {row.disposition for row in queue} == {None, "queue"}
     assert "outside" not in {row.line_key for row in queue}
     assert counts == {"pending": 4, "skipped": 1}
+
+
+# --- the FX-leg gate's result --------------------------------------------------------------
+
+
+def test_the_legs_the_gate_holds_are_read_back_as_written() -> None:
+    staging = importlib.import_module("autobook.staging")
+    legs = (
+        (("Assets", "Loose"), "EUR", "destination currency unknown"),
+        (("Assets", "Pound", "Café"), "EUR", "FX leg"),
+    )
+    assert staging.load_fx_gate(staging.dump_fx_gate(legs)) == legs
+    assert staging.load_fx_gate(staging.dump_fx_gate([])) == ()
+    assert staging.load_fx_gate(None) == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[",
+        "{}",
+        "1",
+        "[1]",
+        '[{"account": ["Assets", "Pound"], "currency": "EUR"}]',
+        '[{"account": [], "currency": "EUR", "result": "FX leg"}]',
+        '[{"account": "Assets:Pound", "currency": "EUR", "result": "FX leg"}]',
+        '[{"account": ["Assets", 1], "currency": "EUR", "result": "FX leg"}]',
+        '[{"account": ["Assets", "Pound"], "currency": null, "result": "FX leg"}]',
+        '[{"account": ["Assets", "Pound"], "currency": "EUR", "result": null}]',
+    ],
+)
+def test_another_value_is_not_read_as_no_leg_held(text: str) -> None:
+    staging = importlib.import_module("autobook.staging")
+    with pytest.raises(ValueError, match=r"^fx_gate is not a list of legs$"):
+        staging.load_fx_gate(text)

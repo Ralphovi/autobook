@@ -229,6 +229,7 @@ def test_the_passing_row_is_pre_marked() -> None:
         "split_to_source",
         "fx_held",
         "fx_leg",
+        "fx_legs_alone",
         "no_gates",
         "no_method",
         "no_destination",
@@ -295,6 +296,8 @@ def test_a_row_that_failed_a_gate_is_never_pre_marked(failure: str) -> None:
             "fx_legs": (review_file.FxLeg(POUNDS, "GBP", "held back"),),
         },
         "fx_leg": {"gates": gates(fx_leg=False)},
+        # A held leg, though every boolean gate says passed (#260).
+        "fx_legs_alone": {"fx_legs": (review_file.FxLeg(POUNDS, "GBP", "held back"),)},
         "no_gates": {"gates": review_file.Gates()},
         "no_method": {"method": None},
         "no_destination": {"destination": None},
