@@ -2,7 +2,8 @@
 
 Built so far: ``autobook export``, which prints the reader's ``coa`` and
 ``corpus`` contracts and is read-only, ``autobook propose``, which admits OFX
-statements into the staging store (:mod:`autobook.pipeline.admission`), ``autobook
+statements into the staging store (:mod:`autobook.pipeline.admission`) and classifies the
+pending rows (:mod:`autobook.pipeline.disposition`), ``autobook
 review-file``, which writes the review file of the pending queue and records the review
 in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which checks that
 a saved review file is private (:mod:`autobook.pipeline.handback`), parses it and records
@@ -39,7 +40,7 @@ import textwrap
 import traceback
 from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import BinaryIO, Final, TextIO
+from typing import TYPE_CHECKING, BinaryIO, Final, TextIO
 
 from autobook import config as configuration
 from autobook import staging
@@ -55,6 +56,9 @@ from autobook.contracts import (
     corpus_to_json,
 )
 from autobook.pipeline import admission, decide, handback, review_file, review_parser
+
+if TYPE_CHECKING:
+    from autobook.pipeline import disposition
 
 __all__ = ["main"]
 
@@ -179,7 +183,10 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
     )
     propose = commands.add_parser(
         "propose",
-        help="admit OFX statements into the staging store; writes staging, never the ledger",
+        help=(
+            "admit OFX statements and classify the pending rows; writes staging, never the"
+            " ledger"
+        ),
     )
     propose.add_argument(
         "--config",
@@ -445,62 +452,91 @@ def _propose(args: argparse.Namespace) -> int:
         return _fail(str(exc))
     except OSError as exc:
         return _fail(f"a FILE cannot be read: {exc.strerror or 'an I/O error'}")
-    try:
-        config = configuration.load(args.config)
-        store = staging.open_store()
-    except (configuration.ConfigError, staging.StoreError) as exc:
-        return _fail(str(exc))
-    try:
-        return _admit(store, config, handed, as_json=args.json)
-    except (
-        configuration.ConfigError,
-        staging.StoreError,
-        _Refused,
-        admission.GateRefused,  # raised in the transaction, which rolls back
-    ) as exc:
-        gate = isinstance(exc, admission.GateRefused)
-        return _fail(str(exc), _EXIT_GATE if gate else _EXIT_USAGE)
-    except sqlite3.Error:
-        return _fail("the staging store failed; nothing was recorded")
-    finally:
-        store.close()
+    # Loading runs the ledger's plugins; standard output is for the report, kept as
+    # `export` keeps it for the contracts.
+    with _stdout_kept() as stdout:
+        # It loads numpy and scikit-learn: see `main`.
+        from autobook.pipeline import disposition  # noqa: PLC0415
+
+        try:
+            config = configuration.load(args.config)
+            # Before the store is opened, which makes or upgrades it, and before the ledger
+            # loads: a rules file or a profile that is refused leaves the store as it was.
+            inputs = disposition.load_inputs(config.knn)
+            store = staging.open_store()
+        except (
+            configuration.ConfigError,
+            disposition.InputError,
+            staging.StoreError,
+        ) as exc:
+            return _fail(str(exc))
+        try:
+            outcomes = _admit(store, config, inputs, handed)
+        except (
+            configuration.ConfigError,
+            staging.StoreError,
+            _Refused,
+            admission.GateRefused,  # raised in the transaction, which rolls back
+        ) as exc:
+            gate = isinstance(exc, admission.GateRefused)
+            return _fail(str(exc), _EXIT_GATE if gate else _EXIT_USAGE)
+        except sqlite3.Error:
+            return _fail("the staging store failed; nothing was recorded")
+        finally:
+            store.close()
+        return _report(outcomes, stdout, as_json=args.json)
 
 
 def _admit(
     store: staging.Store,
     config: configuration.Config,
+    inputs: disposition.Inputs,
     handed: list[admission.Handed],
-    *,
-    as_json: bool,
+) -> list[admission.Outcome]:
+    """Admit the files and classify the pending rows, in the one transaction of the call
+    (decision D4, until the writer lock of #38): begun before the first staging read,
+    committed once at the end. Whatever raises inside, the ledger that does not load
+    included, leaves the store as it was."""
+    from autobook.pipeline import disposition  # noqa: PLC0415 - see `main`
+
+    with store.transaction():
+        # Before the ledger is loaded and any row is read: a store of another owned
+        # file is refused, and an unbound one is bound if the call commits.
+        store.bind_owned_file(config.owned)
+        coa, corpus = _read_ledger(config.main, [source.account for source in config.sources])
+        outcomes = admission.admit_statements(store, config, coa, handed)
+        # Every pending row, this call's or an earlier one's, on the same load.
+        classified = disposition.disposition_rows(
+            store.open_proposals(),
+            store,
+            config=config,
+            coa=coa,
+            corpus=corpus,
+            inputs=inputs,
+        )
+        for proposal_id, columns in classified.items():
+            store.classify_row(proposal_id, columns)
+    return outcomes
+
+
+def _report(
+    outcomes: list[admission.Outcome], stdout: BinaryIO | None, *, as_json: bool
 ) -> int:
-    # Loading runs the ledger's plugins; standard output is for the report, kept as
-    # `export` keeps it for the contracts.
-    with _stdout_kept() as stdout:
-        # One transaction for the whole call (decision D4, until the writer lock of #38):
-        # begun before the first staging read, committed once at the end. Whatever raises
-        # inside, the ledger that does not load included, leaves the store as it was.
-        with store.transaction():
-            # Before the ledger is loaded and any row is read: a store of another owned
-            # file is refused, and an unbound one is bound if the call commits.
-            store.bind_owned_file(config.owned)
-            coa, _ = _read_ledger(config.main, [source.account for source in config.sources])
-            outcomes = admission.admit_statements(store, config, coa, handed)
-        for outcome in outcomes:
-            if outcome.status == "rejected":
-                shown = (
-                    f"{outcome.reason} ({outcome.detail})" if outcome.detail else outcome.reason
-                )
-                _say(f"error: file {outcome.position}: rejected: {shown}\n", sys.stderr)
-        if as_json:
-            report = json.dumps([_describe(o) for o in outcomes], ensure_ascii=True) + "\n"
-        else:
-            report = "".join(
-                f"file {o.position}: {o.status}\n" for o in outcomes if o.status != "rejected"
-            )
-        if report:
-            # The decisions are committed: a report that cannot be written is said on
-            # standard error, and the exit code still tells what admission did.
-            _write(report, stdout)
+    """Say what admission decided for each file, and return the exit code."""
+    for outcome in outcomes:
+        if outcome.status == "rejected":
+            shown = f"{outcome.reason} ({outcome.detail})" if outcome.detail else outcome.reason
+            _say(f"error: file {outcome.position}: rejected: {shown}\n", sys.stderr)
+    if as_json:
+        report = json.dumps([_describe(o) for o in outcomes], ensure_ascii=True) + "\n"
+    else:
+        report = "".join(
+            f"file {o.position}: {o.status}\n" for o in outcomes if o.status != "rejected"
+        )
+    if report:
+        # The decisions are committed: a report that cannot be written is said on
+        # standard error, and the exit code still tells what admission did.
+        _write(report, stdout)
     return _EXIT_REJECTED if any(o.status == "rejected" for o in outcomes) else 0
 
 
@@ -793,7 +829,8 @@ def _stdout_kept() -> Iterator[BinaryIO | None]:
     descriptor, an exit handler, C's stdio), goes to standard error. Putting it back
     would let through what is written out after that. If standard error is closed
     (``2>&-``, as cron or a supervisor can start a command), descriptor 1 is pointed
-    at :data:`os.devnull` instead.
+    at :data:`os.devnull` instead. If descriptor 1 itself is closed (``>&-``), it is opened
+    first (:func:`_open_descriptor_1`) and then pointed there like any other.
 
     Yields where that output goes instead. If ``sys.stdout`` writes to descriptor 1, as
     in the installed command, it is a copy of the descriptor taken before, at 3 or
@@ -804,13 +841,14 @@ def _stdout_kept() -> Iterator[BinaryIO | None]:
     _flush(sys.stdout, sys.__stdout__)  # what was written before still goes out
     kept: BinaryIO | None
     try:
+        _open_descriptor_1()
         # Not at the lowest free descriptor, as os.dup takes it: with standard error
         # closed that is 2, which descriptor 1 would then be pointed at. Like os.dup's,
         # the copy is not inherited by a program a plugin starts.
         copy = fcntl.fcntl(1, fcntl.F_DUPFD_CLOEXEC, 3)
         kept = open(copy, "wb", buffering=0)  # noqa: SIM115 - closed below
     except OSError:
-        kept = None  # descriptor 1 is closed: what is written to it goes nowhere
+        kept = None  # no free descriptor, or 1 is a directory: it stays where it is
     try:
         if kept is not None:
             _descriptor_1_aside()
@@ -819,6 +857,24 @@ def _stdout_kept() -> Iterator[BinaryIO | None]:
         _flush(sys.__stdout__)  # what a plugin left in its buffer, aside with the rest
         if kept is not None:
             kept.close()
+
+
+def _open_descriptor_1() -> None:
+    """Open descriptor 1 if it is closed, so that no file opened later takes its place: a
+    library an import leaves open, or a plugin's own file, which would get what the plugin
+    writes to standard output, or refuse it and so fail the load.
+
+    It is opened on :data:`os.devnull` for reading only: the output asked for still cannot
+    be written, and that is still reported.
+    """
+    try:
+        fcntl.fcntl(1, fcntl.F_GETFD)
+    except OSError:  # EBADF: closed
+        # At the lowest free descriptor: 1 itself, or 0 if standard input is closed too.
+        devnull = os.open(os.devnull, os.O_RDONLY)
+        if devnull != 1:
+            os.dup2(devnull, 1)
+            os.close(devnull)
 
 
 def _descriptor_1_aside() -> None:
@@ -915,10 +971,11 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 - one per c
     standard output.
     """
     try:
-        # The trial tooling loads numpy and scikit-learn. With standard error closed
-        # (`2>&-`) that import leaves a library open at descriptor 2, which `_stdout_kept`
-        # would take for standard error: so only a `trial` call imports it, and `export`
-        # and `propose` stay as they were.
+        # The trial tooling, the rule engine and the classification of `propose` load numpy
+        # and scikit-learn. With standard error closed (`2>&-`) that import leaves a
+        # library open at descriptor 2, which `_stdout_kept` would take for standard
+        # error: so none of them is imported here. `propose` imports its own once
+        # `_stdout_kept` has been entered.
         words = sys.argv[1:] if argv is None else list(argv)
         args = _parser(trial_options=words[:1] == ["trial"]).parse_args(argv)
         if args.command == "propose":
