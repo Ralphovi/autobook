@@ -776,6 +776,71 @@ def test_a_knn_result_with_an_unusable_account_queues_the_row(
     assert_queued(result, code)
 
 
+@pytest.mark.parametrize(("destination", "row_options", "code"), UNUSABLE)
+def test_a_destination_its_currency_rules_out_is_told(
+    tmp_path: Path, destination: tuple[str, ...], row_options: dict[str, Any], code: str
+) -> None:
+    """The FX-leg gate looks at it, and at the other part of a split whatever rules this one
+    out. It leaves an account that no currency would open to the row as it is."""
+    told = rules_module().Discarded if code == "currency-not-allowed" else lambda *_: None
+    first = JEDE if "currency" in row_options else HAFTPFLICHT
+    rules = load(
+        tmp_path,
+        rule("memo", pattern=MARKET_PATTERN, target=destination),
+        split_rule("bundle", (first, 100), (destination, None)),
+    )
+
+    by_rule = classify(line(MARKET, **row_options), rules)
+    by_split = classify(line("X", creditor_id=CREDITOR, **row_options), rules)
+    by_knn = classify(line("X", **row_options), rules, knn=accepted(destination))
+
+    parts = ((GIRO, -4000), (first, 100), (destination, 3900))
+    postings = tuple(rules_module().Posting(*part) for part in parts)
+    barred = frozenset() if code == "currency-not-allowed" else frozenset({destination})
+    assert by_rule.discarded == told(destination, (), "rule", "memo", True)
+    assert by_split.discarded == rules_module().Discarded(
+        None, postings, "rule", "bundle", True, barred
+    )
+    assert by_knn.discarded == told(destination, (), "knn", None, False)
+
+
+@pytest.mark.parametrize(
+    ("first", "rest", "code", "barred"),
+    [
+        (NUR_USD, SPAETER, "currency-not-allowed", {SPAETER}),
+        (SPAETER, NUR_USD, "account-not-open", {SPAETER}),
+        (SPAETER, GIRO, "account-not-open", None),
+    ],
+)
+def test_a_split_is_told_unless_every_part_is_barred(
+    tmp_path: Path,
+    first: tuple[str, ...],
+    rest: tuple[str, ...],
+    code: str,
+    barred: set[tuple[str, ...]] | None,
+) -> None:
+    """The first unusable part gives the reason, whatever is told."""
+    rules = load(tmp_path, split_rule("bundle", (first, 100), (rest, None)))
+    result = classify(line("X", creditor_id=CREDITOR), rules)
+    assert_queued(result, code, "bundle")
+    told = result.discarded
+    assert (told is None) if barred is None else (told.barred == barred)
+
+
+@pytest.mark.parametrize("extra", [[], ["auto = false"]])
+@pytest.mark.parametrize("not_auto", [set(), {"memo"}])
+@pytest.mark.parametrize("flags", [[], ["ZETA"]])
+def test_a_discarded_destination_says_whether_a_rule_decided_it(
+    tmp_path: Path, extra: list[str], not_auto: set[str], flags: list[str]
+) -> None:
+    table = rule("memo", pattern=MARKET_PATTERN, target=NUR_USD, extra=extra)
+
+    result = classify(line(MARKET), load(tmp_path, table, flags=flags), not_auto=not_auto)
+
+    guess = bool(extra or not_auto or flags)
+    assert (result.discarded.pre_markable, result.pre_markable) == (not guess, False)
+
+
 @pytest.mark.parametrize(
     ("destination", "date"),
     [
@@ -1273,6 +1338,15 @@ def test_nothing_personal_is_in_a_repr(tmp_path: Path) -> None:
 
     for private in (CREDITOR, "GEHEIM", "Versicherung", "Aktiva", "REWE", "4000", "1250"):
         assert private not in shown
+
+    split = classify(line("VERSICHERUNG", creditor_id=CREDITOR, currency="CHF"), rules)
+    table = rule("memo", pattern=MARKET_PATTERN, target=NUR_USD)
+    single = classify(line(MARKET), load(tmp_path, table))
+    assert split.discarded.postings
+    assert single.discarded.account
+    shown = repr(split) + repr(single)
+    assert shown.count("Discarded(") == 2
+    assert not any(private in shown for private in ("Versicherung", "Aktiva", "1250", "Nur"))
 
 
 # --- (9) the file is private ----------------------------------------------------------
