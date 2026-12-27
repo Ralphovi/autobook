@@ -14,7 +14,7 @@ integer ``version``; a reader accepts only a name and version it knows::
 
     {"contract": "corpus", "version": 1, "rows": [...]}
     {"contract": "coa", "version": 2, "accounts": [...]}
-    {"contract": "existing", "version": 3, "root_names": {...}, "files": [...], ...}
+    {"contract": "existing", "version": 4, "root_names": {...}, "files": [...], ...}
 
 Three rules hold for every contract. ``parse_*`` rejects a document that breaks
 one with :class:`ContractError`, and so does building a contract object directly,
@@ -45,7 +45,7 @@ import decimal
 import json
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Final, Literal, NoReturn, TypeVar, get_args
@@ -77,6 +77,7 @@ __all__ = [
     "ExistingRequest",
     "ExistingRootNames",
     "ExistingSearch",
+    "InTransit",
     "InvalidBookmark",
     "NetMovement",
     "Occurrence",
@@ -92,9 +93,11 @@ __all__ = [
     "corpus_from_json",
     "corpus_to_json",
     "decimal_cents",
+    "exact_sum",
     "existing_from_json",
     "existing_to_json",
     "is_identity",
+    "occurrences",
     "parse_coa",
     "parse_corpus",
     "parse_existing",
@@ -111,8 +114,10 @@ COA_NAME: Final = "coa"
 COA_VERSION: Final = 2
 EXISTING_NAME: Final = "existing"
 # Version 2 added each candidate's trade_evidence flag and the settlement section;
-# version 3 added the bookmarks and the invalid bookmarks.
-EXISTING_VERSION: Final = 3
+# version 3 added the bookmarks and the invalid bookmarks; version 4 added the content
+# hash of each entry in ids, each occurrence's date and, per bookmark, what the load
+# holds of its reconciled period.
+EXISTING_VERSION: Final = 4
 
 # An ``autobook-id`` of this form is Autobook's; any other value belongs to the
 # user. Match it with ``fullmatch``.
@@ -132,6 +137,24 @@ _SEARCH_LIMIT: Final = 2**63
 _DECIMAL_TEXT: Final = re.compile(r"-?[0-9]+(\.[0-9]+)?(E[+-][0-9]+)?")
 # Only its traps matter: building a Decimal from text never rounds.
 _TEXT_CONTEXT: Final = decimal.Context(traps=[decimal.InvalidOperation])
+
+# Net movements are summed exactly, whatever the caller's decimal context: Inexact
+# and Rounded are trapped, so a sum is exact or an error, never a rounded value. The
+# precision is finite, so one addition never takes more than 100 digits of memory,
+# whatever exponent a number has (a plugin can give 0E-10000000000); a statement
+# amount, up to 2**63 cents, takes 21. exact_sum keeps zeros and numbers that cancel
+# out away from it. Every setting is given: decimal.Context takes any it is not given
+# from the process's mutable DefaultContext.
+_SUM_CONTEXT: Final = decimal.Context(
+    prec=100,
+    rounding=decimal.ROUND_HALF_EVEN,
+    Emin=decimal.MIN_EMIN,
+    Emax=decimal.MAX_EMAX,
+    capitals=1,
+    clamp=0,
+    flags=[],
+    traps=[decimal.Inexact, decimal.Rounded, decimal.InvalidOperation, decimal.Overflow],
+)
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
 
 # Direction of the money relative to ``source_account``: "out" leaves it (a
@@ -423,6 +446,14 @@ class ExistingEntry:
         """Whether a posting moves ``account``, even if the postings net to zero."""
         return any(posting.account == account and posting.moves for posting in self.postings)
 
+    def posted(self, account: tuple[str, ...], currency: str) -> list[Decimal]:
+        """The numbers it posts to ``account`` in ``currency``, in posting order."""
+        return [
+            Decimal(posting.units.number)
+            for posting in self.postings
+            if (posting.account, posting.units.currency) == (account, currency)
+        ]
+
 
 @dataclass(frozen=True)
 class NetMovement:
@@ -457,12 +488,16 @@ class ExistingId:
     file: str | None
     line: int | None
     count: int
+    # As the reader computed it. It is not computed again here: it covers each account
+    # as the ledger writes it, and nothing here joins a path.
+    content_hash: str
     entry: ExistingEntry
 
     def __post_init__(self) -> None:
         _proposal_id(self.autobook_id, "autobook_id")
         _position(self.file, self.line)
         _integer(self.count, "count", minimum=1)
+        _digest(self.content_hash, "content_hash")
         _instance(self.entry, "entry", ExistingEntry)
 
 
@@ -528,11 +563,13 @@ class Occurrence:
     autobook_id: str
     review_fingerprint: str
     count: int
+    date: datetime.date  # of this copy
 
     def __post_init__(self) -> None:
         _proposal_id(self.autobook_id, "autobook_id")
         _digest(self.review_fingerprint, "review_fingerprint")
         _integer(self.count, "count", minimum=1)
+        _plain_date(self.date, "date")
 
 
 @dataclass(frozen=True)
@@ -543,6 +580,31 @@ class ScreenResult:
     def __post_init__(self) -> None:
         _instance(self.window, "window", ScreenWindow)
         _items(self.occurrences, "occurrences", Occurrence)
+
+
+def occurrences(ids: Iterable[ExistingId], window: ScreenWindow) -> tuple[Occurrence, ...]:
+    """The entries of ``ids`` that ``window`` holds, in their order: each one dated in it
+    whose net movement in its account and currency is not zero and has its sign.
+
+    The reader answers a window with this, and :class:`ExistingContract` takes no other
+    answer. Raises what :func:`exact_sum` raises.
+    """
+    found = []
+    for listed in ids:
+        if not window.date_from <= listed.entry.date <= window.date_to:
+            continue
+        moved = exact_sum(listed.entry.posted(window.account, window.currency))
+        if moved == 0 or (moved < 0) != (window.sign == "debit"):
+            continue
+        found.append(
+            Occurrence(
+                autobook_id=listed.autobook_id,
+                review_fingerprint=listed.content_hash,
+                count=listed.count,
+                date=listed.entry.date,
+            )
+        )
+    return tuple(found)
 
 
 @dataclass(frozen=True)
@@ -588,6 +650,26 @@ class ExistingFile:
 
 
 @dataclass(frozen=True)
+class InTransit:
+    """What the load holds of one identity that a bookmark names as in transit."""
+
+    identity: str
+    # How many entries carry it: as their ``autobook-id`` or as their content hash.
+    count: int
+    # What those entries move in the bookmark's account and currency, summed; None where
+    # that cannot be given exactly in whole cents. An entry that an earlier identity of
+    # the list names too is summed there only.
+    moved_cents: int | None
+
+    def __post_init__(self) -> None:
+        if not is_identity(_text(self.identity, "identity")):
+            _fail("identity", f"not a canonical identity: {self.identity!r}")
+        _integer(self.count, "count", minimum=0)
+        if self.moved_cents is not None:
+            _integer(self.moved_cents, "moved_cents")
+
+
+@dataclass(frozen=True)
 class Bookmark:
     """A statement account reconciled with the bank through the end of ``through_date``.
 
@@ -596,6 +678,13 @@ class Bookmark:
     stated, and what the ledger held then, which differs by the postings in transit.
     ``in_transit`` holds their canonical identities as the directive writes them.
     ``file`` and ``line`` are as for :class:`ExistingId`.
+
+    The two ``loaded`` fields are not the directive's: they are what the load holds now,
+    by which a caller tells whether the reconciled period has changed.
+    ``loaded_balance_cents`` is the account's balance in the currency at the end of
+    ``through_date``, None where it cannot be given exactly in whole cents.
+    ``loaded_in_transit`` has one item for each identity of ``in_transit``, in its
+    order, or none where the reader gives no facts.
     """
 
     account: tuple[str, ...]
@@ -607,6 +696,8 @@ class Bookmark:
     statement_sha256: str
     file: str | None
     line: int | None
+    loaded_balance_cents: int | None
+    loaded_in_transit: tuple[InTransit, ...]
 
     def __post_init__(self) -> None:
         _account(self.account, "account")
@@ -620,6 +711,12 @@ class Bookmark:
                 _fail(f"in_transit[{i}]", f"not a canonical identity: {identity!r}")
         _digest(self.statement_sha256, "statement_sha256")
         _position(self.file, self.line)
+        if self.loaded_balance_cents is not None:
+            _integer(self.loaded_balance_cents, "loaded_balance_cents")
+        _items(self.loaded_in_transit, "loaded_in_transit", InTransit)
+        named = [held.identity for held in self.loaded_in_transit]
+        if named and named != list(dict.fromkeys(self.in_transit)):
+            _fail("loaded_in_transit", "does not list each identity of in_transit once")
 
 
 # Why a ``custom "autobook-reconciled"`` directive does not count (proposal 0005
@@ -659,7 +756,13 @@ class InvalidBookmark:
 
 @dataclass(frozen=True)
 class ExistingContract:
-    """What is already in the ledger, for one request."""
+    """What is already in the ledger, for one request.
+
+    ``screen`` and a bookmark's ``loaded_in_transit`` repeat facts of entries that other
+    sections carry in full, ``ids`` above all, and a document where these show otherwise
+    is refused. The transfer screen leaves an entry out on the strength of those facts,
+    so a wrong date, fingerprint, count or movement could book a transfer twice.
+    """
 
     root_names: ExistingRootNames
     files: tuple[ExistingFile, ...]
@@ -696,9 +799,9 @@ class ExistingContract:
             if found.count != counts[found.autobook_id]:
                 _fail(f"ids[{i}].count", "is not the number of entries listed with the ID")
         # A claim key that is an ID makes the candidate Autobook's entry, so it must
-        # be an entry ids lists under that ID; otherwise a hand-written entry could
-        # be given an ID it does not carry.
-        listed = {(found.autobook_id, found.entry) for found in self.ids}
+        # be an entry ids lists under that ID and hash; otherwise a hand-written entry
+        # could be given an ID it does not carry.
+        listed = {(found.autobook_id, found.content_hash, found.entry) for found in self.ids}
         carried = [
             (f"candidates[{i}].candidates[{j}]", candidate)
             for i, searched in enumerate(self.candidates)
@@ -710,12 +813,85 @@ class ExistingContract:
         ]
         for where, candidate in carried:
             key = candidate.claim_key
-            if key != candidate.content_hash and (key, candidate.entry) not in listed:
+            digest = candidate.content_hash
+            if key != digest and (key, digest, candidate.entry) not in listed:
                 _fail(f"{where}.claim_key", "is not the ID of an entry listed in ids")
-        for i, result in enumerate(self.screen):
-            for j, seen in enumerate(result.occurrences):
-                if seen.count != counts[seen.autobook_id]:
-                    _fail(f"screen[{i}].occurrences[{j}]", "its ID or count is not as in ids")
+        entry_of = _entry_of_each_hash(
+            [*((f"ids[{i}]", found) for i, found in enumerate(self.ids)), *carried]
+        )
+        try:
+            for i, result in enumerate(self.screen):
+                if result.occurrences != occurrences(self.ids, result.window):
+                    _fail(f"screen[{i}].occurrences", "not as in ids")
+            _in_transit_as_listed(self, entry_of)
+        except decimal.DecimalException:
+            # The reader fails a request that needs such a sum, or gives None for it.
+            _fail("ids", "a sum of postings needs more than 100 digits")
+
+
+def _entry_of_each_hash(
+    carried: Iterable[tuple[str, ExistingId | Candidate]],
+) -> dict[str, ExistingEntry]:
+    """The entry each content hash is of. The hash covers every field of an entry, so two
+    entries have the same one if they are alike, and only then; anything else is refused."""
+    entry_of: dict[str, ExistingEntry] = {}
+    hash_of: dict[ExistingEntry, str] = {}
+    for where, found in carried:
+        digest, entry = found.content_hash, found.entry
+        if entry_of.setdefault(digest, entry) != entry:
+            _fail(f"{where}.content_hash", "is that of an entry that differs from this one")
+        if hash_of.setdefault(entry, digest) != digest:
+            _fail(f"{where}.content_hash", "is not that of the same entry listed before")
+    return entry_of
+
+
+def _in_transit_as_listed(
+    existing: ExistingContract, entry_of: Mapping[str, ExistingEntry]
+) -> None:
+    """Refuse what ``loaded_in_transit`` says of an identity where the entries that the
+    document lists show otherwise.
+
+    ``ids`` lists every entry with an ``autobook-id``. A content hash can be on entries
+    without one too, which only a search or a window that found them lists; but entries
+    with one hash are alike, so any of them shows what each moves. A movement given as
+    None claims nothing.
+    """
+    without_id: Counter[str] = Counter()  # by content hash: the most that one result lists
+    for result in (
+        *(searched.candidates for searched in existing.candidates),
+        *(moved.entries for moved in existing.settlement),
+    ):
+        by_hand = [found.claim_key for found in result if found.claim_key == found.content_hash]
+        for digest, number in Counter(by_hand).items():
+            without_id[digest] = max(without_id[digest], number)
+    for i, mark in enumerate(existing.bookmarks):
+        summed: set[int] = set()  # the entries of ids that an earlier identity names
+        for j, held in enumerate(mark.loaded_in_transit):
+            where = f"bookmarks[{i}].loaded_in_transit[{j}]"
+            carriers = {
+                n
+                for n, found in enumerate(existing.ids)
+                if held.identity in (found.autobook_id, found.content_hash)
+            }
+            others = held.count - len(carriers)  # those without an ID
+            if others < without_id[held.identity] or (
+                others and PROPOSAL_ID.fullmatch(held.identity)
+            ):
+                _fail(f"{where}.count", "not as the entries listed show")
+            fresh = [existing.ids[n].entry for n in sorted(carriers - summed)]
+            summed |= carriers
+            if held.moved_cents is None or (others and held.identity not in entry_of):
+                continue
+            moved = exact_sum(
+                number
+                for entry in fresh
+                for number in entry.posted(mark.account, mark.currency)
+            )
+            if others:
+                each = exact_sum(entry_of[held.identity].posted(mark.account, mark.currency))
+                moved = exact_sum((moved, _SUM_CONTEXT.multiply(each, others)))
+            if moved != decimal_cents(held.moved_cents):
+                _fail(f"{where}.moved_cents", "not as the entries listed show")
 
 
 # --- validation helpers ------------------------------------------------------------
@@ -859,6 +1035,31 @@ def decimal_cents(cents: int) -> Decimal:
     """
     sign, digits, _ = Decimal(cents).as_tuple()
     return Decimal((sign, digits, -2))
+
+
+def exact_sum(numbers: Iterable[Decimal]) -> Decimal:
+    """The exact sum of ``numbers``, or an error from ``_SUM_CONTEXT``; never rounded.
+
+    A zero adds nothing, and nor do numbers that cancel out, but adding one at its
+    exponent can take more digits than any precision holds. So zeros are left out,
+    the numbers of each magnitude are added first, where numbers that cancel meet,
+    and the rest are added from the largest magnitude down, leaving out a part or a
+    partial sum that comes to zero. A sum of nothing but zeros is ``0``.
+    """
+    by_magnitude: dict[int, Decimal] = {}
+    for number in numbers:
+        if number:
+            # The exponent of its leading digit, which a number and its negation share
+            # however each is written: 1E+3, -1000 and -1000.00 all have 3.
+            key = number.adjusted()
+            found = by_magnitude.get(key)
+            by_magnitude[key] = number if found is None else _SUM_CONTEXT.add(found, number)
+    total = Decimal(0)
+    for key in sorted(by_magnitude, reverse=True):
+        part = by_magnitude[key]
+        if part:
+            total = _SUM_CONTEXT.add(total, part) if total else part
+    return total if total else Decimal(0)
 
 
 def _position(file: object, line: object) -> None:
@@ -1071,7 +1272,7 @@ _EXISTING_KEYS: Final = (
     "invalid_bookmarks",
 )
 _FILE_KEYS: Final = ("path", "sha256")
-_ID_KEYS: Final = ("autobook_id", "file", "line", "count", "entry")
+_ID_KEYS: Final = ("autobook_id", "file", "line", "count", "content_hash", "entry")
 _ENTRY_KEYS: Final = ("date", "flag", "payee", "narration", "tags", "links", "postings")
 _POSTING_KEYS: Final = ("account", "flag", "units", "cost", "price")
 _AMOUNT_KEYS: Final = ("number", "currency")
@@ -1087,7 +1288,7 @@ _CANDIDATE_KEYS: Final = (
 )
 _SEARCH_KEYS: Final = ("account", "currency", "amount_cents", "date_from", "date_to")
 _WINDOW_KEYS: Final = ("account", "currency", "sign", "date_from", "date_to")
-_OCCURRENCE_KEYS: Final = ("autobook_id", "review_fingerprint", "count")
+_OCCURRENCE_KEYS: Final = ("autobook_id", "review_fingerprint", "count", "date")
 _SETTLEMENT_WINDOW_KEYS: Final = ("account", "date_from", "date_to")
 _BOOKMARK_KEYS: Final = (
     "account",
@@ -1099,7 +1300,10 @@ _BOOKMARK_KEYS: Final = (
     "statement_sha256",
     "file",
     "line",
+    "loaded_balance_cents",
+    "loaded_in_transit",
 )
+_IN_TRANSIT_KEYS: Final = ("identity", "count", "moved_cents")
 _INVALID_BOOKMARK_KEYS: Final = ("file", "line", "reason")
 
 
@@ -1241,7 +1445,9 @@ def _parse_screen_result(raw: object, where: str) -> ScreenResult:
 
 
 def _parse_occurrence(raw: object, where: str) -> Occurrence:
-    return _build(where, Occurrence, **_mapping(raw, where, _OCCURRENCE_KEYS))
+    seen = _mapping(raw, where, _OCCURRENCE_KEYS)
+    date = _date(seen["date"], f"{where}.date")
+    return _build(where, Occurrence, **{**seen, "date": date})
 
 
 def _parse_settlement_result(raw: object, where: str) -> SettlementResult:
@@ -1272,8 +1478,15 @@ def _parse_bookmark(raw: object, where: str) -> Bookmark:
             "account": _components(mark["account"], f"{where}.account"),
             "through_date": _date(mark["through_date"], f"{where}.through_date"),
             "in_transit": tuple(_list(mark["in_transit"], f"{where}.in_transit")),
+            "loaded_in_transit": _each(
+                mark["loaded_in_transit"], f"{where}.loaded_in_transit", _parse_in_transit
+            ),
         },
     )
+
+
+def _parse_in_transit(raw: object, where: str) -> InTransit:
+    return _build(where, InTransit, **_mapping(raw, where, _IN_TRANSIT_KEYS))
 
 
 def _parse_invalid_bookmark(raw: object, where: str) -> InvalidBookmark:
@@ -1295,6 +1508,7 @@ def serialise_existing(existing: ExistingContract) -> dict[str, Any]:
                 "file": found.file,
                 "line": found.line,
                 "count": found.count,
+                "content_hash": found.content_hash,
                 "entry": _entry_document(found.entry),
             }
             for found in existing.ids
@@ -1326,6 +1540,7 @@ def serialise_existing(existing: ExistingContract) -> dict[str, Any]:
                         "autobook_id": seen.autobook_id,
                         "review_fingerprint": seen.review_fingerprint,
                         "count": seen.count,
+                        "date": seen.date.isoformat(),
                     }
                     for seen in result.occurrences
                 ],
@@ -1354,6 +1569,15 @@ def serialise_existing(existing: ExistingContract) -> dict[str, Any]:
                 "statement_sha256": mark.statement_sha256,
                 "file": mark.file,
                 "line": mark.line,
+                "loaded_balance_cents": mark.loaded_balance_cents,
+                "loaded_in_transit": [
+                    {
+                        "identity": held.identity,
+                        "count": held.count,
+                        "moved_cents": held.moved_cents,
+                    }
+                    for held in mark.loaded_in_transit
+                ],
             }
             for mark in existing.bookmarks
         ],
