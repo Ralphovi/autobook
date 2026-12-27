@@ -28,6 +28,14 @@ What is read so far::
     ids      = "synthesised"
     currencies = ["EUR"]
 
+    [knn]                                  # optional: the thresholds of the kNN tier
+    max_distance = …                       # 0 <= max_distance < 1
+    min_margin = …                         # 0 < min_margin <= 1
+
+``[knn]`` takes both keys or neither; without them ``propose`` builds no index and asks
+no kNN. There is no default and no recommended number: the values come from backtest
+evidence on the user's own history (``autobook trial backtest``).
+
 A key the file does not know, a duplicate source and a value of the wrong shape are
 :class:`ConfigError`. Its text names the section and position, and an unknown key's
 name; it never quotes a value, so an account ID in the file does not reach a log.
@@ -44,7 +52,15 @@ from typing import Any, Final, Literal
 
 from autobook.pipeline.statement_source import Identity
 
-__all__ = ["Config", "ConfigError", "Issuer", "Source", "default_path", "load"]
+__all__ = [
+    "Config",
+    "ConfigError",
+    "Issuer",
+    "KnnThresholds",
+    "Source",
+    "default_path",
+    "load",
+]
 
 _CURRENCY: Final = re.compile(r"[A-Z][A-Z0-9'._-]{0,23}")
 
@@ -52,7 +68,8 @@ _LEDGER_KEYS: Final = frozenset({"main", "owned"})
 _COMMON_KEYS: Final = frozenset({"account", "kind", "ids", "currencies", "periodless"})
 _BANK_KEYS: Final = frozenset({"bankid", "branchid", "acctid", "accttype"})
 _CARD_KEYS: Final = frozenset({"acctid", "issuer"})
-_TOP_KEYS: Final = frozenset({"ledger", "sources"})
+_TOP_KEYS: Final = frozenset({"ledger", "sources", "knn"})
+_KNN_KEYS: Final = frozenset({"max_distance", "min_margin"})
 _ISSUER_KEYS: Final = frozenset({"org", "fid"})
 
 
@@ -101,10 +118,20 @@ class Source:
 
 
 @dataclass(frozen=True)
+class KnnThresholds:
+    """The two gates of the kNN tier (:meth:`autobook.pipeline.classifier.KnnIndex.
+    build`), in the ranges it takes."""
+
+    max_distance: float  # 0 <= max_distance < 1
+    min_margin: float  # 0 < min_margin <= 1
+
+
+@dataclass(frozen=True)
 class Config:
     main: Path
     owned: Path
     sources: tuple[Source, ...]
+    knn: KnnThresholds | None = None  # None: no kNN
 
 
 def default_path() -> Path:
@@ -123,7 +150,8 @@ def load(path: Path | None = None) -> Config:
         raise ConfigError(
             f"cannot read the configuration: {exc.strerror or 'an I/O error'}"
         ) from None
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
+        # Not TOML, not UTF-8, a number longer than Python converts, or nested too deeply.
         raise ConfigError("the configuration is not valid TOML") from None
     return _config(raw, path.resolve().parent)
 
@@ -145,7 +173,31 @@ def _config(raw: dict[str, Any], base: Path) -> Config:
         raise ConfigError("[[sources]] must be a list of tables")
     sources = tuple(_source(entry, n) for n, entry in enumerate(entries, 1))
     _no_duplicates(sources)
-    return Config(main=paths["main"], owned=paths["owned"], sources=sources)
+    return Config(main=paths["main"], owned=paths["owned"], sources=sources, knn=_knn(raw))
+
+
+def _knn(raw: dict[str, Any]) -> KnnThresholds | None:
+    """The ``[knn]`` table's thresholds: both keys, or neither. A refusal names the key,
+    never the value. The ranges are checked here, before the ledger loads, as the index
+    checks them again when it is built."""
+    table = raw.get("knn", {})
+    if not isinstance(table, dict):
+        raise ConfigError("[knn] must be a table with max_distance and min_margin")
+    _no_unknown(table, _KNN_KEYS, "[knn]")
+    if not table:
+        return None
+    if set(table) != _KNN_KEYS:
+        raise ConfigError("[knn] needs max_distance and min_margin together, or neither")
+    for key in ("max_distance", "min_margin"):
+        # `type(...)`, not isinstance: true is an int in Python, and no threshold.
+        if type(table[key]) not in (int, float):
+            raise ConfigError(f"[knn]: {key} must be a number")
+    # NaN and the infinities fail these comparisons.
+    if not 0 <= table["max_distance"] < 1:
+        raise ConfigError("[knn]: max_distance must satisfy 0 <= max_distance < 1")
+    if not 0 < table["min_margin"] <= 1:
+        raise ConfigError("[knn]: min_margin must satisfy 0 < min_margin <= 1")
+    return KnnThresholds(float(table["max_distance"]), float(table["min_margin"]))
 
 
 def _source(entry: dict[str, Any], position: int) -> Source:
