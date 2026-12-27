@@ -1250,8 +1250,8 @@ builder reports conflicts between any two tiers on historical rows.
   `classify(row, rules, coa, *, knn=None, clearing_accounts=None,
   not_auto=frozenset())` decides one row, and
   `conflict_report(rows, rules, *, clearing_accounts=None, knn=None)` counts
-  disagreements on history. Nothing writes the file yet, and `autobook propose` does not call
-  the engine yet.
+  disagreements on history. `autobook rules accept` appends to the file, and `autobook
+  propose` calls the engine for the pending rows (*Disposition*, *As built*).
   - *File.* TOML, `$XDG_CONFIG_HOME/autobook/rules.toml`
     (`~/.config/autobook/rules.toml` without it). It must be a regular file of
     the user with no permission for group or others; anything else is refused
@@ -1528,6 +1528,55 @@ statement cannot complete until the user corrects the ledger. After
 completion, an edit is the user's, and `autobook status` reports that the
 reconciled period changed (proposal 0005 §8.2).
 
+**As built (#319).** `pipeline/disposition.py` classifies the pending rows, and
+`autobook propose` runs it on every call, after admission, in the same transaction and on
+the same ledger load: every `pending` row, of this call's statements or an earlier one's,
+but a row whose `match_source` is `chosen` or `rebound`. No other row is touched, and no
+decision column (`approved_account`, `approved_splits`, `human_correction`) is written.
+
+- **Inputs, read before the staging store is opened and the ledger loads.** The rules file
+  at its default path (none there means no rules) and the normaliser profiles. One that is
+  there and is not accepted is exit 2, with the store untouched: an older one is not
+  upgraded, and a missing one is not made. A refused rules file is told in the
+  engine's own words, which quote no pattern, account or amount; for a refused profile
+  the normaliser's words, which can quote paths and patterns, are not passed on.
+- **The cascade.** Each row goes through `rules.classify` with its kNN result and, as
+  `not_auto`, the stale rules of the store (`rule_staleness.stale_from`). The kNN index is
+  built only where the configuration sets `[knn]` (ch.8 section 8.8), from the `corpus`
+  and `decide.corrected_rows`, under one normaliser version; a row is queried as of its
+  own post date. One destination gives `create`; a split rule gives `create_split`, with
+  the destination postings, not the source posting, in `proposed_splits`. A queued result
+  gives `queue`, its `queue_reason` the engine's code, followed where rules are involved
+  by `: ` and their IDs (`rules-disagree: a, b`). `confidence` is the kNN's vote share,
+  and NULL for a rule. `pre_markable` has no column: the stale set, a rule's `auto` and the
+  ambiguity flag of a row that is proposed are not recorded, and take effect once
+  pre-marking is built (#46).
+- **Holds** replace the disposition and the reason and keep the proposal. The first that
+  applies counts. (1) The source account is not configured, though staging holds admitted
+  statements for it: "the source account is not configured". A proposal such a row already
+  has is left as it is, since the ledger is read for the configured sources only. (2) The
+  source account has more than one currency: "the source account has more than one
+  currency", a trade line included. (3) A trade line is queued by the engine,
+  `no-clearing-account`, as no clearing account can be configured before #127. (4) A row
+  the engine decided posts into another source account, configured or known from staging,
+  whose currencies are not exactly the line's: "account has more than one currency", or,
+  for one other currency, "account has another currency". An account's currencies are the
+  union of its configured list and every currency staging holds for it from admitted
+  statements (declared, balance and line currencies; proposal 0005 §7). These are not the
+  FX-leg gate, which makes such rows `out_of_scope` (#128).
+- **Revisions.** A change of `disposition`, `queue_reason`, `proposed_account`,
+  `proposed_splits`, `method` or `rule_id`, NULL included, raises the row's `revision`, so
+  a review written before it cannot approve the row. A change of `confidence` or of a
+  version alone is written without one. A run with nothing changed changes no proposal.
+- **Versions.** `normaliser_version` is `Normaliser.version`. `classifier_version` is
+  `<n>-<12 hex digits>`: `n` is `CLASSIFIER_VERSION`, raised when the code changes what is
+  decided, and the digits are of a SHA-256 over the rules file's bytes and the kNN
+  settings, the half-life included.
+
+Not built: the ledger search, the transfer pairing and the screen (#232), so until then a
+line the ledger already holds, and either side of a transfer, can be proposed as a
+`create`; the LLM tail (#45); `out_of_scope` (#128); payment providers (#233).
+
 ### Batch gate
 
 Decides whether anything is written at all: coverage below a rolling baseline,
@@ -1585,10 +1634,11 @@ it cannot show, with a message that quotes nothing of a row but its proposal ID,
 has one. `version_tuple` is NULL: no version gate exists yet (#46, which must treat such a
 review as stale).
 
-Nothing writes a classification, a match or a gate result to staging yet, so **every
-row the command shows is `?`**, with `(none)` as its account and no candidate line. The
-renderer covers candidate lines, no-create, orphaned, rejected, trade and split rows; the
-command cannot feed it those yet. A row dispositioned `out_of_scope`
+`propose` writes a classification to staging (*Disposition*), but nothing writes a match or
+a gate result yet, so **every row the command shows is `?`**, with its proposed account,
+`(split)` with its postings, or `(none)`, and no candidate line. The renderer covers
+candidate lines, no-create, orphaned, rejected, trade and split rows; of these the command
+can feed it split rows only. A row dispositioned `out_of_scope`
 is not listed, although the review-file specification shows one for `m`: staging holds no
 gate result, no kind of no-create row and no number of currencies to show it with (#128).
 
@@ -1698,11 +1748,11 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
   match it replaced.
 - `proposals.proposed_splits` and `approved_splits` hold the destination postings of a
   split, `[{"account": […], "amount_cents": 1250}, …]`, with the ledger's sign, in the
-  row's currency. `review-file` shows a split stored in this form. Nothing writes
-  `proposed_splits` yet.
+  row's currency. `review-file` shows a split stored in this form. `propose` writes
+  `proposed_splits` for a line a split rule decides.
 - `decide.corrected_rows` gives the `approved` and `applied` rows whose saved destination
   is not the proposed one as kNN index rows with provenance `corrected`. A split has no
-  one destination and gives none. Nothing feeds an index with them yet.
+  one destination and gives none. `propose` adds them to its kNN index (*Disposition*).
 
 **What `decide` does not do yet.**
 
@@ -1752,8 +1802,8 @@ Built so far: the backtest, with rule mining (`autobook.pipeline.mining`, build 
 `python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6), and the rule
 miner's candidate file with `autobook trial mine` and `autobook rules accept`, which takes
 that file back, and the stale mined rules with their re-acceptance (#243; below).
-`rules cluster` and `rules test`, the stale set's use by `propose` (#232) and LLM-drafted
-candidates (#45) are not built.
+`rules cluster` and `rules test` and LLM-drafted candidates (#45) are not built. `propose`
+passes the stale set to the engine, where it takes effect once pre-marking is built (#46).
 
 **Rule mining** (`mining.mine`, proposal 0004 §2 and §3 as amended by proposal 0005).
 A library function: it reads rows and writes nothing, and it never imports `gnucash` or
@@ -1857,8 +1907,10 @@ a refusal exits 2 with no `--out`.
   rule with a counted correction, whether or not the rules file holds the rule, and no
   acceptance of its flagged line lifts its suspension (below). The library function
   `stale_rules` returns the set, for `classify(..., not_auto=…)`: the rule still decides
-  the row, which is never pre-marked, and the rules file is not touched. No production
-  caller passes it until `propose` does (#232).
+  the row, which is never pre-marked, and the rules file is not touched. `propose` passes
+  the set (`stale_from`, over the store it has open); it changes only what may be
+  pre-marked, which staging does not hold, so it takes effect once pre-marking is built
+  (#46).
 - **A stale rule is offered again**, its line flagged `stale:N:C` (N its acceptance
   count, C its correction count, the count that only grows), also where its rules-file
   entry no longer matches the mined candidate, so that `rules accept` refuses it rather
@@ -2333,7 +2385,8 @@ document columns (`doc_id`, `doc_match`, `doc_candidates`), which come with prop
 linking. `proposals` has the primary key `(source_account, line_key)`, so a line cannot be
 staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the line facts,
 `name`, `raw_memo`, `status = pending`, `proposal_id` = `AB-` and a ULID made from the
-standard library, `revision` 0 and `ts`; no disposition yet) and `correction_holds` (its
+standard library, `revision` 0 and `ts`; then the classification of the pending rows and
+the `revision` it raises, *Disposition*) and `correction_holds` (its
 `hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
 same row). `review-file` writes one `reviews` row per run, and `decide` writes the decision
 columns of the listed `proposals` (*Review file*, above), and counts in `rule_corrections`
@@ -2618,12 +2671,15 @@ autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -
     [--json] FILE…
 ```
 
-It reads the configuration (`$XDG_CONFIG_HOME/autobook/config.toml`, or `--config`), opens
-the staging store (`$XDG_DATA_HOME/autobook/staging.sqlite3`), checks that the store
-belongs to the configuration's owned file, binding one that is unbound (*One store per
-owned file*), loads the ledger the configuration names through the reader as `export` does
-(for the `coa`), and admits each `FILE` as *Admission and dedup* describes. It writes
-staging only: never the ledger. It starts no editor or other program.
+It reads the configuration (`$XDG_CONFIG_HOME/autobook/config.toml`, or `--config`), the
+rules file and the normaliser profiles, opens the staging store
+(`$XDG_DATA_HOME/autobook/staging.sqlite3`), checks that the store belongs to the
+configuration's owned file, binding one that is unbound (*One store per owned file*),
+loads the ledger the configuration names through the reader as `export` does (for the
+`coa` and the `corpus`), admits each `FILE` as *Admission and dedup* describes, and
+classifies every pending row through the rules file and then kNN (*Disposition*), all in
+one transaction. It writes staging only: never the ledger. It starts no editor or other
+program.
 
 - `--producer FILE STRING` attaches a producer string to the `FILE` argument of the same path
   string, and `--originals-from -` reads the original checksums from standard input as
@@ -2644,16 +2700,18 @@ staging only: never the ledger. It starts no editor or other program.
   reason}`.
 - Standard output is kept for that report as `export` keeps it for the contracts (below):
   what the ledger's plugins write to it, while the ledger loads or as the process ends,
-  goes to standard error. A report that cannot be written (a full disk, a closed pipe) is
-  said on standard error; the decisions were committed before it, so the exit code still
-  tells what admission did.
+  goes to standard error. A report that cannot be written (a full disk, a closed pipe, a
+  standard output closed from the start) is said on standard error; the decisions were
+  committed before it, so the exit code still tells what admission did.
 - **Exit codes:** 0 when nothing is rejected (a call whose files are all skipped included); 7
   when any statement is rejected, the others of the call proceeding and every decision
   committed once; 3 for a gate that refuses the run (a source's `periodless` setting that is
-  not the one its admitted statements record); 2 for a usage, configuration or store error,
-  a store that belongs to another owned file, and for a ledger that does not load
-  (provisional, above). In exit 2 the store's rows are left as they were (an older store may
-  already have been upgraded, *Staging store*). On a refused store nothing is printed on
+  not the one its admitted statements record); 2 for a usage, configuration or store error
+  (a rules file or normaliser profile that is not accepted included), a store that belongs
+  to another owned file, and for a ledger that does not load (provisional, above). In
+  exit 2 the store's rows are left as they were (an older store may already have been
+  upgraded, *Staging store*, but not where the configuration, the rules file or a profile
+  is refused). On a refused store nothing is printed on
   standard output, with `--json` too.
 
 ### `autobook export`
@@ -2695,7 +2753,9 @@ sub-exceptions and a syntax error's file and line. Text that only mentions a
 traceback is shown as it is. Ctrl-C ends the run with a one-line message, also
 when a plugin passes it on inside an exception group. Only a failure or an
 interrupt while the output is being written (a full disk, a closed pipe, Ctrl-C)
-can leave part of it behind.
+can leave part of it behind. With standard output closed from the start (`>&-`) the
+contracts cannot be written, which is a failure like any other; what the ledger's
+plugins write still goes to standard error.
 
 **Exit codes.**
 
