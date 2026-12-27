@@ -164,6 +164,7 @@ def test_a_hand_written_and_an_autobook_entry_are_both_candidates(tmp_path: Path
     assert by_hand.claim_key == by_hand.content_hash == hashes["von Hand"]
     assert booked.claim_key == ID_A
     assert booked.content_hash == hashes["gebucht"]
+    assert [found.content_hash for found in existing.ids] == [hashes["gebucht"]]
     for candidate in (by_hand, booked):
         assert candidate.review_fingerprint == candidate.content_hash
         assert movements(candidate) == {(GIRO, "EUR"): "-10.00", (FOOD, "EUR"): "10.00"}
@@ -499,7 +500,7 @@ def test_a_plugin_transaction_with_no_flag_or_narration_is_listed(
     (candidate,) = existing.candidates[0].candidates
     assert (candidate.claim_key, candidate.entry) == (ID_A, found.entry)
     assert existing.screen[0].occurrences == (
-        contracts.Occurrence(ID_A, candidate.content_hash, 1),
+        contracts.Occurrence(ID_A, candidate.content_hash, 1, datetime.date(2026, 3, 2)),
     )
     round_trips(existing)
     # The hash keeps each of the flag, payee and narration as its own field.
@@ -897,16 +898,17 @@ def test_the_screen_lists_autobooks_movements_at_any_amount(tmp_path: Path) -> N
     existing = ask(reading, search(-1000), windows=(screen("debit"), screen("credit")))
 
     debit, credit = existing.screen
-    copy = contracts.Occurrence(ID_A, hashes["Kopie"], 2)
+    first, second, last = (datetime.date(2026, 3, day) for day in (1, 2, 31))
+    copy = contracts.Occurrence(ID_A, hashes["Kopie"], 2, second)
     assert debit.occurrences == (
-        contracts.Occurrence(ID_D, hashes["erster"], 1),
+        contracts.Occurrence(ID_D, hashes["erster"], 1, first),
         copy,
         copy,
-        contracts.Occurrence(ID_B, hashes["irgendein Betrag"], 1),
-        contracts.Occurrence(ID_E, hashes["letzter"], 1),
+        contracts.Occurrence(ID_B, hashes["irgendein Betrag"], 1, second),
+        contracts.Occurrence(ID_E, hashes["letzter"], 1, last),
     )
     # ID_C is on four entries, so its count is ledger-wide, not the window's.
-    assert credit.occurrences == (contracts.Occurrence(ID_C, hashes["Eingang"], 4),)
+    assert credit.occurrences == (contracts.Occurrence(ID_C, hashes["Eingang"], 4, second),)
     round_trips(existing)
 
 
@@ -954,6 +956,62 @@ def full_document(tmp_path: Path) -> dict[str, Any]:
     return contracts.serialise_existing(existing)
 
 
+def test_an_entry_that_cannot_be_hashed_fails_no_bookmark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A listed hash has every entry hashed, and every answer carries the bookmarks.
+    listed = "0" * 64
+    reading = with_plugin(
+        tmp_path,
+        monkeypatch,
+        "autobook_test_existing_unhashable",
+        ("Aktiva:Girokonto", "-10.00"),
+        Leg("Ausgaben:Lebensmittel", "10.00", cost=UNBOOKED),
+        body='2026-03-31 custom "autobook-reconciled" Aktiva:Girokonto -10.00 EUR\n'
+        "  autobook-ledger-balance: -10.00 EUR\n"
+        f'  autobook-in-transit: "{listed}"\n'
+        f'  autobook-statement: "{"1" * 64}"\n',
+        autobook_id=None,
+    )
+
+    (mark,) = ask(reading).bookmarks
+
+    # Its units count: only the hash needs the cost.
+    assert mark.loaded_balance_cents == -1000
+    assert mark.loaded_in_transit == (contracts.InTransit(listed, 0, 0),)
+
+
+@pytest.mark.parametrize(
+    "numbers",
+    # The last two are whole cents, but their sum takes more than 100 digits.
+    [["1E+999999999"], ["1E-999999999"], ["0.001"], ["1E+200", "0.01"]],
+)
+def test_a_balance_that_cannot_be_given_in_cents_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, numbers: list[str]
+) -> None:
+    reading = with_plugin(
+        tmp_path,
+        monkeypatch,
+        "autobook_test_existing_balance",
+        *(
+            Leg(account, sign + number, automatic=True)
+            for number in numbers
+            for account, sign in (("Aktiva:Girokonto", ""), ("Ausgaben:Lebensmittel", "-"))
+        ),
+        body='2026-03-31 custom "autobook-reconciled" Aktiva:Girokonto 0.00 EUR\n'
+        "  autobook-ledger-balance: 0.00 EUR\n"
+        f'  autobook-in-transit: "{ID_A}"\n'
+        f'  autobook-statement: "{"1" * 64}"\n',
+        # Unconfirmed, so no corpus row: `corpus` converts to cents on its own.
+        flag="!",
+    )
+
+    (mark,) = ask(reading).bookmarks
+
+    assert mark.loaded_balance_cents is None
+    assert mark.loaded_in_transit == (contracts.InTransit(ID_A, 1, None),)
+
+
 def test_the_document_names_the_contract_and_its_version(tmp_path: Path) -> None:
     document = full_document(tmp_path)
 
@@ -997,6 +1055,17 @@ POSTING = (*CANDIDATE, "entry", "postings", 0)
         (("screen", 0, "window", "date_to"), "2026-02-01", "is before date_from"),
         (("screen", 0, "occurrences", 0, "autobook_id"), ID_B, "not as in ids"),
         (("screen", 0, "occurrences", 0, "count"), 2, "not as in ids"),
+        (("screen", 0, "occurrences", 0, "date"), "20260302", "expected YYYY-MM-DD"),
+        (("screen", 0, "occurrences", 0, "date"), "2026-03-01", "not as in ids"),
+        (("screen", 0, "occurrences", 0, "review_fingerprint"), "0" * 64, "not as in ids"),
+        (("screen", 0, "occurrences"), [], "not as in ids"),
+        (("ids", 0, "entry", "date"), "2026-03-01", "not the ID of an entry listed"),
+        (("ids", 0, "content_hash"), "0" * 64, "not the ID of an entry listed"),
+        (("ids", 0, "content_hash"), "0" * 63, "content_hash: "),
+        (("screen", 0, "window", "date_from"), "2026-03-03", "not as in ids"),
+        (("screen", 0, "window", "account"), ["Aktiva", "Tresor"], "not as in ids"),
+        (("screen", 0, "window", "currency"), "USD", "not as in ids"),
+        (("screen", 0, "window", "sign"), "credit", "not as in ids"),
         (("ids", 0, "count"), 2, "not the number of entries"),
         (("ids", 0, "autobook_id"), f"{ID_A}\n", "not an Autobook ID"),
         (("ids", 0, "surprise"), 1, "unknown field"),
@@ -1013,6 +1082,66 @@ def test_parse_refuses(
     target[path[-1]] = value
 
     with pytest.raises(contracts.ContractError, match=message):
+        contracts.parse_existing(document)
+
+
+def test_an_occurrence_may_not_stand_for_an_entry_another_one_has(tmp_path: Path) -> None:
+    # Each is that of an entry in ids, so only their number shows the wrong one.
+    body = entry(autobook_id=ID_A) + entry(autobook_id=ID_A, date="2026-03-20")
+    document = contracts.serialise_existing(
+        ask(clean(tmp_path, body), windows=(screen("debit"),))
+    )
+    first, second = document["screen"][0]["occurrences"]
+    assert (first["date"], second["date"]) == ("2026-03-02", "2026-03-20")
+    contracts.parse_existing(document)
+
+    second.update(first)
+
+    with pytest.raises(contracts.ContractError, match="occurrences: not as in ids"):
+        contracts.parse_existing(document)
+
+
+@pytest.mark.parametrize(
+    ("which", "digest", "message"),
+    [
+        (1, "the first's", "is that of an entry that differs from this one"),
+        (2, "0" * 64, "is not that of the same entry listed before"),
+    ],
+)
+def test_entries_have_one_content_hash_if_they_are_alike_and_only_then(
+    tmp_path: Path, which: int, digest: str, message: str
+) -> None:
+    body = (
+        entry(autobook_id=ID_A)
+        + entry(autobook_id=ID_B, narration="letzter")
+        + entry(autobook_id=ID_C)
+    )
+    document = contracts.serialise_existing(ask(clean(tmp_path, body)))
+    first, other, alike = (found["content_hash"] for found in document["ids"])
+    assert first == alike != other
+    contracts.parse_existing(document)
+
+    document["ids"][which]["content_hash"] = first if digest == "the first's" else digest
+
+    with pytest.raises(
+        contracts.ContractError, match=rf"ids\[{which}\]\.content_hash: {message}"
+    ):
+        contracts.parse_existing(document)
+
+
+def test_a_document_whose_postings_no_reader_can_sum_is_refused(tmp_path: Path) -> None:
+    body = (
+        f'2026-03-02 * "gebucht"\n  autobook-id: "{ID_A}"\n'
+        "  Aktiva:Girokonto  -10.00 EUR\n"
+        "  Aktiva:Girokonto  -5.00 EUR\n"
+        "  Ausgaben:Lebensmittel  15.00 EUR\n"
+    )
+    document = contracts.serialise_existing(
+        ask(clean(tmp_path, body), windows=(screen("debit"),))
+    )
+    document["ids"][0]["entry"]["postings"][0]["units"]["number"] = "-1E+200"
+
+    with pytest.raises(contracts.ContractError, match="needs more than 100 digits"):
         contracts.parse_existing(document)
 
 

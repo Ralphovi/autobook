@@ -407,25 +407,41 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     other asset or liability account the row posts into, unimported ones included, for
     entries with an `autobook-id` that move the account the same way, in the same currency,
     within ±5 days, at any amount. One found queues the row. It leaves out only an entry
-    created from a line of the searched account itself, and one that a validated claim of
-    that account and currency accounts for: an `applied` row's claim on the entry's current
-    fingerprint, while no other entry carries its ID. An ID that staging does not hold
-    counts as another account's, so it queues the row. An entry that an `unverified` row
-    claims queues it with the hard hold, marked in the result, a validated claim beside it
-    or not. A window the ledger contract does not answer is an error, not an empty result.
+    created from a line of the searched account itself, one that a validated claim of
+    that account and currency accounts for (an `applied` row's claim on the entry's current
+    fingerprint, while no other entry carries its ID), and one that the bookmark of that
+    account and currency accounts for (below). An ID that staging does not hold counts as
+    another account's, so it queues the row. An entry that an `unverified` row claims
+    queues it with the hard hold, marked in the result, whatever its date and a validated
+    claim beside it or not. A window the ledger contract does not answer is an error, not
+    an empty result.
     A queue reason is fixed text. A result holds the windows searched (account, currency,
-    sign and dates) and each entry's ID, fingerprint, count and hold mark; no memo, name or
-    amount.
+    sign and dates) and each entry's ID, fingerprint, count, date and hold mark; no memo,
+    name or amount.
   - Limits of the screen, which count once something acts on a result. It sees an entry
     only in the window and by its `autobook-id`: an edit that moves the entry out of the
     window, or takes its ID away, releases the finding and its hard hold (#302, #38). The
     entry of an account's own line is no finding in that account, by design, not even
     while its row is `unverified`. So where one side of a transfer was booked as something
     else (as income, say), the screen does not find it for the other side.
-    It does not read the account's bookmark, so an entry that is already reconciled still
-    queues a row. Nothing writes the fingerprint a validated claim needs yet (#38), so until
-    then no claim hides an entry. The mark of a hard hold refuses nothing by itself:
-    refusing the approval is not built (#299, #38).
+    The bookmark of the searched account and currency leaves out an entry dated on or
+    before it, unless the bookmark names it as in transit, by its `autobook-id` or its
+    content hash, or the reconciled period has changed: the ledger's balance at the end of
+    its date is not the one it records, an identity in transit is not on exactly one entry,
+    that balance less what these entries move is not the bank's, or staging holds a line of
+    the account and currency up to that day that is not `applied`. It fails closed: without
+    a valid bookmark, or where a fact is missing, the entry counts. The ledger contract is
+    refused where what it says of an entry the screen found, or of one in transit, is not
+    what the entries it lists show: a wrong date, say, could put an entry before the
+    bookmark. The rest is the reader's word: which entries have an `autobook-id`, each
+    entry's content hash, the ledger's balance, and an entry in transit that the contract
+    does not list. The directive is believed as written, and nothing writes one yet
+    (#274): one whose balances agree with the ledger, but that leaves a counterpart
+    posting off its list, hides that entry. Later changes to the period that leave the
+    balance as it was are not seen either, and can hide an entry: amounts that cancel out,
+    or a `pad` that makes up for an added entry. Nothing writes the fingerprint a
+    validated claim needs yet (#38), so until then no claim hides an entry. The mark of a
+    hard hold refuses nothing by itself: refusing the approval is not built (#299, #38).
   - Designed only: apply's second check (§10.3 step 3, #38), which runs the screen again
     and there also covers what the batch's other rows would write (§18.1).
 - **Bill matcher** (`pipeline/bill_matcher`, built; its one caller is the linkage
