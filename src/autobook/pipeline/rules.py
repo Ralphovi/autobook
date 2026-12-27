@@ -613,6 +613,21 @@ class QueueReason:
 
 
 @dataclass(frozen=True)
+class Discarded:
+    """What a row queued for an unusable destination would have been booked to: evidence for
+    the FX-leg gate, never a proposal. Its fields are those a decided :class:`Classification`
+    would have had, and ``barred``: the accounts of a split that no currency would make a
+    destination, one that is not open for example. The gate has nothing to say of these."""
+
+    account: _Account | None = field(repr=False)
+    postings: tuple[Posting, ...] = field(default=(), repr=False)
+    method: Method | None = None
+    rule_id: str | None = None
+    pre_markable: bool = False
+    barred: frozenset[_Account] = field(default=frozenset(), repr=False)
+
+
+@dataclass(frozen=True)
 class Classification:
     """What the engine says about one row.
 
@@ -623,6 +638,8 @@ class Classification:
     ``queue_reason``. ``pre_markable`` says whether the cascade allows the row to be
     pre-marked ``a``; the later checks (matching, the batch gate) can still hold it back.
     ``trade_line`` says a trade rule matched, whether or not the row is queued.
+    ``discarded`` is set where the row is queued for an unusable destination, unless no
+    currency would make any of its destinations usable.
     """
 
     account: _Account | None = field(default=None, repr=False)
@@ -632,6 +649,7 @@ class Classification:
     pre_markable: bool = False
     trade_line: bool = False
     queue_reason: QueueReason | None = None
+    discarded: Discarded | None = None
 
     @property
     def queued(self) -> bool:
@@ -683,7 +701,10 @@ def classify(
     if knn is not None and knn.accepted and knn.account is not None:
         problem = _unusable(knn.account, row, accounts, reserved)
         if problem is not None:
-            return _queued(problem)
+            discarded = None
+            if problem == "currency-not-allowed":
+                discarded = Discarded(account=knn.account, method="knn")
+            return _queued(problem, discarded=discarded)
         return Classification(account=knn.account, method="knn", pre_markable=not flagged)
     # Tier 6, the LLM, is not built.
     return _queued("ambiguity-flag" if flagged else "no-match")
@@ -722,9 +743,14 @@ def _auto(rules: Iterable[Rule], not_auto: Set[str]) -> bool:
 
 
 def _queued(
-    code: QueueCode, rule_ids: tuple[str, ...] = (), *, trade_line: bool = False
+    code: QueueCode,
+    rule_ids: tuple[str, ...] = (),
+    *,
+    trade_line: bool = False,
+    discarded: Discarded | None = None,
 ) -> Classification:
-    return Classification(trade_line=trade_line, queue_reason=QueueReason(code, rule_ids))
+    reason = QueueReason(code, rule_ids)
+    return Classification(trade_line=trade_line, queue_reason=reason, discarded=discarded)
 
 
 def _unusable(
@@ -774,16 +800,23 @@ def _by_rules(
             return _queued("split-mismatch", _ids(deciding))
         postings = split
         destinations = [part.account for part in rule.splits]
-    for destination in destinations:
-        problem = _unusable(destination, row, accounts, reserved)
-        if problem is not None:
-            return _queued(problem, _ids(deciding))
+    pre_markable = not flagged and _auto(deciding, not_auto)
+    problems = {d: _unusable(d, row, accounts, reserved) for d in destinations}
+    problem = next((found for found in problems.values() if found is not None), None)
+    if problem is not None:
+        barred = frozenset(
+            d for d, found in problems.items() if found not in (None, "currency-not-allowed")
+        )
+        discarded = None
+        if barred != problems.keys():
+            discarded = Discarded(rule.target, postings, "rule", rule.id, pre_markable, barred)
+        return _queued(problem, _ids(deciding), discarded=discarded)
     return Classification(
         account=rule.target,
         postings=postings,
         method="rule",
         rule_id=rule.id,
-        pre_markable=not flagged and _auto(deciding, not_auto),
+        pre_markable=pre_markable,
     )
 
 
