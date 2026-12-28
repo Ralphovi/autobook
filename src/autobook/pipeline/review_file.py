@@ -7,8 +7,9 @@ Design: `docs/design/architecture/05-building-block-view.md` (*Review file*), pr
 :func:`write_review_file` is the renderer: typed review rows in; the file and the review
 record it implies out. It reads nothing and is deterministic. :func:`review_pending`
 feeds it what staging holds today and records the review; ``autobook review-file`` runs
-it. Nothing writes a gate result to staging yet, and correlation is not built, so every
-row the command shows is ``?``.
+it. Nothing writes a gate result to staging yet, so every row the command shows is ``?``.
+A row the ledger search matched has a comment that says so; its candidate line is not
+shown yet (#299).
 
 Pipeline module: must never import `beancount`.
 """
@@ -86,6 +87,11 @@ _NO_ACCOUNT: Final = "(none)"
 _SPLIT: Final = "(split)"
 _ORPHANED: Final = "(orphaned match)"
 _PLACEHOLDERS: Final = frozenset({_NO_ACCOUNT, _SPLIT, _ORPHANED})
+
+# The comment of a matched row: fixed text, naming no entry.
+_IN_LEDGER: Final = (
+    "already in the ledger: typing an account and marking it a would book it twice"
+)
 
 
 # --- the typed rows ----------------------------------------------------------------------
@@ -229,6 +235,8 @@ class ReviewRow:
     deferring_evidence: bool = False  # settlement evidence defers a balance assertion
     doc_id: int | None = None  # the document-hint line: an ID or a count, never content
     doc_count: int | None = None
+    # A match is recorded in staging, and no candidate line shows it (#299).
+    in_ledger: bool = False
 
     def __post_init__(self) -> None:
         if not _PROPOSAL_ID.fullmatch(self.proposal_id):
@@ -504,6 +512,8 @@ def _comments(row: ReviewRow, offer: Offer, held: dict[str, object] | None) -> l
         notes.append("; ".join(hints))
     if row.queue_reason is not None:
         notes.append(f"queued: {_shown(row.queue_reason)}")
+    # deferred: #299 - interim, until the candidate line shows the entry.
+    notes.extend([_IN_LEDGER] if row.in_ledger else [])
     if row.clearing_destination is not None:
         notes.append("trade line: the clearing account is fixed")
     gate = "; ".join(
@@ -784,6 +794,7 @@ def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
         knn=knn,
         queue_reason=pending.queue_reason,
         gates=Gates(unqueued=None if queued is None else not queued),
+        in_ledger=pending.matched_entry is not None,
     )
 
 

@@ -8,7 +8,8 @@ each staged line whether the ledger already holds it and writes nothing; the pai
 of the transfers that have neither side booked (:func:`correlate_transfers`), whose one
 write is staging's ``transfers_pending``; and the amount-independent screen of the creates
 against the entries Autobook has booked (:func:`screen_creates`, with the windows it needs
-from :func:`screen_windows`), which writes nothing. Nothing calls any of them yet.
+from :func:`screen_windows`), which writes nothing. ``autobook propose`` runs all three
+(:mod:`autobook.pipeline.disposition`).
 
 Pipeline module: must never import `beancount`.
 """
