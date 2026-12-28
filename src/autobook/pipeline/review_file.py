@@ -656,10 +656,12 @@ def _fitted(columns: str, text: str) -> str:
     """The line of ``columns`` and the description ``text``, the description cut short
     with an ellipsis where the line would be longer than ``_WRITTEN_LINE_BYTES``. The
     description is echoed text, which the parser never reads; ``columns`` ends with the
-    two spaces that keep the ellipsis out of the account column. Columns too long by
+    two spaces that keep the ellipsis out of the account column. Where there is no
+    description, or one of white space only, as on every posting line, nothing is cut
+    and there is no ellipsis: the parser would read it as a column. Columns too long by
     themselves are :func:`write_review_file`'s to refuse."""
     line = f"{columns}{text}".rstrip()
-    if len(line.encode()) <= _WRITTEN_LINE_BYTES:
+    if not text.strip() or len(line.encode()) <= _WRITTEN_LINE_BYTES:
         return line
     room = max(_WRITTEN_LINE_BYTES - len(columns.encode()) - len(_ELLIPSIS.encode()), 0)
     kept = text.encode()[:room].decode("utf-8", "ignore").rstrip()
