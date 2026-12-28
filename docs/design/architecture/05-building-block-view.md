@@ -1538,13 +1538,25 @@ statement cannot complete until the user corrects the ledger. After
 completion, an edit is the user's, and `autobook status` reports that the
 reconciled period changed (proposal 0005 §8.2).
 
-**As built (#319, #320, #128, #317).** `pipeline/disposition.py` searches, classifies,
+**As built (#319, #320, #128, #317, #279).** `pipeline/disposition.py` searches, classifies,
 pairs and screens the pending rows, and `autobook propose` runs it on every call, after
 admission, in the same transaction and on the same ledger load: every `pending` row, of
 this call's statements or an earlier one's, but a row whose `match_source` is `chosen` or
-`rebound`. No other row's proposal or match is written. Of the decision columns it writes
-only `human_correction`, and only to take out what a row without a kept edit no longer
-needs (*A kept edit*, below).
+`rebound`. The step writes no other row. Of the decision columns it writes the match its
+search finds, the `revision` (*Revisions*, below) and `human_correction`, the last only to
+take out what a row without a kept edit no longer needs (*A kept edit*, below).
+
+- **A skipped row returns** (proposal 0005 §7: `s` means "not now"). Before the step,
+  `propose` makes every `skipped` row `pending` again, whatever its `disposition`, with a
+  new revision, so a review that shows the older one is stale (exit 3). Its `matched_entry`
+  and `match_source` are cleared: it claimed nothing while it was skipped. From there it is
+  a pending row like any other, searched, classified, paired and screened with them, so
+  that a line the user has meanwhile booked by hand finds that entry, and the order of the
+  search (post date, then proposal ID) decides between it and another line. It returns with
+  the account or split typed over it: where `human_correction` holds `saved`, a `kept_edit`
+  beside it is taken out, and it is a row with a kept edit. `rejected` rows are left as
+  they are (#303), and so are `approved`, `applied` and `unverified` ones. Every row is
+  shown as `?`, since nothing is pre-marked yet (#46).
 
 - **The order** (proposal 0005 §7). (1) *Search* (*Correlator*): the rows above, without
   trade lines, each for its account, currency and amount within ±5 days, cut to the
@@ -1697,9 +1709,9 @@ needs (*A kept edit*, below).
     taken back, it is classified again instead of keeping that proposal.
 - **Revisions.** A change of `disposition`, `queue_reason`, `proposed_account`,
   `proposed_splits`, `method`, `rule_id`, `matched_entry` or `match_source`, NULL
-  included, or of `fx_gate` or `match_held`, raises the row's `revision`, so
-  a review written before it cannot approve the row. For the last two, NULL is the same
-  as `[]` and as 0, and `match_held` does not count on a row whose `fx_gate` was NULL, as
+  included, or of `fx_gate` or `match_held`, raises the row's `revision` (as the return of
+  a skipped row does, whatever comes of it), so a review written before it cannot approve
+  the row. For the last two, NULL is the same as `[]` and as 0, and `match_held` does not count on a row whose `fx_gate` was NULL, as
   after an upgrade: `decide` reads it from the row, whatever the review showed. A change of
   `confidence` or of a version alone is written without one. A run with nothing changed
   changes no proposal.
@@ -2694,10 +2706,14 @@ the `revision` it raises, *Disposition*) and `correction_holds` (its
 `hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
 same row). `review-file` writes one `reviews` row per run, and `decide` writes the decision
 columns of the listed `proposals` (*Review file*, above), and counts in `rule_corrections`
-each correction against a rule in the same transaction (version 4). `propose` writes one of
-those columns, `human_correction`: it takes `proposed` and `kept_edit` out of the record of
-a `pending` row without a kept edit, and clears that of a trade line. A kept edit is a
+each correction against a rule in the same transaction (version 4). Of those columns
+`propose` writes the match its search finds, the `revision`, and `human_correction`: it
+takes `proposed` and `kept_edit` out of the record of a `pending` row without a kept edit,
+and clears that of a trade line. A kept edit is a
 `pending` row whose record holds `saved` (`load_saved`); no column of its own marks it.
+It also makes every `skipped` row `pending` again, with a higher `revision`, no
+`matched_entry` and no `match_source`, and no `kept_edit` beside `saved` (`return_skipped`),
+so a skipped row returns with the account typed over it (*Disposition*).
 `rules accept` writes
 `rule_acceptances` and `rule_rejections` (version 3, with version 4's two columns). The
 first `propose` that commits writes `owned_file` (version 5). `propose` writes the two
@@ -2989,10 +3005,10 @@ rules file and the normaliser profiles, opens the staging store
 configuration's owned file, binding one that is unbound (*One store per owned file*),
 loads the ledger the configuration names through the reader as `export` does (for the
 `coa`, the `corpus` and `existing`), admits each `FILE` as *Admission and dedup* describes,
-and then, for the pending rows, searches the ledger, classifies them through the rules file
-and then kNN, pairs their transfers and screens their creates (*Disposition*), all in
-one transaction. It writes staging only: never the ledger. It starts no editor or other
-program.
+makes the `skipped` rows `pending` again, and then, for the pending rows, searches the
+ledger, classifies them through the rules file and then kNN, pairs their transfers and
+screens their creates (*Disposition*), all in one transaction. It writes staging only:
+never the ledger. It starts no editor or other program.
 
 - `--producer FILE STRING` attaches a producer string to the `FILE` argument of the same path
   string, and `--originals-from -` reads the original checksums from standard input as

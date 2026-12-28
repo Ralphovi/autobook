@@ -56,13 +56,16 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     4). Of the section 11 tables only `statements`, `statement_lines`, `proposals` and
     `correction_holds` are written, by admission (a proposal is staged `pending`, with the
     line's facts and an `AB-` ULID); a pending proposal's classification columns,
-    `matched_entry` and `match_source`, and `transfers_pending`, by `propose`, which also
-    trims `human_correction` (*Classification*, below); `reviews`, by `review-file`; and
-    the decision columns of `proposals` (`status`, `approved_account`, `approved_splits`,
-    `human_correction`, `revision`, `matched_entry`, `match_source`, `applied_entry`), by
-    `decide` (#194, *Review file*, below); the others are empty. An older store (version 1
-    to 5) is upgraded in place, additively, in one transaction when `propose` or
-    `review-file` opens it, or by `rules accept` in the transaction of its records;
+    `matched_entry` and `match_source`, and `transfers_pending`, by `propose`; `reviews`,
+    by `review-file`; and the decision columns of `proposals` (`status`,
+    `approved_account`, `approved_splits`, `human_correction`, `revision`,
+    `matched_entry`, `match_source`, `applied_entry`), by `decide` (#194, *Review file*,
+    below); the others are empty. `propose` writes some of the decision columns too: it
+    raises `revision` with a changed proposal, trims `human_correction`, and makes every
+    `skipped` row `pending` again (#279; *Classification*, below). It moves no other
+    decided row. An older store (version 1 to 5) is upgraded in place, additively, in one
+    transaction when `propose` or `review-file` opens it, or by `rules accept` in the
+    transaction of its records;
     `decide` opens the store as it is and never creates or upgrades one, so a refused file
     leaves it byte-identical. On a store older than version 4 it refuses (exit 2,
     `--check` too) a decision that would record a correction against a rule, which it
@@ -609,16 +612,29 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   the order above with a kNN result), and `autobook propose` calls both
   (`pipeline/disposition`). Document-keyed rules, the LLM tail and rule packs are designed
   only.
-  - What `propose` writes: for each `pending` row but one with a `chosen` or `rebound`
+  - First, `propose` makes every `skipped` row `pending` again, whatever its
+    `disposition`, in the transaction of the admission (#279, proposal 0005 §7: `s` means
+    "not now"). It raises the row's `revision`, always, so no review written before can
+    decide it, and clears `matched_entry` and `match_source`, whatever the source: the row
+    claimed nothing while it was skipped. An account or split typed over with the `s`
+    stays, as the row's kept edit (below), and is only proposed. From there the row is a
+    `pending` one like any other, under every rule below. `rejected`, `approved`,
+    `applied` and `unverified` rows are not touched. Limits: `decide` refuses a
+    review file whole (exit 3) while it holds the line of a row proposed again since, so
+    after the next `propose` a review with a skipped row is accepted, for instance to
+    withdraw an approval made in it, only without that row's line. Nothing records that a
+    row was skipped: it returns as `?` because every row is `?` today, and the slice that
+    pre-marks rows (#46) has to decide whether it may be `a`.
+  - What `propose` then writes: for each `pending` row but one with a `chosen` or `rebound`
     match, `disposition` (`create`, `create_split`, `queue` or `out_of_scope`),
     `queue_reason`, `proposed_account`, `proposed_splits`, `method`, `rule_id`,
     `confidence`, the two versions and the FX-leg gate's `fx_gate` and `match_held`, in the
-    transaction of the admission. Of the decision columns it writes only
-    `human_correction`, to take out what a row without a kept edit no longer needs; it
-    writes no other row and nothing to the ledger. A change of `disposition`, `queue_reason`,
-    `proposed_account`, `proposed_splits`, `method`, `rule_id`, `fx_gate` or `match_held`
-    raises the row's `revision`, so a review written before it cannot approve the row (but
-    for the first `match_held` after an upgrade, which `decide` reads from the row). A
+    same transaction. Of the decision columns it writes the match the search finds
+    (below), the `revision` and `human_correction`, the last only to take out what a row
+    without a kept edit no longer needs; it writes no other row and nothing to the ledger.
+    A change of `disposition`, `queue_reason`, `proposed_account`, `proposed_splits`,
+    `method`, `rule_id`, `fx_gate` or `match_held` raises the row's `revision`, so a
+    review written before it cannot approve the row (but for the first `match_held` after an upgrade, which `decide` reads from the row). A
     change of `confidence` alone, which a review shows too, does not: a review with the older
     confidence can still approve the same proposal. A queue reason is fixed text, or the
     engine's code with rule IDs, never a memo, name, account or amount.
@@ -668,9 +684,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     which replaces `transfers_pending`, and screens the creates that remain. A matched or
     queued result writes `disposition`, `queue_reason`, `matched_entry` and
     `match_source` to staging; a change of any raises the `revision`. No column of an
-    approved row and no `chosen` or `rebound` row is written. An approved row is taken as
-    booked: its reservations stand whatever the pairing says of it, and a pending row whose
-    line it reserves, or that would reserve its line, is queued, also where the approved
+    approved row and no `pending` row with a `chosen` or `rebound` match is written. An
+    approved row is taken as booked: its reservations stand whatever the pairing says of
+    it, and a pending row whose line it reserves, or that would reserve its line, is queued, also where the approved
     row is booked to an expense account. A row the search queued keeps the search's reason,
     unless the gate holds its own postings; the review then says in a comment that an entry
     may be the line.
