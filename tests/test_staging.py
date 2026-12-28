@@ -862,7 +862,9 @@ def test_a_version_1_store_is_upgraded_in_place_with_every_row_kept(world: World
     # What version 1 staged is what the overlap rule now matches.
     assert proposals(world) == 3
     assert keys(world, again) == keys(world, MARCH) == [f"AB-{n:026d}" for n in range(3)]
-    assert [r["revision"] for r in world.query("SELECT revision FROM proposals")] == [0] * 3
+    # The rows were staged with nothing proposed, and this run classified them for the
+    # first time: what a review shows of them changed, so their revision did.
+    assert [r["revision"] for r in world.query("SELECT revision FROM proposals")] == [1] * 3
 
 
 def test_a_failed_upgrade_leaves_the_version_1_store_as_it_was(world: World) -> None:
@@ -891,7 +893,8 @@ def test_an_unknown_version_is_refused(world: World, unknown: int) -> None:
 
 
 def test_out_of_scope_rows_are_in_neither_the_queue_nor_the_counts(world: World) -> None:
-    admit(world, MARCH)  # three pending rows, not yet dispositioned
+    admit(world, MARCH)  # three pending rows
+    write(world, "UPDATE proposals SET disposition = NULL")  # not yet dispositioned
     for key, status, disposition in [
         ("queued", "pending", "queue"),
         ("outside", "pending", "out_of_scope"),
