@@ -526,6 +526,85 @@ def test_a_reservation_does_not_decide_a_line_that_cannot_be_booked(
     assert held(store) == [("a", account)]
 
 
+def _held(proposal_id: str, account: str, cents: int, *to: tuple[str, int], **more: Any) -> Any:
+    """A row the FX-leg gate holds."""
+    return row(proposal_id, account, cents, *to, eligible=False, gate_held=True, **more)
+
+
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("to", [((D, -10000),), ((PAY, -10000),), ()])
+def test_a_line_the_gate_holds_is_the_other_side_wherever_it_leads(
+    store: staging.Store, to: tuple[tuple[str, int], ...], flip: bool
+) -> None:
+    # Unlike the ineligible `x` above: the rule that leads `x` elsewhere may be wrong.
+    rows = [row("a", A, -10000, (B, 10000)), _held("x", B, 10000, *to)]
+
+    assert run(store, *(rows[::-1] if flip else rows)) == {"a": NOT_BOOKABLE, "x": NOT_HERE}
+    assert held(store) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param({"cents": 9999}, id="another-amount"),
+        pytest.param({"account": C}, id="another-account"),
+        pytest.param({"currency": "USD"}, id="another-currency"),
+        pytest.param({"offset": 6}, id="outside-the-window"),
+        pytest.param({"matched": True}, id="booked-already"),
+    ],
+)
+def test_a_held_line_that_the_row_would_not_reserve_is_not_its_other_side(
+    store: staging.Store, line: dict[str, Any]
+) -> None:
+    given: dict[str, Any] = {"account": B, "cents": 10000} | line
+    results = run(store, row("a", A, -10000, (B, 10000)), _held("x", **given))
+
+    assert results == {"a": CREATE, "x": NOT_HERE}
+
+
+@pytest.mark.parametrize("sources", [SOURCES, SOURCES[::-1]])
+def test_a_held_line_beside_the_other_side_queues_nothing(
+    store: staging.Store, sources: Sequence[str]
+) -> None:
+    results = run(
+        store,
+        row("a", A, -10000, (B, 10000)),
+        row("b", B, 10000, (A, -10000)),
+        _held("x", B, 10000, (D, -10000)),
+        sources=sources,
+    )
+
+    first, second = ("a", "b") if sources == SOURCES else ("b", "a")
+    assert results == {first: CREATE, second: PENDING, "x": NOT_HERE}
+
+
+def test_a_held_line_queues_a_row_whose_other_side_is_in_another_account(
+    store: staging.Store,
+) -> None:
+    # `c` is the other side in C, and says nothing of the line in B.
+    results = run(
+        store,
+        row("a", A, -30000, (B, 10000), (C, 20000)),
+        row("c", C, 20000, (A, -20000)),
+        _held("x", B, 10000, (D, -10000)),
+    )
+
+    assert results == {"a": NOT_BOOKABLE, "c": PENDING, "x": NOT_HERE}
+    assert held(store) == []
+
+
+def test_the_pairings_reason_comes_before_a_held_line(store: staging.Store) -> None:
+    results = run(
+        store,
+        row("a", A, -30000, (B, 10000), (C, 20000)),
+        row("c1", C, 20000, (A, -20000)),
+        row("c2", C, 20000, (A, -20000)),
+        _held("x", B, 10000, (D, -10000)),
+    )
+
+    assert results == {**dict.fromkeys(("a", "c1", "c2"), AMBIGUOUS), "x": NOT_HERE}
+
+
 def test_a_side_that_cannot_be_booked_queues_no_line_of_another_currency(
     store: staging.Store,
 ) -> None:

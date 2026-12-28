@@ -48,8 +48,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   stages from an admitted statement to an approved row. It stages proposals in SQLite
   (or PostgreSQL; proposal 0005 §11).
   - The **staging store** (`src/autobook/staging.py`) is built in part (#160, #31):
-    SQLite at schema version 5, with every table and column of proposal 0005 §11, the
-    owned file the store belongs to, and the records of the mined rules: the acceptances
+    SQLite at schema version 6, with every table and column of proposal 0005 §11, the
+    FX-leg gate's two columns of `proposals` (version 6), the owned file the store belongs
+    to, and the records of the mined rules: the acceptances
     and rejections `rules accept` writes, and the count of corrections review recorded
     against each rule, which `decide` writes in the transaction of the decision (version
     4). Of the section 11 tables only `statements`, `statement_lines`, `proposals` and
@@ -60,7 +61,7 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     columns of `proposals` (`status`, `approved_account`, `approved_splits`,
     `human_correction`, `revision`, `matched_entry`, `match_source`, `applied_entry`), by
     `decide` (#194, *Review file*, below); the others are empty. An older store (version 1
-    to 4) is upgraded in place, additively, in one transaction when `propose` or
+    to 5) is upgraded in place, additively, in one transaction when `propose` or
     `review-file` opens it, or by `rules accept` in the transaction of its records;
     `decide` opens the store as it is and never creates or upgrades one, so a refused file
     leaves it byte-identical. On a store older than version 4 it refuses (exit 2,
@@ -398,8 +399,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     as its caller gives them, keeps at most one side of a pair, and replaces
     `transfers_pending` whole in the caller's transaction; that is its only write. More than
     one possible counterpart queues the whole group. A side that is not eligible, or of an
-    account no longer mapped, is never kept, and its counterpart is queued. A kept row
-    reserves one line in each other account of the user's that it posts into, and a line
+    account no longer mapped, is never kept, and its counterpart is queued. So is a row
+    that would book the line of one the FX-leg gate holds, wherever that one leads. A kept
+    row reserves one line in each other account of the user's that it posts into, and a line
     that matches is queued as "pending transfer". A queue reason is fixed text.
   - Limits of the pairing: two staged sides are not caught unless each is proposed into
     the other's account or the postings of one there add up to the other's amount: both
@@ -608,13 +610,15 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   (`pipeline/disposition`). Document-keyed rules, the LLM tail and rule packs are designed
   only.
   - What `propose` writes: for each `pending` row but one with a `chosen` or `rebound`
-    match, `disposition` (`create`, `create_split` or `queue`), `queue_reason`,
-    `proposed_account`, `proposed_splits`, `method`, `rule_id`, `confidence` and the two
-    versions, in the transaction of the admission. It writes no decision column, no other
+    match, `disposition` (`create`, `create_split`, `queue` or `out_of_scope`),
+    `queue_reason`, `proposed_account`, `proposed_splits`, `method`, `rule_id`,
+    `confidence`, the two versions and the FX-leg gate's `fx_gate` and `match_held`, in the
+    transaction of the admission. It writes no decision column, no other
     row and nothing to the ledger. A change of `disposition`, `queue_reason`,
-    `proposed_account`, `proposed_splits`, `method` or `rule_id` raises the row's
-    `revision`, so a review written before it cannot approve the row. A change of
-    `confidence` alone, which a review shows too, does not: a review with the older
+    `proposed_account`, `proposed_splits`, `method`, `rule_id`, `fx_gate` or `match_held`
+    raises the row's `revision`, so a review written before it cannot approve the row (but
+    for the first `match_held` after an upgrade, which `decide` reads from the row). A
+    change of `confidence` alone, which a review shows too, does not: a review with the older
     confidence can still approve the same proposal. A queue reason is fixed text, or the
     engine's code with rule IDs, never a memo, name, account or amount.
   - It reads the `[knn]` thresholds, the rules file and the normaliser profiles before it
@@ -623,19 +627,39 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     is not made); a refused profile is not quoted. The index holds the `corpus` of the loaded
     ledger and the rows of staging that review corrected.
   - It queues, whatever was decided, a row of a source account that is not configured or
-    has more than one currency, and one that posts into a source account whose currencies
-    are not exactly the line's (the currencies of the configuration and of every admitted
-    statement). These are not the FX-leg gate (#128).
+    has more than one currency.
+  - The **FX-leg gate** (`pipeline/fx_gate`, #128) keeps a line's amount out of an account
+    whose currency is another, or may be another. It looks at every posting a row would
+    get, also where validation discarded them, for a currency or for another part of a
+    split. A source account has the currencies of the configuration and of every admitted
+    statement, any other asset or liability account those of its `open`; other roots are
+    not held. An excluded leg (another currency, or two) that a deciding rule leads into
+    makes the row `out_of_scope`: in no review, reserving nothing, and counted on standard
+    error by number only. So that the user is not told to book a line twice, the lines an
+    entry in the ledger may already be are counted apart, and a line that an approved row
+    books from its other side is queued instead: one line for each approved row, and a held
+    one only where no better one is there. Any other held row is queued, and `decide`
+    refuses `a` on an excluded leg (*Review file*, below). A row with one candidate whose
+    postings, or its own, the gate holds, or that moves more than one currency, is not
+    matched; `decide` refuses to create beside that entry. Limits: a row with several
+    candidates can still be created beside them, since no review shows candidates yet
+    (#299); apply does not run the gate yet (#38), so a change of the ledger after `decide`
+    is not seen; clearing accounts are not held (#127); a row approved before the gate
+    stays approved.
   - Before it classifies, `propose` searches the ledger for every pending row but a trade
-    line and a row of a source that is not configured, finding its own earlier matches
-    again from nothing. It then pairs the transfers over the pending and approved rows,
+    line, finding its own earlier matches again from nothing. A row of a source that is not
+    configured is never matched: its search only tells whether an entry may be its line, so
+    that `decide` creates nothing beside one the gate holds and `propose` does not ask the
+    user to book it twice. It then pairs the transfers over the pending and approved rows,
     which replaces `transfers_pending`, and screens the creates that remain. A matched or
     queued result writes `disposition`, `queue_reason`, `matched_entry` and
     `match_source` to staging; a change of any raises the `revision`. No column of an
     approved row and no `chosen` or `rebound` row is written. An approved row is taken as
     booked: its reservations stand whatever the pairing says of it, and a pending row whose
     line it reserves, or that would reserve its line, is queued, also where the approved
-    row is booked to an expense account. A row the search queued keeps the search's reason.
+    row is booked to an expense account. A row the search queued keeps the search's reason,
+    unless the gate holds its own postings; the review then says in a comment that an entry
+    may be the line.
     A ledger that cannot answer the search or the screen (a sum that cannot be added
     exactly, an unbooked cost a plugin left) ends the call with exit 2, a fixed message and
     nothing recorded.
@@ -644,8 +668,7 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     the ledger, and `a` with an account typed over it is still approved as a create, which
     apply has to search again (#38). An account typed over in the review is not searched in
     the ledger (#317). A new line with an earlier date can take a match nobody has
-    confirmed. A transfer into an account of several currencies, or another one, is `queue`
-    rather than `out_of_scope` (#128). The other side of a transfer can still be proposed as
+    confirmed. The other side of a transfer can still be proposed as
     a `create` where the first side matched an entry that the other side's search does not
     find (one the user booked as an expense, or dated more than five days from the other
     side's line), or where the first side, approved to an expense account, is `applied`:
@@ -683,8 +706,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   review it names in staging; the driver keeps it, opens it in an editor and hands it back
   saved, after the editor has exited. Autobook starts no editor. Rows that passed the gates
   are pre-marked `a`, the rest `?`, and LLM rows are always `?` until shadow mode has
-  measured them; anything a gate did not record counts as not passed, so today, with no
-  gate result staged, every row the command writes is `?`. Nor is a row `a` whose account
+  measured them; anything a gate did not record counts as not passed, so today, with only
+  the FX-leg gate's result staged, every row the command writes is `?`, and a row that
+  gate holds is never `a`. Nor is a row `a` whose account
   is empty, reads as a placeholder of the account column, or would be shown other than as
   proposed, whose currency would be shown other than as recorded, whose split comes from
   below the rules tier, or whose match §7 offers for `m` only. Echoed text (names,
@@ -714,7 +738,16 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   whole or not at all, and `--check` records nothing. A correction a decision records on
   a row a rule proposed (a saved account other than the one the row held) is counted
   against that rule in the same transaction; a count only grows, and a store too old to
-  hold one refuses the decision. No message quotes the file. Not
+  hold one refuses the decision. No message quotes the file.
+  `decide` runs the FX-leg gate on the saved postings of every row marked `a` that is not
+  `applied`, with the chart as loaded now and the currencies of the configuration and
+  staging, against the results the review recorded: a typed account with an excluded leg,
+  an unchanged "possible FX leg" and a row whose candidate was not matched refuse the file
+  (exit 5), the last also on a row staged before the gate, where the search's reason tells
+  of a candidate in several currencies; a typed account of unknown currency the review did
+  not show leaves the row pending with the edit kept; a row nobody typed over whose result
+  changed is left as it was, but an approval of other postings than the file saves is
+  withdrawn. All of this is reported by row ID, and the rest is recorded. Not
   built: the version gate (§9.3), the checks of claims and entries against the loaded
   ledger, and the refusal while a batch journal exists (#38). `decide` refuses any
   candidate line (exit 5): no review written from staging shows one before correlation.
