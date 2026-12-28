@@ -1625,6 +1625,96 @@ def test_a_long_description_round_trips(world: World, name: str) -> None:
     )
 
 
+def _long_account(world: World) -> str:
+    """Open in the ledger an expense account that alone takes a line over the 4096 bytes
+    a description is cut to."""
+    account = "Expenses:" + "L" * (4200 - len("Expenses:"))
+    with (world.root / "ledger.beancount").open("a", encoding="utf-8") as ledger:
+        ledger.write(f"2020-01-01 open {account}\n")
+    return account
+
+
+def test_a_split_to_a_very_long_account_round_trips(world: World) -> None:
+    """A posting line has no description, so nothing of it is cut and nothing marks it:
+    `decide` reads the proposed split `review-file` wrote."""
+    account = _long_account(world)
+    splits = json.dumps(
+        [
+            {"account": account.split(":"), "amount_cents": 1250},
+            {"account": HOUSEHOLD.split(":"), "amount_cents": 7650},
+        ]
+    )
+    proposal = world.stage(
+        amount=-8900,
+        disposition="create_split",
+        proposed_splits=splits,
+        method="rule",
+        rule_id="insurance",
+    )
+    text = world.review()
+    row_id = _id(text, proposal)
+    lines = text.split("\n")
+    posting = lines[_number(text, f"{row_id}.1") - 1]
+    assert posting.split() == [f"{row_id}.1", ">", "12,50", "EUR", account]
+    assert posting.endswith(account)
+    assert len(posting.encode()) > 8192 // 2
+    # The row line does have a description, and no room for it: `…` stands in its place.
+    assert lines[_number(text, row_id) - 1].endswith("  …")
+
+    assert world.decide(text) == (0, "")
+    assert world.decide(_edit(text, row_id, status="a")) == (0, "")
+    row = world.row(proposal)
+    assert row["status"] == "approved"
+    staging = importlib.import_module("autobook.staging")
+    assert staging.load_splits(row["approved_splits"]) == staging.load_splits(splits)
+
+
+def test_a_candidates_long_posting_line_is_not_marked_as_cut(world: World) -> None:
+    account = _long_account(world)
+    proposal = world.stage(proposed_account=FOOD)
+    posting = _rf().Posting
+    candidate = _candidate(
+        "ab",
+        amount=None,
+        currency=None,
+        account=None,
+        postings=(posting(CHECKING, -4290, "EUR"), posting(account, 4290, "EUR")),
+    )
+    text = world.record(_typed_row(proposal, candidates=(candidate,)))
+    line_id = f"{_line_id(_id(text, proposal), candidate)}.1"
+    line = text.split("\n")[_number(text, line_id) - 1]
+    assert line.split() == [line_id, ">", "42,90", "EUR", account]
+    assert line.endswith(account)
+    assert len(line.encode()) > 8192 // 2
+
+    decisions = _parse(world, text, _facts(world, text, _coa(account)))
+    assert decisions[proposal].kind == "keep"
+
+
+@pytest.mark.parametrize(
+    "blank", ["", "   ", "\u00a0\u3000"], ids=["empty", "spaces", "other white space"]
+)
+def test_a_long_line_without_a_description_is_not_marked_as_cut(
+    world: World, blank: str
+) -> None:
+    """A row line as `review-file` writes it, and a candidate line as the renderer does:
+    where there is no description, the line ends with its account."""
+    account = _long_account(world)
+    proposal = world.stage(name=blank, proposed_account=account)
+    written = world.review()
+    candidate = _candidate("ab", account=account, narration=blank)
+    rendered = world.record(
+        _typed_row(proposal, description=blank, destination=account, candidates=(candidate,))
+    )
+    for text, line_id in (
+        (written, _id(written, proposal)),
+        (rendered, _line_id(_id(rendered, proposal), candidate)),
+    ):
+        line = text.split("\n")[_number(text, line_id) - 1]
+        assert len(line.encode()) > 8192 // 2
+        assert line.endswith(account), line[-8:]
+
+
 def test_a_review_too_large_to_read_back_is_not_written(world: World) -> None:
     """Nor a file over the parser's size limit: `review-file` refuses, records nothing."""
     staging = importlib.import_module("autobook.staging")
