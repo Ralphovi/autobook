@@ -2,11 +2,11 @@
 
 Built so far: ``autobook export``, which prints the reader's ``coa`` and
 ``corpus`` contracts and is read-only, ``autobook propose``, which admits OFX
-statements into the staging store (:mod:`autobook.pipeline.admission`), then searches the
-ledger for the pending rows, classifies them, pairs their transfers and screens their
-creates (:mod:`autobook.pipeline.disposition`), ``autobook
-review-file``, which writes the review file of the pending queue and records the review
-in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which checks that
+statements into the staging store (:mod:`autobook.pipeline.admission`), returns the
+skipped rows to pending, then searches the ledger for the pending rows, classifies them,
+pairs their transfers and screens their creates (:mod:`autobook.pipeline.disposition`),
+``autobook review-file``, which writes the review file of the pending queue and records the
+review in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which checks that
 a saved review file is private (:mod:`autobook.pipeline.handback`), parses it and records
 its decisions to staging (:mod:`autobook.pipeline.decide`),
 ``autobook trial backtest``, the rolling-origin backtest of an exported corpus
@@ -530,11 +530,11 @@ def _admit(
     inputs: disposition.Inputs,
     handed: list[admission.Handed],
 ) -> tuple[list[admission.Outcome], tuple[int, int]]:
-    """Admit the files and propose for the pending rows, in the one transaction of the call
-    (decision D4, until the writer lock of #38): begun before the first staging read,
-    committed once at the end. Whatever raises inside, the ledger that does not load
-    included, leaves the store as it was. Returns what admission decided and
-    :func:`~autobook.staging.out_of_scope_count`."""
+    """Admit the files and propose for the pending rows, the skipped ones made pending
+    again, in the one transaction of the call (decision D4, until the writer lock of #38):
+    begun before the first staging read, committed once at the end. Whatever raises inside,
+    the ledger that does not load included, leaves the store as it was. Returns what
+    admission decided and :func:`~autobook.staging.out_of_scope_count`."""
     from autobook.pipeline import disposition  # noqa: PLC0415 - see `main`
 
     with store.transaction():
@@ -545,6 +545,7 @@ def _admit(
             config.main, [source.account for source in config.sources]
         )
         outcomes = admission.admit_statements(store, config, coa, handed)
+        store.return_skipped()  # `s` means "not now"
         # Every pending row, this call's or an earlier one's, on the same load.
         classified = disposition.disposition_rows(
             store.open_proposals(),
