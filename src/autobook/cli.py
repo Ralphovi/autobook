@@ -2,8 +2,9 @@
 
 Built so far: ``autobook export``, which prints the reader's ``coa`` and
 ``corpus`` contracts and is read-only, ``autobook propose``, which admits OFX
-statements into the staging store (:mod:`autobook.pipeline.admission`) and classifies the
-pending rows (:mod:`autobook.pipeline.disposition`), ``autobook
+statements into the staging store (:mod:`autobook.pipeline.admission`), then searches the
+ledger for the pending rows, classifies them, pairs their transfers and screens their
+creates (:mod:`autobook.pipeline.disposition`), ``autobook
 review-file``, which writes the review file of the pending queue and records the review
 in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which checks that
 a saved review file is private (:mod:`autobook.pipeline.handback`), parses it and records
@@ -28,8 +29,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import decimal
 import errno
 import fcntl
+import functools
 import json
 import os
 import re
@@ -51,6 +54,8 @@ from autobook.contracts import (
     CoaContract,
     ContractError,
     CorpusContract,
+    ExistingContract,
+    ExistingRequest,
     coa_from_json,
     coa_to_json,
     corpus_to_json,
@@ -98,6 +103,13 @@ _EXIT_SIGNALLED: Final[dict[int, int]] = {
     signal.SIGTERM: _EXIT_TERMINATED,
     signal.SIGHUP: _EXIT_HUNG_UP,
 }
+
+# `Reading.existing` fails a request rather than answer it without an entry it must hold.
+# The exception's words can quote an amount, a file and a line, so they are not passed on.
+_UNSEARCHABLE: Final = (
+    "the ledger cannot be searched: it holds a sum too large to add exactly, or a posting "
+    "a plugin left incomplete (an unbooked cost, say); nothing was recorded"
+)
 
 # In the order they are printed.
 _CONTRACTS: Final = (COA_NAME, CORPUS_NAME)
@@ -305,8 +317,9 @@ class _Refused(Exception):
 
 def _read_ledger(
     ledger: Path, source_paths: Sequence[tuple[str, ...]]
-) -> tuple[CoaContract, CorpusContract]:
-    """Load the ledger and build its contracts; raises :class:`_Refused`.
+) -> tuple[CoaContract, CorpusContract, reader.Reading]:
+    """Load the ledger and build its contracts; raises :class:`_Refused`. The load itself
+    is returned too, for ``existing``.
 
     Loading runs the ledger's plugins; what they write to ``sys.stdout`` goes to standard
     error. Unlike a log, this is output to the user who ran the command, so the reader's
@@ -318,7 +331,7 @@ def _read_ledger(
             reading = reader.read(ledger, source_paths)
         if reading.errors:
             raise _Refused(_load_errors(reading.errors))
-        return reading.coa(), reading.corpus()
+        return reading.coa(), reading.corpus(), reading
     except _Refused:
         raise
     except (reader.RefusedLedgerError, reader.LedgerLoadError) as exc:
@@ -336,12 +349,21 @@ def _read_ledger(
         raise _Refused(f"cannot read the ledger: {described}") from None
 
 
+def _existing(reading: reader.Reading, request: ExistingRequest) -> ExistingContract:
+    """``reading.existing``; raises :class:`_Refused` where the load holds what it cannot
+    answer with."""
+    try:
+        return reading.existing(request)
+    except (decimal.Inexact, decimal.Rounded, TypeError):
+        raise _Refused(_UNSEARCHABLE) from None
+
+
 def _export(ledger: Path, source_accounts: Sequence[str], contract: str | None) -> int:
     sources = {name: tuple(name.split(reader.SEPARATOR)) for name in source_accounts}
     # Loading runs the ledger's plugins; standard output is for the contracts.
     with _stdout_kept() as stdout:
         try:
-            coa, corpus = _read_ledger(ledger, tuple(sources.values()))
+            coa, corpus, _ = _read_ledger(ledger, tuple(sources.values()))
         except _Refused as exc:
             return _fail(str(exc))
         opened = {account.path for account in coa.accounts}
@@ -493,7 +515,7 @@ def _admit(
     inputs: disposition.Inputs,
     handed: list[admission.Handed],
 ) -> list[admission.Outcome]:
-    """Admit the files and classify the pending rows, in the one transaction of the call
+    """Admit the files and propose for the pending rows, in the one transaction of the call
     (decision D4, until the writer lock of #38): begun before the first staging read,
     committed once at the end. Whatever raises inside, the ledger that does not load
     included, leaves the store as it was."""
@@ -503,7 +525,9 @@ def _admit(
         # Before the ledger is loaded and any row is read: a store of another owned
         # file is refused, and an unbound one is bound if the call commits.
         store.bind_owned_file(config.owned)
-        coa, corpus = _read_ledger(config.main, [source.account for source in config.sources])
+        coa, corpus, reading = _read_ledger(
+            config.main, [source.account for source in config.sources]
+        )
         outcomes = admission.admit_statements(store, config, coa, handed)
         # Every pending row, this call's or an earlier one's, on the same load.
         classified = disposition.disposition_rows(
@@ -513,6 +537,7 @@ def _admit(
             coa=coa,
             corpus=corpus,
             inputs=inputs,
+            existing=functools.partial(_existing, reading),
         )
         for proposal_id, columns in classified.items():
             store.classify_row(proposal_id, columns)
@@ -602,7 +627,7 @@ def _decide_handed(  # noqa: PLR0911 - one per refusal
     # Loading runs the ledger's plugins; `decide` writes nothing to standard output.
     with _stdout_kept():
         try:
-            coa, _ = _read_ledger(config.main, [source.account for source in config.sources])
+            coa, _, _ = _read_ledger(config.main, [source.account for source in config.sources])
         except _Refused as exc:
             return _fail(str(exc))
         try:
