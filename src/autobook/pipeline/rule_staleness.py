@@ -36,6 +36,12 @@ nothing, as no later acceptance does: the bars of each acceptance are held to th
 one before, and the bars of this one were chosen with the corrections in view, after the
 rule's own were lost (a killed ``rules accept``) or never set.
 
+Two corrections are the exception, as their rows no longer show them: that of a row matched
+to a ledger entry since, which names no rule any more, and that of a row a trade rule has
+taken, which keeps no record of the edit (:mod:`autobook.pipeline.disposition`). Both stay
+counted, so the rule is suspended until it is accepted again, but the numbers it is accepted
+on lack these misses.
+
 Nothing here writes: the store is read as it is (:func:`autobook.staging.open_current`).
 
 Pipeline module: must never import `beancount`.

@@ -14,13 +14,32 @@ error leaves the store as it was. Nothing here reads or writes a ledger.
 :func:`record` is the second half, over typed decisions. It records what no review
 written from staging can show yet (a match, a rebind), which :func:`decide` refuses.
 
+**The record of an edit.** ``human_correction`` holds ``proposed``, what the classifier
+had proposed, and ``saved``, the destination the file gives the row where that differs. A
+``pending`` row with ``saved`` has a **kept edit**, which ``propose`` proposes the row with,
+so the row's proposal is then the user's own: ``proposed`` is carried over from the record,
+never read from the proposal. Once such a row is decided and the result is no kept edit,
+``kept_edit`` holds the edit it had, in the form of ``saved``, and later decisions carry it
+along. A withdrawal makes it the ``saved`` one again, but for that of a rebind which leaves
+the row ``applied``. A match the user confirms or chooses, and a rebind, save no
+destination. A row marked ``s`` or ``x`` with nothing typed over keeps the edit as
+``saved``, whatever it shows. A row that never had a kept edit has no ``kept_edit``.
+
+**An edit is over** once the user has typed back what the classifier had proposed. Only
+``?`` on that very approval brings it back. ``s`` and ``x`` leave the record as it is, with
+no ``saved``; a match that was confirmed leaves none either, but ends no edit. Any other
+destination typed over, and a match, make ``kept_edit`` null: no edit is left for a
+withdrawal to bring back, but ``proposed`` still counts. Until ``propose`` has run, the row
+shows what the user had typed, and ``a`` on that, unedited, makes it the edit again.
+
 **Corrections against a rule** (proposal 0004 section 4, "Rules go stale"). Both count,
 in the transaction that writes them, each correction a decision records on a row a rule
-proposed (``method = 'rule'``): a ``human_correction`` whose ``saved`` account is not the
-one the row held, as :func:`load_facts` read it. A rebind, a reject that only replaces a
-match and a correction saved again unchanged are none; a correction withdrawn and made
-again is one more. A store older than version 4 cannot count one, so a decision that
-would record one there is refused, ``check`` or not (:class:`staging.StoreError`).
+proposed (``method = 'rule'``): an account or split the file types over whose ``saved``
+record is not the one the row held, as :func:`load_facts` read it. A rebind, a reject that
+only replaces a match, an edit approved as shown, a withdrawal and a correction saved again
+unchanged are none; a correction withdrawn and made again is one more. A store older than
+version 4 cannot count one, so a decision that would record one there is refused, ``check``
+or not (:class:`staging.StoreError`).
 
 **The FX-leg gate** (:mod:`autobook.pipeline.fx_gate`) runs in the parser over the saved
 postings of every row marked ``a`` that is not ``applied``, with the chart as loaded now,
@@ -91,6 +110,9 @@ _CLAIMS = frozenset(
 
 # The outcomes that record nothing, which G2 does not judge (the spec, G2).
 _RECORDS_NOTHING = frozenset({"noop", "kept_orphan", "left_out"})
+
+# The outcomes that record the destination the file gives the row (`_correction`).
+_SAVES = frozenset({"create", "queued", "typed_over", "skip", "reject"})
 
 
 def _path(account: str | None) -> Account | None:
@@ -398,6 +420,55 @@ def _correction(row: StagedRow, decision: Decision) -> dict[str, Any] | None:
     return {"proposed": proposed, "saved": _plain(decision.destination, decision.splits)}
 
 
+def _edit_history(row: StagedRow) -> tuple[object, object, bool] | None:
+    """Of a row with a kept edit, or with the record of one (``kept_edit``): what the
+    classifier had proposed; the edit, None where none is left to bring back; and whether the
+    edit is over. None for any other row."""
+    record = staging.load_correction(row.human_correction)
+    proposed, saved = record.get("proposed"), record.get("saved")
+    if row.status == "pending" and saved is not None:
+        return proposed, saved, False
+    if "kept_edit" not in record:
+        return None
+    edit = record["kept_edit"]
+    # Neither a match the user confirmed or chose nor the account typed back saves anything.
+    matched = row.status in ("approved", "unverified", "applied") and row.matched_entry
+    return proposed, edit, edit is None or ("saved" not in record and not matched)
+
+
+def _carried(
+    outcome: str, row: StagedRow, decision: Decision, changes: dict[str, Any]
+) -> dict[str, Any]:
+    """``changes`` with the ``human_correction`` that a row with a kept edit, or with the
+    record of one, gets; those of any other row are what ``outcome`` sets."""
+    history = _edit_history(row)
+    if history is None:
+        return changes
+    proposed, edit, over = history
+    if outcome == "withdraw":
+        member = "kept_edit" if edit is None else "saved"
+        return {**changes, "human_correction": {"proposed": proposed, member: edit}}
+    if outcome in _SAVES:
+        saved = _plain(decision.destination, decision.splits)
+        if outcome in ("skip", "reject") and not decision.typed_over:
+            # It approves nothing, so whatever the row shows, nobody has taken the edit back.
+            saved = proposed if over else edit
+        record = _rebind(row) if outcome == "reject" else {}
+        record["proposed"] = proposed
+        if saved != proposed:
+            record["saved"] = saved
+            if over:  # what the row shows is the user's own, and nobody typed over it
+                edit = None if decision.typed_over else saved
+    elif "human_correction" in changes:  # a match or a rebind saves no destination
+        record = {**(changes["human_correction"] or {}), "proposed": proposed}
+        edit = None if over else edit
+    else:
+        return changes  # the record stands, or nothing is recorded at all
+    if changes.get("status", row.status) != "pending" or "saved" not in record:
+        record["kept_edit"] = edit
+    return {**changes, "human_correction": record}
+
+
 def _changes(  # noqa: PLR0912, PLR0915 - one case per outcome
     outcome: str, row: StagedRow, decision: Decision
 ) -> dict[str, Any]:
@@ -595,9 +666,10 @@ def _plan(
         outcome = _Table(row, decision, listed).outcome()
         if decision.reasserts and outcome not in _RECORDS_NOTHING:
             _check_reasserted(row, decision, listed)
+        recorded = _carried(outcome, row, decision, _changes(outcome, row, decision))
         changes = {
             column: value
-            for column, value in _changes(outcome, row, decision).items()
+            for column, value in recorded.items()
             if value != _current(row, column)
         }
         if changes:
@@ -631,18 +703,23 @@ def _saved(correction: object) -> tuple[bool, object]:
 
 
 def _counted(
-    store: staging.Store, facts: ReviewFacts, planned: Mapping[str, Mapping[str, Any]]
+    store: staging.Store,
+    facts: ReviewFacts,
+    decisions: Sequence[Decision],
+    planned: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, int]:
     """For each rule, how many corrections against it the ``planned`` changes record: a
-    row it proposed whose new ``human_correction`` saves a destination other than the one
-    the row held as ``facts`` read it (none held counts as other).
+    row it proposed that the ``decisions`` type over and whose new ``human_correction``
+    saves a destination other than the one the row held as ``facts`` read it (none held
+    counts as other).
 
     :raises staging.StoreError: there is one, and the store cannot count it.
     """
+    typed = {decision.proposal_id for decision in decisions if decision.typed_over}
     counted: dict[str, int] = {}
     for proposal, changes in planned.items():
         row = facts.staged[proposal]
-        if row.rule_id is None or "human_correction" not in changes:
+        if proposal not in typed or row.rule_id is None or "human_correction" not in changes:
             continue
         saves, saved = _saved(changes["human_correction"])
         held, before = _saved(_current(row, "human_correction"))
@@ -683,7 +760,7 @@ def record(
         version 4.
     """
     planned, notices = _plan(facts, decisions)
-    _write(store, planned, _counted(store, facts, planned))
+    _write(store, planned, _counted(store, facts, decisions, planned))
     return notices
 
 
@@ -717,7 +794,7 @@ def decide(
                 facts.listed[decision.proposal_id].row_id,
             )
     planned, notices = _plan(facts, decisions)
-    counted = _counted(store, facts, planned)
+    counted = _counted(store, facts, decisions, planned)
     if not check:
         _write(store, planned, counted)
     return notices
@@ -728,8 +805,9 @@ def decide(
 
 def corrected_rows(store: staging.Store, normaliser: Normaliser) -> list[IndexRow]:
     """The rows the user corrected, as ``corrected`` rows of the kNN index (ch.5,
-    *Staging store*): approved or applied, with a saved destination that is not the
-    proposed one. They are never rows of the ``corpus`` contract."""
+    *Staging store*): approved or applied, with a saved destination that is not the one the
+    classifier proposed (:meth:`autobook.staging.Store.corrected`). They are never rows of
+    the ``corpus`` contract."""
     # numpy and scikit-learn are imported only where an index is fed.
     from autobook.pipeline.classifier import IndexRow  # noqa: PLC0415
 

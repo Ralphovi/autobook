@@ -45,8 +45,41 @@ staged ``match_held``, under which ``decide`` refuses to create beside the entry
 row the search queued over one candidate that moves more than one currency, or that the
 gate would have dropped, and an ``out_of_scope`` row for which the search found any entry.
 
-**Holds** replace the disposition and the reason and keep the proposal. The first that
-applies counts:
+**A kept edit** (proposal 0005 section 7, *A user's edit survives*) is a ``pending`` row
+whose ``human_correction`` saves a destination: an account or a split the user typed. The
+rules are asked only whether such a row is a trade line. If it is, it is a trade line like
+any other, and the record goes: a trade line's destination is never the user's to choose.
+Otherwise the saved account or split is the proposal, in place of the classifier's, and the
+steps above and the holds below apply to it as to any proposal. ``method``, ``rule_id``,
+``confidence`` and the two versions stay as they are, for they describe the proposal the
+user corrected, so a later step knows such a row by its record, never by those columns: no
+rule or model decided it, and the gate only queues it. An account that cannot be booked on
+the row's date or in its currency queues the row with the engine's code. One entry that
+fits the line in its source account is its match only where it moves every account that the
+edit moves, net, also where one of them has been closed since: nothing is created. Else the
+row is queued with the edit proposed, claims nothing and is not paired. It is never
+``match_held`` for such an entry, whatever the gate says of the entry or of the account
+typed: the user decides. Of a row without a kept edit, ``proposed`` and ``kept_edit`` are
+taken out of the record.
+
+**What a row with a kept edit is told.** The user can approve it beside an entry or a row
+that books the same payment, and nothing but its reason tells of that. So the reason names
+everything known of the line, where one thing can hide another for any other row:
+
+1. the hold, or else the gate's reason; then the engine's code;
+2. of the ledger, what the search says of the entries that fit, and whether one that moves
+   what the user typed is the match of another line. One that does not move it counts as
+   one that fits, also where it is the match of another line of this run
+   (:func:`_entries_told`). A match that the user has confirmed is settled;
+3. of a transfer, every reason that the pairing and the screen have for the row. For one
+   that they do not decide, these are what they would say if it alone were let in
+   (:func:`_transfer_reasons`).
+
+Telling changes nothing else: the row gets no match and no reservation by it and loses
+none, and no other row gets another result.
+
+**Holds** replace the disposition and the reason and keep the proposal; what a row with a
+kept edit is told stands beside the hold. The first that applies counts:
 
 1. the source account is not configured;
 2. the source account has more than one currency;
@@ -81,6 +114,7 @@ from __future__ import annotations
 import datetime
 import functools
 import hashlib
+import itertools
 import json
 import os
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence, Set
@@ -98,6 +132,7 @@ from autobook.contracts import (
     ExistingContract,
     ExistingRequest,
     ExistingSearch,
+    Occurrence,
     ScreenWindow,
     Sign,
 )
@@ -121,7 +156,7 @@ __all__ = [
 ]
 
 # Raise it when the code changes what is decided for a row.
-CLASSIFIER_VERSION: Final = 3
+CLASSIFIER_VERSION: Final = 4
 
 # Answers one request of the `existing` contract, on the load of the ``coa`` and the
 # ``corpus``.
@@ -133,6 +168,23 @@ _NO_RULES: Final = b"version = 1\n"  # a rules file that holds no rule
 # Queue reason of a row whose one candidate the FX-leg gate kept from matching: fixed text.
 _UNCONFIRMED: Final = "an entry already in the ledger needs your confirmation"
 
+_AND: Final = "; "  # between the reasons of a row that is queued for more than one
+
+# What a row with a kept edit is told of an entry of its amount: fixed texts. The one entry
+# that fits it does not move what the user typed; it does, and the row is not matched to it;
+# or one that does is the match of another line, which nobody has confirmed yet.
+_NOT_THE_TYPED: Final = (
+    "the ledger already holds an entry of this amount that does not move the typed account"
+)
+_THE_TYPED: Final = (
+    "the ledger already holds an entry of this amount that moves the typed account"
+)
+_TYPED_ELSEWHERE: Final = (
+    "an entry of this amount that moves the typed account is matched to another line"
+)
+
+# What tells an entry from any other: its claim key and its content hash.
+_EntryKey = tuple[str, str]
 # A row's destination postings: each account path and its cents, with the ledger's sign.
 _Postings = tuple[tuple[tuple[str, ...], int], ...]
 # The same, or what an entry moves in each account, which need not be whole cents.
@@ -148,27 +200,39 @@ class _Gated:
     """A row classified and gated: the engine's answer as staging stores it, no hold
     applied, the ``postings`` the row would get (a discarded destination's included), the
     legs the gate holds of them and whether a deciding rule leads there. Or, of a source
-    account that is not configured, the proposal the row keeps (:func:`_kept`)."""
+    account that is not configured, the proposal the row keeps (:func:`_kept`), or, of a
+    row with a kept edit, that edit (:func:`_edited`), with the engine's code as its
+    ``problem`` where it cannot be booked and the gate does not say so."""
 
     columns: ProposalColumns
     postings: _Postings
     legs: tuple[fx_gate.Leg, ...]
     deciding: bool
+    problem: str | None = None
 
 
 @dataclass(frozen=True)
 class _Searched:
     """What the ledger search says, by proposal ID. ``matches`` holds the rows of the
-    configured sources whose match, if they have one, stands. The others are of any source:
+    configured sources whose match, if they have one, stands, and every row with a kept edit
+    that is told of an entry, whose reason holds each text. The others are of any source:
     ``found``, the rows with any candidate; ``unconfirmed``, those of them with one that only
     the user can confirm; and ``gate_held``, those of these where the FX-leg gate is why.
-    ``claims`` are those in force with the matches, as :meth:`Store.claims` gives them."""
+    ``claims`` are those in force with the matches, as :meth:`Store.claims` gives them.
+
+    Two more are of rows with a kept edit only. ``elsewhere`` holds those with an entry that
+    moves what the user typed and is the match of another line of this run: such a row is
+    told so, and is not queued for it before the pairing. ``free`` holds, for each that is
+    not matched, the entries that fit it and that no row claims but by a match of this run
+    (:func:`_free`), each by its claim key and content hash."""
 
     matches: dict[str, correlator.MatchResult]
     found: set[str]
     unconfirmed: set[str]
     gate_held: set[str]
     claims: list[correlator._Claim]
+    elsewhere: set[str]
+    free: dict[str, set[_EntryKey]]
 
 
 _Rank = tuple[int, bool, bool]  # of `_fits`, the best first
@@ -274,6 +338,8 @@ def disposition_rows(
     classified and gated again on every run, also where its source account is no longer
     configured. A rule put it there, not that history, and no review lists it, so an
     outdated proposal would hide it for good.
+
+    Each result holds the ``human_correction`` the row is to keep (:func:`_record_left`).
     """
     rows = list(rows)
     profiles = inputs.normaliser
@@ -300,10 +366,18 @@ def disposition_rows(
     @functools.cache
     def gated(proposal_id: str) -> _Gated:
         row, line = by_id[proposal_id], lines[proposal_id]
+        if proposal_id in edits:
+            return _edited(row, line, edits[proposal_id], coa, known)
         if (
             row.source_account not in configured
             and row.stored.method is not None
             and row.stored.disposition != "out_of_scope"
+            # An edit the user has taken back since is not the row's to keep.
+            and not staging.holds_typed(
+                row.stored.proposed_account,
+                row.stored.proposed_splits,
+                row.stored.human_correction,
+            )
         ):
             return _kept(row, known)
         return _gated(row, line, inputs, coa, index, not_auto, known)
@@ -318,6 +392,17 @@ def disposition_rows(
             fx_gate.held_legs(row.source_account, line, known) or gated(proposal_id).legs
         )
 
+    def passed_over(proposal_id: str, candidate: Candidate) -> bool:
+        """Whether the row has a kept edit and the candidate does not move every account
+        that the edit moves, net, so that it is not the booking the user asked for."""
+        if proposal_id not in edits:
+            return False
+        moved = {m.account for m in candidate.net_movements if Decimal(m.amount) != 0}
+        typed: dict[tuple[str, ...], int] = {}
+        for account, cents in gated(proposal_id).postings:
+            typed[account] = typed.get(account, 0) + cents
+        return not {account for account, cents in typed.items() if cents} <= moved
+
     # Whether a trade rule matches hangs on the trade rules alone, so nothing else is
     # classified before the search.
     trades = replace(
@@ -328,8 +413,24 @@ def disposition_rows(
         for proposal_id, line in lines.items()
         if trades.rules and rules.classify(line, trades, coa).trade_line
     }
+    edits = {
+        row.proposal_id: edit
+        for row in rows
+        if row.proposal_id not in trade_lines
+        and (edit := staging.load_saved(row.stored.human_correction)) is not None
+    }
     to_search = [row for row in rows if row.proposal_id not in trade_lines]
-    searched = _search(to_search, rows, store, configured, currencies, existing, held_back)
+    searched = _search(
+        to_search,
+        rows,
+        store,
+        configured,
+        currencies,
+        existing,
+        held_back,
+        edits.keys(),
+        passed_over,
+    )
     matched = {pid for pid, match in searched.matches.items() if match.claim_key is not None}
     # The postings of each row that the gate holds, its own or its one candidate's.
     gate_held = {
@@ -360,23 +461,36 @@ def disposition_rows(
         currencies,
         store,
     )
-    results = _results(rows, searched, gated, inputs, configured, currencies, taken)
-
-    transfers = _transfer_rows(records, results, held, gate_held, taken, currencies)
-    paired = _pair(transfers, configured, currencies, store)
-    for proposal_id, pair in paired.items():
-        # An approved row is not in `results`: nothing of it is written.
-        if pair.outcome == "queue" and proposal_id in results:
-            results[proposal_id] = replace(
-                results[proposal_id], disposition="queue", queue_reason=pair.queue_reason
+    results = _results(
+        rows, searched, gated, inputs, configured, currencies, taken - edits.keys()
+    )
+    told = edits.keys() - matched
+    reasons = _transfer_reasons(
+        _transfer_rows(records, results, held, gate_held, taken, currencies),
+        told,
+        taken,
+        searched.free,
+        configured,
+        currencies,
+        store,
+        coa,
+        existing,
+    )
+    for proposal_id, columns in results.items():
+        # The last reason counts, but no reason of a row with a kept edit hides another.
+        reason = reasons.get(proposal_id, columns.queue_reason)
+        if proposal_id in told:
+            reason = _joined(
+                columns.queue_reason,
+                _TYPED_ELSEWHERE if proposal_id in searched.elsewhere else None,
+                reason,
             )
-
-    pending = [row for row in transfers if row.status == "pending"]
-    for proposal_id, reason in _screen(
-        pending, paired, store, coa, currencies, existing
-    ).items():
+        record = by_id[proposal_id].stored.human_correction
         results[proposal_id] = replace(
-            results[proposal_id], disposition="queue", queue_reason=reason
+            columns,
+            disposition=columns.disposition if reason is None else "queue",
+            queue_reason=reason,
+            human_correction=_record_left(record, trade_line=proposal_id in trade_lines),
         )
     return results
 
@@ -391,7 +505,8 @@ def _results(
     taken: Set[str],
 ) -> dict[str, ProposalColumns]:
     """What to stage for each row before the pairing and the screen. ``taken`` is
-    :func:`_taken`'s."""
+    :func:`_taken`'s, without the rows with a kept edit: what is known of a transfer comes
+    last in the reason of one of those."""
     results: dict[str, ProposalColumns] = {}
     for row in rows:
         proposal_id = row.proposal_id
@@ -517,23 +632,33 @@ def _disposed(
             # which name no one entry.
             match_held=found or None,
         )
-    reason: str | None
+    reasons: list[str | None]
     if hold is not None:
-        reason = hold
+        # Only a row with a kept edit has more to say beside it.
+        reasons = [hold, gated.problem, search_reason]
     elif verdict is not None:
         reasons = [
             verdict.reason,
+            gated.problem,  # the user can accept an unknown currency, never this
             # `match_held` tells of one candidate; nothing else would tell of several.
             None if unconfirmed else search_reason,
             correlator._PENDING_TRANSFER if taken else None,
         ]
-        reason = "; ".join(text for text in reasons if text is not None)
     else:
-        reason = search_reason or (_UNCONFIRMED if unconfirmed else None)
+        # Neither hides the other: the edit has to change, and the entry may be the line.
+        reasons = [gated.problem, search_reason or (_UNCONFIRMED if unconfirmed else None)]
+    reason = _joined(*reasons)
     columns = replace(gated.columns, fx_gate=legs, match_held=unconfirmed or None)
     if reason is None:
         return columns
     return replace(columns, disposition="queue", queue_reason=reason)
+
+
+def _joined(*reasons: str | None) -> str | None:
+    """The ``reasons`` as one, in their order and each once; None where there is none. One of
+    them can be joined already."""
+    texts = [text for reason in reasons if reason for text in reason.split(_AND)]
+    return _AND.join(dict.fromkeys(texts)) or None
 
 
 def _kept(row: UnclassifiedProposal, known: fx_gate.Accounts) -> _Gated:
@@ -548,6 +673,55 @@ def _kept(row: UnclassifiedProposal, known: fx_gate.Accounts) -> _Gated:
         legs = tuple(fx_gate.Leg(*leg) for leg in staging.load_fx_gate(stored.fx_gate))
     columns = replace(stored, matched_entry=None, match_source=None)
     return _Gated(columns, postings, legs, deciding=False)
+
+
+def _edited(
+    row: UnclassifiedProposal,
+    line: rules.Row,
+    edit: tuple[str | None, str | None],
+    coa: CoaContract,
+    known: fx_gate.Accounts,
+) -> _Gated:
+    """The kept ``edit`` of a row (:func:`autobook.staging.load_saved`) as its proposal, in
+    place of the classifier's, gated as a guess: never one a rule decided. What the engine
+    says of a destination it cannot use queues the row, which keeps it proposed."""
+    account, splits = edit
+    postings = _postings(account, splits, row.amount)
+    accounts = {held.path: held for held in coa.accounts}
+    # No clearing account can be configured before #127, so none is reserved.
+    problems = {
+        path: rules._unusable(path, line, accounts, frozenset()) for path, _ in postings
+    }
+    barred = {
+        path for path, found in problems.items() if found not in (None, "currency-not-allowed")
+    }
+    legs = _held_legs(row, [part for part in postings if part[0] not in barred], known)
+    # The gate's reason says why an account it holds cannot take the currency.
+    told = {leg.account for leg in legs}
+    codes = [found for path, found in problems.items() if path not in told]
+    columns = replace(
+        row.stored,
+        disposition="create" if splits is None else "create_split",
+        queue_reason=None,
+        proposed_account=account,
+        proposed_splits=splits,
+        matched_entry=None,
+        match_source=None,
+    )
+    return _Gated(columns, postings, legs, deciding=False, problem=_joined(*codes))
+
+
+def _record_left(correction: str | None, *, trade_line: bool) -> str | None:
+    """The ``human_correction`` a ``pending`` row is to keep: all of it where it saves a
+    kept edit, and none of it then on a trade line; else without what only a kept edit
+    needs (``proposed``, ``saved`` and ``kept_edit``)."""
+    if staging.load_saved(correction) is not None:
+        return None if trade_line else correction
+    record = staging.load_correction(correction)
+    left = {k: v for k, v in record.items() if k not in ("proposed", "saved", "kept_edit")}
+    if left == record:
+        return correction
+    return json.dumps(left) if left else None
 
 
 def _postings(account: str | None, splits: str | None, amount: int) -> _Postings:
@@ -582,6 +756,8 @@ def _search(
     currencies: Mapping[str, Set[str]],
     existing: Existing,
     held_back: Callable[[str, Candidate], bool],
+    edited: Set[str],
+    passed_over: Callable[[str, Candidate], bool],
 ) -> _Searched:
     """The ledger search for ``rows`` (proposal 0005 section 8.2). The claims of all the
     ``open_rows`` are left out: their matches are found again from nothing or dropped, so
@@ -591,9 +767,15 @@ def _search(
     are searched again without that one, so that it claims nothing. Such a row is
     ``unconfirmed`` where the others leave an entry that fits. So is one the search queued
     over one candidate that ``held_back`` refuses or that moves several currencies. A row of
-    a source account that is not configured is searched too, but matched with nothing."""
+    a source account that is not configured is searched too, but matched with nothing.
+
+    An ``edited`` row, one with a kept edit, is searched by itself, once the lines before it
+    are settled (:func:`_batches`). One candidate that ``passed_over`` refuses is no match,
+    whatever ``held_back`` says of it: the row claims nothing, and is never ``unconfirmed``
+    for it, since the user can create beside it. What the row is told of the entries comes
+    last, once every match stands (:func:`_entries_told`)."""
     if not rows:
-        return _Searched({}, set(), set(), set(), [])
+        return _Searched({}, set(), set(), set(), [], set(), {})
     lines = {
         row.proposal_id: correlator.Line(
             row.proposal_id, row.source_account, row.post_date, row.amount, row.currency
@@ -610,7 +792,9 @@ def _search(
                 *correlator._window(line.post_date),
             )
             for line in lines.values()
-            if line.amount_cents != 0 and line.source_account not in several
+            if line.amount_cents != 0
+            # An edited row of such an account is matched with nothing, but is told.
+            and (line.source_account not in several or line.proposal_id in edited)
         )
     )
     answered = existing(_request(currencies, searches=searches))
@@ -619,30 +803,43 @@ def _search(
     unverified = set(store.ids_with_status("unverified"))
     matches: dict[str, correlator.MatchResult] = {}
     dropped: set[str] = set()
+
+    def search(some: Iterable[correlator.Line]) -> dict[str, correlator.MatchResult]:
+        return correlator.match_existing(some, answered, claims, unverified, several)
+
+    def left(pid: str, match: correlator.MatchResult) -> correlator.MatchResult:
+        """``match``, but for one that the row's edit passes over: the row claims nothing."""
+        if match.candidate is None or not passed_over(pid, match.candidate):
+            return match
+        return correlator.MatchResult("queue")
+
     to_match = [line for line in lines.values() if line.source_account in configured]
-    while to_match:
-        matches |= correlator.match_existing(to_match, answered, claims, unverified, several)
-        refused = {
-            line.proposal_id
-            for line in to_match
-            if (hit := matches[line.proposal_id]).claim_key is not None
-            and hit.candidate is not None
-            and held_back(line.proposal_id, hit.candidate)
-        }
-        dropped |= refused
-        # An entry moves the account by one amount, so only lines of that amount want it.
-        freed = {_wanted(lines[pid]) for pid in refused}
-        to_match = [
-            line
-            for line in to_match
-            if line.proposal_id not in dropped and _wanted(line) in freed
+    for batch in _batches(to_match, edited):
+        to_match = batch
+        while to_match:
+            matches |= {pid: left(pid, hit) for pid, hit in search(to_match).items()}
+            refused = {
+                line.proposal_id
+                for line in to_match
+                if (hit := matches[line.proposal_id]).claim_key is not None
+                and hit.candidate is not None
+                and held_back(line.proposal_id, hit.candidate)
+            }
+            dropped |= refused
+            # An entry moves the account by one amount, so only lines of that amount want it.
+            freed = {_wanted(lines[pid]) for pid in refused}
+            to_match = [
+                line
+                for line in to_match
+                if line.proposal_id not in dropped and _wanted(line) in freed
+            ]
+        claims += [
+            (line.source_account, line.currency, entry, line.proposal_id)
+            for line in batch
+            if line.proposal_id not in dropped
+            and (entry := matches[line.proposal_id].claim_key) is not None
         ]
     matches = {pid: match for pid, match in matches.items() if pid not in dropped}
-    claims += [
-        (lines[pid].source_account, lines[pid].currency, match.claim_key, pid)
-        for pid, match in matches.items()
-        if match.claim_key is not None
-    ]
     found: set[str] = set()
     unconfirmed: set[str] = set()
     gate_held: set[str] = set()
@@ -651,18 +848,129 @@ def _search(
         if match is None:
             # Dropped, or of a source that is not configured. Each by itself: two of them can
             # wait for one entry, and neither claims it.
-            alone = correlator.match_existing([line], answered, claims, unverified, several)
-            match = alone[pid]
+            match = search([line])[pid]
         if match.disposition is None:
             continue
         found.add(pid)
         only = match.candidate
+        if only is not None and passed_over(pid, only):
+            continue
         if pid in dropped or (only is not None and held_back(pid, only)):
             gate_held.add(pid)
             unconfirmed.add(pid)
         elif only is not None and correlator._moves_several(only):
             unconfirmed.add(pid)
-    return _Searched(matches, found, unconfirmed, gate_held, claims)
+    told, elsewhere, free = _entries_told(
+        edited, unconfirmed, lines, matches, answered, claims, unverified, passed_over
+    )
+    return _Searched(matches | told, found, unconfirmed, gate_held, claims, elsewhere, free)
+
+
+def _batches(
+    lines: Collection[correlator.Line], edited: Set[str]
+) -> Iterator[list[correlator.Line]]:
+    """The ``lines`` in the batches they are searched in, each once those before it are
+    settled: first the lines of every amount that no ``edited`` row has, together; then the
+    others, by amount and in the order the search takes them, each ``edited`` row by itself.
+
+    Whether such a row leaves the entry it finds is known only once the lines before it keep
+    theirs, and no line is searched again because it does."""
+    shared = {_wanted(line) for line in lines if line.proposal_id in edited}
+    yield [line for line in lines if _wanted(line) not in shared]
+    in_order = sorted(
+        (line for line in lines if _wanted(line) in shared),
+        key=lambda line: (_wanted(line), line.post_date, line.proposal_id),
+    )
+    for _, batch in itertools.groupby(
+        in_order, key=lambda line: line.proposal_id if line.proposal_id in edited else None
+    ):
+        yield list(batch)
+
+
+def _entries_told(
+    edited: Set[str],
+    unconfirmed: Set[str],
+    lines: Mapping[str, correlator.Line],
+    matches: Mapping[str, correlator.MatchResult],
+    answered: ExistingContract,
+    claims: Collection[correlator._Claim],
+    unverified: Collection[str],
+    passed_over: Callable[[str, Candidate], bool],
+) -> tuple[dict[str, correlator.MatchResult], set[str], dict[str, set[_EntryKey]]]:
+    """What each ``edited`` row that is not matched is told of the entries of its amount: the
+    results of those the row is queued for, then ``elsewhere`` and ``free`` as
+    :class:`_Searched` holds them. The user can create beside each of these entries, and
+    nothing but the reason tells of them, so it tells of every one that nobody has said to be
+    another line's. ``matches`` and ``claims`` stand, and nothing here changes them.
+
+    * An entry that a match of this run has taken for another line counts as if it were free
+      where it does not move what the user typed: the user is to know of it whichever line
+      comes first. One that does is that line's, as for any row, and is told of apart.
+    * A row of a source account that has more than one currency is searched here too.
+    * One that is ``unconfirmed`` is told that an entry waits for the user, as any row is."""
+    taken: dict[tuple[str, str, int], dict[str, Candidate]] = {}
+    for owner, match in matches.items():
+        if match.claim_key is not None and match.candidate is not None:
+            taken.setdefault(_wanted(lines[owner]), {})[owner] = match.candidate
+    told: dict[str, correlator.MatchResult] = {}
+    elsewhere: set[str] = set()
+    free: dict[str, set[_EntryKey]] = {}
+    for pid in edited:
+        line = lines[pid]
+        theirs = taken.get(_wanted(line), {})
+        if pid in theirs:
+            continue  # it is matched
+        lent = {owner for owner, entry in theirs.items() if passed_over(pid, entry)}
+        first, last = correlator._window(line.post_date)
+        if any(
+            first <= entry.entry.date <= last
+            for owner, entry in theirs.items()
+            if owner not in lent
+        ):
+            elsewhere.add(pid)
+        free[pid] = _free(line, answered, [each for each in claims if each[3] not in theirs])
+        if pid in unconfirmed:
+            continue
+        over = [claim for claim in claims if claim[3] not in lent]
+        hit = correlator.match_existing([line], answered, over, unverified, ())[pid]
+        reason = hit.queue_reason
+        if hit.candidate is not None and not _of_the_entry(hit, answered, over, unverified):
+            fits = _NOT_THE_TYPED if passed_over(pid, hit.candidate) else _THE_TYPED
+            # That the entry moves several currencies does not bar a create here.
+            several = reason == correlator._MULTI_CURRENCY_ENTRY
+            reason = _joined(fits, None if several else reason)
+        if reason is not None:
+            told[pid] = correlator.MatchResult("queue", queue_reason=reason)
+    return told, elsewhere, free
+
+
+def _of_the_entry(
+    hit: correlator.MatchResult,
+    answered: ExistingContract,
+    claims: Iterable[correlator._Claim],
+    unverified: Collection[str],
+) -> bool:
+    """Whether the search queued the line for what is wrong with its one candidate, so that
+    the reason tells of that entry. It can also be for one that another line claims."""
+    assert hit.candidate is not None  # noqa: S101 - the caller sees to it
+    names = (hit.candidate.claim_key, hit.candidate.content_hash)
+    if hit.queue_reason == correlator._DUPLICATE_ID:
+        return any(held.count > 1 and held.autobook_id in names for held in answered.ids)
+    if hit.queue_reason == correlator._UNVERIFIED:
+        return any(pid in unverified and entry in names for _, _, entry, pid in claims)
+    return hit.queue_reason == correlator._TRADE
+
+
+def _free(
+    line: correlator.Line, answered: ExistingContract, claims: Iterable[correlator._Claim]
+) -> set[_EntryKey]:
+    """The entries that fit ``line``, which has none itself, but for those that one of the
+    ``claims`` of its account is on. Where it is not clear which these are ("ambiguous
+    match"), every one that fits."""
+    found = correlator._in_window(line, answered)
+    mark = correlator._bookmark(tuple(line.source_account.split(":")), line.currency, answered)
+    free, unclear = correlator._unclaimed(line, found, mark, claims)
+    return {(entry.claim_key, entry.content_hash) for entry in (found if unclear else free)}
 
 
 def _wanted(line: correlator.Line) -> tuple[str, str, int]:
@@ -940,18 +1248,69 @@ def _transfer_row(
     )
 
 
+def _transfer_reasons(
+    rows: Sequence[correlator.TransferRow],
+    told: Set[str],
+    taken: Set[str],
+    free: Mapping[str, Set[_EntryKey]],
+    configured: Sequence[str],
+    currencies: Mapping[str, Set[str]],
+    store: Store,
+    coa: CoaContract,
+    existing: Existing,
+) -> dict[str, str]:
+    """Why the pairing, or else the screen, queues each of the ``pending`` ``rows`` that it
+    queues, by proposal ID. The pairing replaces ``transfers_pending``.
+
+    ``told`` holds the rows with a kept edit that are not matched. The user can approve one of
+    them whatever it is queued for, so it is told what each of the two says of it, or would say
+    of it if only that row were let in, and that an approved row books its line (``taken``).
+    This gives it no reservation, takes none away and changes nothing of another row."""
+    # Before the pairing itself, for each time it runs it replaces the reservations.
+    left_out = {
+        row.proposal_id: _if_let_in(row, rows, configured, currencies, store)
+        for row in rows
+        if row.proposal_id in told and not row.eligible
+    }
+    paired = _pair(rows, configured, currencies, store, told)
+    pending = [row for row in rows if row.status == "pending"]
+    screened = _screen(
+        pending,
+        paired | dict.fromkeys(told, correlator.PairResult("create")),
+        store,
+        coa,
+        currencies,
+        existing,
+        free,
+    )
+    reasons: dict[str, str] = {}
+    for pid in (row.proposal_id for row in pending):
+        # No row but one that is told has more than one of these.
+        reason = _joined(
+            left_out.get(pid, paired[pid].queue_reason),
+            correlator._PENDING_TRANSFER if pid in told and pid in taken else None,
+            screened.get(pid),
+        )
+        if reason is not None:
+            reasons[pid] = reason
+    return reasons
+
+
 def _pair(
     rows: Sequence[correlator.TransferRow],
     configured: Sequence[str],
     currencies: Mapping[str, Set[str]],
     store: Store,
+    told: Set[str],
 ) -> dict[str, correlator.PairResult]:
     """The pairing of ``rows``, which replaces ``transfers_pending``.
 
     The pairing gives a row's status no part, but an approved row is to be booked whatever
     it says: no queue result can be written to it. So its reservations stand, and a
     pending row that would book one movement with it, because either expects the other's
-    line, is queued. That row reserves nothing, so the others are paired without it."""
+    line, is queued. That row reserves nothing, so the others are paired without it.
+
+    It gives a row one reason, but one of the ``told`` gets every one (:func:`_beside`)."""
     unmapped = currencies.keys() - set(configured)
     paired = correlator.correlate_transfers(rows, configured, unmapped, store)
     reserves = {row.proposal_id: _reservations(row, currencies.keys()) for row in rows}
@@ -979,7 +1338,80 @@ def _pair(
         if proposal_id in standing or paired[proposal_id].outcome == "create"
         for reservation in reserved
     )
+    kept = standing | {pid for pid, result in paired.items() if result.outcome == "create"}
+    unmatched = [row for row in rows if not row.matched]
+    for row in rows:
+        if row.proposal_id in told:
+            own = paired[row.proposal_id]
+            more = _beside(row, unmatched, reserves, kept, decidable)
+            paired[row.proposal_id] = replace(
+                own, queue_reason=_joined(own.queue_reason, *more)
+            )
     return paired
+
+
+def _beside(
+    row: correlator.TransferRow,
+    unmatched: Sequence[correlator.TransferRow],
+    reserves: Mapping[str, Sequence[Reservation]],
+    kept: Set[str],
+    decidable: Set[str],
+) -> Iterator[str]:
+    """What the one reason that the pairing gives ``row`` can hide, by the pairing's own
+    rules. "Counterpart not bookable": a row that is not decided would book its line, or the
+    line it would book is one that the gate holds. "Pending transfer": a row that is to be
+    booked, one of ``kept``, would book its line, or the line it would book is approved. The
+    pairing keeps no row of which either is true. ``unmatched`` are the rows without an entry;
+    ``row`` can be among them, but is never its own other side."""
+    mine = {(row.source_account, row.currency): [row]}
+    lines: dict[tuple[str, str], list[correlator.TransferRow]] = {}
+    for other in unmatched:
+        lines.setdefault((other.source_account, other.currency), []).append(other)
+    leading = {
+        r.proposal_id for r in unmatched if correlator._expected(reserves[r.proposal_id], mine)
+    }
+    expected = correlator._expected(reserves[row.proposal_id], lines)
+    approved = {r.proposal_id for r in unmatched if r.status == "approved"}
+    # An account of which some row leads back, at whatever amount, has the row's other side,
+    # so a line that the gate holds there is not it.
+    sides = {
+        r.source_account
+        for r in unmatched
+        if r.currency == row.currency
+        and r.amount_cents * row.amount_cents < 0
+        and any(
+            each.counterpart_account == row.source_account
+            and each.window_start <= row.post_date <= each.window_end
+            for each in reserves[r.proposal_id]
+        )
+    }
+    held = {r.proposal_id for r in unmatched if r.gate_held and r.source_account not in sides}
+    if leading - decidable or expected & held:
+        yield correlator._NOT_BOOKABLE
+    if leading & kept or expected & approved:
+        yield correlator._PENDING_TRANSFER
+
+
+def _if_let_in(
+    row: correlator.TransferRow,
+    rows: Sequence[correlator.TransferRow],
+    configured: Sequence[str],
+    currencies: Mapping[str, Set[str]],
+    store: Store,
+) -> str | None:
+    """Why the pairing would queue ``row``, one of the ``rows`` that it does not decide, if
+    only that one were let in; None where it would keep it. A source account that is not
+    configured then comes last in the configuration, and no other row of it is let in.
+    ``transfers_pending`` is replaced, so the pairing itself has to run after this."""
+    order = [*configured, *({row.source_account} - set(configured))]
+    asked = [
+        replace(each, eligible=True, matched=False, gate_held=False)
+        if each.proposal_id == row.proposal_id
+        else replace(each, eligible=each.eligible and each.source_account in configured)
+        for each in rows
+    ]
+    paired = _pair(asked, order, currencies, store, {row.proposal_id})
+    return paired[row.proposal_id].queue_reason
 
 
 def _reservations(row: correlator.TransferRow, accounts: Set[str]) -> list[Reservation]:
@@ -1019,10 +1451,16 @@ def _screen(
     coa: CoaContract,
     currencies: Mapping[str, Set[str]],
     existing: Existing,
+    free: Mapping[str, Set[_EntryKey]],
 ) -> dict[str, str]:
     """Why the screen queues each of the ``rows`` that it queues (proposal 0005 section 7,
     *A booked side whose amount differs*). Only the rows ``paired`` leaves create-eligible
-    are screened."""
+    are screened.
+
+    ``free`` holds, for each row with a kept edit, the entries of its own amount that nobody
+    has said to be another line's. The search has told the row of these, and that the amounts
+    disagree would be false of them. Such a row has every reason that the screen finds, any
+    other the first."""
     if not any(paired[row.proposal_id].outcome == "create" for row in rows):
         return {}
     own = {a.path for a in coa.accounts if a.root in ("assets", "liabilities")}
@@ -1045,11 +1483,24 @@ def _screen(
         set(store.ids_with_status("unverified")),
         own,
     )
-    return {
-        proposal_id: result.queue_reason
-        for proposal_id, result in screened.items()
-        if result.queue_reason is not None
-    }
+    reasons: dict[str, str] = {}
+    for proposal_id, result in screened.items():
+        reason = result.queue_reason
+        if proposal_id in free:
+            found = [each for searched in result.accounts for each in searched.findings]
+            held = any(each.held for each in found)
+            others = {_key(each.occurrence) for each in found if not each.held}
+            reason = _joined(
+                correlator._UNVERIFIED if held else None,
+                correlator._AMOUNTS_DISAGREE if others - free[proposal_id] else None,
+            )
+        if reason is not None:
+            reasons[proposal_id] = reason
+    return reasons
+
+
+def _key(found: Occurrence) -> _EntryKey:
+    return found.autobook_id, found.review_fingerprint  # the latter is its content hash
 
 
 def _request(
