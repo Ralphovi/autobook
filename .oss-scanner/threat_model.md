@@ -719,6 +719,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   short with an ellipsis, and `review-file` refuses (exit 2, nothing recorded) a review
   whose file would be over the parser's limits, so it writes no file its own parser
   refuses.
+  Only a description is cut or marked as cut: a line without one, every posting line
+  included, ends with its account, since the parser would read the ellipsis as one more
+  column.
   Saving the file approves every row marked `a` in it. `autobook decide --from FILE
   [--check]` reads it back (built): a strict parser that is a pure function of the file's
   bytes and typed facts (the review record, the listed rows' staging columns, the chart of
