@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Final, Literal
 
@@ -50,6 +50,7 @@ _LINE_CENTS: Final = range(-(2**63), 2**63)  # what admission accepts and stagin
 
 # Queue reasons: fixed text, never a memo, name, account or amount.
 _AMBIGUOUS: Final = "ambiguous match"
+_NOT_CONFIGURED: Final = "the source account is not configured"
 _MULTI_CURRENCY_SOURCE: Final = "the source account has more than one currency"
 _DUPLICATE_ID: Final = "the entry's autobook-id is on more than one entry"
 _UNVERIFIED: Final = "the entry is claimed by an unverified row"
@@ -80,11 +81,15 @@ class Line:
 @dataclass(frozen=True)
 class MatchResult:
     """One line's result: ``match_existing`` with the entry's claim key, ``queue`` with
-    its reason, or all None for no match, which leaves the line to classification."""
+    its reason, or all None for no match, which leaves the line to classification.
+
+    ``candidate`` is the entry where exactly one is free for the line, matched or queued:
+    what the FX-leg gate looks at. It is no part of the answer, so it is not compared."""
 
     disposition: Literal["match_existing", "queue"] | None = None
     claim_key: str | None = None
     queue_reason: str | None = None
+    candidate: Candidate | None = field(default=None, repr=False, compare=False)
 
 
 def match_existing(
@@ -123,13 +128,17 @@ def match_existing(
                 "queue", queue_reason=_MULTI_CURRENCY_SOURCE
             )
             continue
-        found = _search(line, existing, held, unverified, duplicated)
-        if found is None:
+        found, reason = _search(line, existing, held, unverified, duplicated)
+        if reason is not None:
+            results[line.proposal_id] = MatchResult(
+                "queue", queue_reason=reason, candidate=found
+            )
+        elif found is None:
             results[line.proposal_id] = MatchResult()
-        elif isinstance(found, str):
-            results[line.proposal_id] = MatchResult("queue", queue_reason=found)
         else:
-            results[line.proposal_id] = MatchResult("match_existing", found.claim_key)
+            results[line.proposal_id] = MatchResult(
+                "match_existing", found.claim_key, candidate=found
+            )
             # An entry that gained an ID since the row claimed it by its hash is held once,
             # by the ID.
             held.discard(_claim(line, found.content_hash))
@@ -147,34 +156,38 @@ def _search(
     held: set[_Claim],
     unverified: Collection[str],
     duplicated: set[str],
-) -> Candidate | str | None:
-    """The predicate and the holds for one line, over the claims ``held``: the entry to
-    match, the reason to queue the line, or None for no match. A row's own claim neither
-    excludes nor holds its candidate."""
+) -> tuple[Candidate | None, str | None]:
+    """The predicate and the holds for one line, over the claims ``held``: the one entry
+    that is free for it, if there is exactly one, and the reason to queue the line, if
+    there is one. A row's own claim neither excludes nor holds its candidate."""
     others = [claim for claim in held if claim[3] != line.proposal_id]
     account = tuple(line.source_account.split(":"))
     found, mark = _in_window(line, existing), _bookmark(account, line.currency, existing)
     candidates = [entry for entry in found if not _evidenced(entry, mark)]
     free, unclear = _unclaimed(line, found, mark, others)
     if unclear or len(free) > 1:
-        return _AMBIGUOUS
+        return None, _AMBIGUOUS
+    only = free[0] if free else None
     # The next two holds look at claimed candidates too: "no match" would send the line on
     # to be created. A claim names an ID, so it cannot say which of the entries carrying it
     # is the claimed one; and a write that is not validated may yet turn out to be this line.
     if any(candidate.claim_key in duplicated for candidate in candidates):
-        return _DUPLICATE_ID
+        return only, _DUPLICATE_ID
     # deferred: #302, #38 - found by the claim's ID or hash only, so an edit of the entry or
     # a removed ID releases the hold. No row can be `unverified` before #38.
     waiting = {entry for _, _, entry, proposal in others if proposal in unverified}
     if any(not waiting.isdisjoint((c.claim_key, c.content_hash)) for c in candidates):
-        return _UNVERIFIED
-    if not free:
-        return None
-    (only,) = free
-    moved = {m.currency for m in only.net_movements if Decimal(m.amount) != 0}
-    if len(moved) > 1:
-        return _MULTI_CURRENCY_ENTRY
-    return _TRADE if only.trade_evidence else only
+        return only, _UNVERIFIED
+    if only is None:
+        return None, None
+    if _moves_several(only):
+        return only, _MULTI_CURRENCY_ENTRY
+    return only, _TRADE if only.trade_evidence else None
+
+
+def _moves_several(candidate: Candidate) -> bool:
+    """Whether the entry moves more than one currency, however it balances."""
+    return len({m.currency for m in candidate.net_movements if Decimal(m.amount) != 0}) > 1
 
 
 def _unclaimed(
@@ -302,9 +315,11 @@ class TransferRow:
 
     ``postings`` are the destination postings, the source posting left out, each an account
     path and its cents, as :func:`~autobook.staging.load_splits` returns them: for an
-    ``approved`` row the ones the user saved, else the proposed ones. ``eligible`` is the
-    FX-leg gate's result, and ``matched`` says that the row is resolved as
-    ``match_existing``. No result depends on ``status``."""
+    ``approved`` row the ones the user saved, else the proposed ones. ``eligible`` says
+    whether the row may be booked as it stands. ``gate_held`` is set on one that may not
+    because the FX-leg gate holds its postings, or those of an entry that may be its line.
+    ``matched`` says that the row is resolved as ``match_existing``. No result depends on
+    ``status``."""
 
     proposal_id: str
     source_account: str
@@ -315,6 +330,7 @@ class TransferRow:
     postings: tuple[tuple[tuple[str, ...], int], ...]
     eligible: bool = True
     matched: bool = False
+    gate_held: bool = False
 
 
 @dataclass(frozen=True)
@@ -351,7 +367,9 @@ def correlate_transfers(
       both movements and is kept; configuration order breaks a tie. Where neither does,
       both are queued.
     * A row that is not eligible, or is of an ``unmapped`` account, is not decided here.
-      The other side of its pair, and any line it would have reserved, is queued.
+      The other side of its pair, and any line it would have reserved, is queued. The line
+      of a ``gate_held`` row counts as the other side of a transfer whatever the row posts:
+      a row that would reserve it, with no counterpart in that account, is queued too.
     * A kept row reserves the line it expects in every other account it posts into, and
       a row that matches is queued, whatever it posts.
 
@@ -391,7 +409,7 @@ def correlate_transfers(
     }
     expects = {pid: _expected(wanted[pid], lines) for pid in unresolved}
 
-    reasons = _pair_reasons(unresolved, lines, moves, decidable, sources)
+    reasons = _pair_reasons(unresolved, lines, moves, expects, decidable, sources)
     # A row that is never kept may not represent both movements, so the lines it expects are
     # not booked alone either. The pairing's own reason stands.
     for pid in unresolved.keys() - decidable:
@@ -438,10 +456,12 @@ def _pair_reasons(
     rows: Mapping[str, TransferRow],
     lines: _Lines,
     moves: Mapping[str, Mapping[str, int]],
-    decidable: Collection[str],
+    expects: Mapping[str, set[str]],
+    decidable: set[str],
     sources: Sequence[str],
 ) -> dict[str, str]:
-    """Why the pairing queues each ``decidable`` row that it queues."""
+    """Why the pairing queues each ``decidable`` row that it queues. ``expects`` holds the
+    rows whose lines each row would reserve."""
     partners = {
         pid: [
             other
@@ -472,6 +492,14 @@ def _pair_reasons(
                 reasons[pid] = _AMOUNTS_DISAGREE
             elif not mine or (theirs and not first):
                 reasons[pid] = _PENDING_TRANSFER
+    # A line the gate holds may be a row's other side all the same: where its own rule or
+    # guess leads elsewhere, one of the two is wrong, and the user has to say which. Not where
+    # the row has its other side in that account.
+    for pid in decidable - reasons.keys():
+        there = {other.source_account for other in partners[pid]}
+        held = {rows[line].source_account for line in expects[pid] if rows[line].gate_held}
+        if held - there:
+            reasons[pid] = _NOT_BOOKABLE
     return reasons
 
 

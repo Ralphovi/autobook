@@ -27,6 +27,7 @@ IMPLEMENTED = {
     "autobook.pipeline.correlator",
     "autobook.pipeline.decide",
     "autobook.pipeline.disposition",
+    "autobook.pipeline.fx_gate",
     "autobook.pipeline.handback",
     "autobook.pipeline.mining",
     "autobook.pipeline.normaliser",
