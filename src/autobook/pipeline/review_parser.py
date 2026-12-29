@@ -61,7 +61,7 @@ __all__ = [
 ]
 
 Account = tuple[str, ...]
-Kind = Literal["keep", "omitted", "create", "confirm", "match", "skip", "reject"]
+Kind = Literal["keep", "omitted", "create", "confirm", "match", "skip"]
 
 _HEADER: Final = re.compile(r"# autobook-review ([0-9A-HJKMNP-TV-Z]{26}) *")
 # A row's ID, then for a candidate line its kind and fingerprint, then a posting number,
@@ -77,16 +77,22 @@ _SPLIT: Final = "(split)"
 _ORPHANED: Final = "(orphaned match)"
 
 # The row statuses each offer allows (the spec, *Offer*, R4 K1, R5, R6). ``m`` is never
-# one: it goes on a candidate line.
+# one: it goes on a candidate line. No renderer writes ``evidence_only`` any more, but a
+# review recorded before can hold it.
 _STATUSES: Final[dict[str, str]] = {
-    "full": "a?sx",
-    "fx_confirmation": "a?sx",
-    "no_chosen_match": "a?sx",
-    "orphan": "?x",
-    "evidence_only": "?x",
+    "full": "a?s",
+    "fx_confirmation": "a?s",
+    "no_chosen_match": "a?s",
+    "orphan": "?",
+    "evidence_only": "?",
     "no_create": "?",
-    "no_create_multi": "?sx",
+    "no_create_multi": "?s",
 }
+# A bank line ends in the ledger (proposal 0005 section 11.2), so no mark rejects one. The
+# one text for an `x`, whatever the row: not every row takes `s`, so it does not claim so.
+_NO_REJECT: Final = (
+    "`x` is no decision on a bank line: leave `?`, or mark `s` where the row takes it"
+)
 # The offers under which `a` creates, so a typed-over destination can change the searches.
 _CREATING: Final = ("full", "fx_confirmation", "no_chosen_match")
 # The offers under which the user may write a split: not a match, not FX-gated (proposal
@@ -339,7 +345,9 @@ def _check_status(number: int, status: str, *, candidate: bool) -> None:
             raise ReviewFileError("unknown mark on a candidate line", number)
     elif status == "m":
         raise ReviewFileError("`m` goes on a candidate line, not a row line", number)
-    elif status not in ("a", "?", "s", "x"):
+    elif status == "x":
+        raise ReviewFileError(_NO_REJECT, number)
+    elif status not in ("a", "?", "s"):
         raise ReviewFileError("unknown status", number)
 
 
@@ -838,7 +846,7 @@ def _decoded(
         if held is not None and held_line is None:
             return "match", _held_choice(held)
         return "keep", None
-    return ("skip" if status == "s" else "reject"), None
+    return "skip", None
 
 
 def _checked_create(

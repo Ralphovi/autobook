@@ -496,7 +496,10 @@ one does not produce an error — it produces a wrong ledger.
   Undo refuses while a row outside the batch (`pending`, `approved`,
   `unverified` or `applied`) still has a `matched_entry` equal
   to a proposal ID it would remove (a transfer's second side); that row is
-  undone or rejected first. Undoing a matched row releases its claim
+  first undone (`applied`), marked `s` (`pending`, `approved`; where the review
+  offers no `s`, its `m` is cleared instead, once no identical entry in the
+  ledger hides that `m`) or rejected with `resolve --reject` (`unverified`):
+  proposal 0005 §10.5. Undoing a matched row releases its claim
   (`matched_entry` is cleared). Only rows of open statements can be undone;
   a completed statement is corrected in the ledger by hand.
 - **A refusal writes nothing.** The batch gate, the version gate and an

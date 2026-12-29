@@ -264,7 +264,7 @@ large language model (LLM) tail — after the structural checks:
 out_of_scope?             → disposition out_of_scope, stop (a staged FX leg is
                             searched and gated again on every run, §7);
                             on a multi-currency source it stays in review
-                            for m, s or x; on any source it is shown for m
+                            for m or s; on any source it is shown for m
                             when it has a candidate, or for an evidence-only
                             decision when evidence defers an assertion; never
                             a create (§7)
@@ -705,9 +705,12 @@ returns the rows to `pending`.
 Undo refuses (exit code 4) while a row outside the batch that is `pending`,
 `approved` or `applied` has a `matched_entry` equal to the proposal ID of an
 entry it would remove — the second side of a transfer matched to the entry this
-batch created — and names those rows; they are undone or rejected first
-(proposal 0005 §10.5). It never touches any other entry or any other
-file.
+batch created — and names those rows. An `applied` one is undone first. A
+`pending` or `approved` one is marked `s`; where the review offers no `s` (a
+no-create row of a single-currency source), its `m` is cleared instead. An
+identical entry in the ledger hides that `m`, so the user first removes the copy
+and takes a new review (proposal 0005 §10.5). It never touches any other entry
+or any other file.
 
 ## 6.8 Refusal
 
