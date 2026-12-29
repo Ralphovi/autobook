@@ -9,6 +9,7 @@ record it implies out. It reads nothing and is deterministic. :func:`review_pend
 feeds it what staging holds today and records the review; ``autobook review-file`` runs
 it. Staging records no batch, rule-``auto`` or ambiguity gate yet, so every row the command
 shows is ``?``. It does record the FX-leg gate's result, and the file shows it.
+A row whose proposal the user has typed over has no ``rule`` or ``knn`` comment.
 A row the ledger search matched has a comment that says so, and so has one that an entry
 waits to be confirmed for, where its queue reason does not say it; no candidate line is
 shown yet (#299).
@@ -778,12 +779,16 @@ def write_review_file(review_id: str, rows: Sequence[ReviewRow]) -> Review:
 
 def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
     """What staging holds of the row. It records no batch gate, no candidates and no
-    number of currencies; what is not recorded stays unset, so the row is ``?``."""
+    number of currencies; what is not recorded stays unset, so the row is ``?``.
+
+    ``method`` describes what the classifier proposed. Where the user has typed over that
+    (:func:`autobook.staging.holds_typed`), it is left out, so the row has no comment that
+    names a rule or a model, and :func:`may_premark` never writes it ``a``."""
     legs = tuple(
         FxLeg(":".join(account), currency, result)
         for account, currency, result in staging.load_fx_gate(pending.fx_gate)
     )
-    method = cast("Method | None", pending.method)
+    method = None if pending.typed else cast("Method | None", pending.method)
     knn: tuple[tuple[str, float], ...] = ()
     if (
         method == "knn"
@@ -817,8 +822,9 @@ def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
         fx_legs=legs,
         in_ledger=pending.matched_entry is not None,
         # Any other reason of such a row is the search's or the gate's own, about the entry.
+        # That of a row with a kept edit can go on, with what is known of a transfer.
         may_be_in_ledger=bool(pending.match_held)
-        and (bool(legs) or pending.queue_reason == correlator._NOT_CONFIGURED),
+        and (bool(legs) or (pending.queue_reason or "").startswith(correlator._NOT_CONFIGURED)),
     )
 
 
