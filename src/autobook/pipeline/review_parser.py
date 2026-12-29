@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
 from autobook.contracts import CoaAccount, CoaContract
+from autobook.pipeline import fx_gate
 
 # The renderer's own formatting and limits, so that what the parser compares and refuses
 # cannot drift from what it writes.
@@ -36,7 +37,9 @@ from autobook.pipeline.review_file import (
     MAX_FILE_BYTES,
     MAX_LINE_BYTES,
     _column,
+    _components,
     _money,
+    _shown,
 )
 
 __all__ = [
@@ -91,6 +94,15 @@ _WRITABLE: Final = ("full", "no_chosen_match")
 # A part of a split the user writes: a whole number of cents, two decimals, as `_money`
 # writes it; the parser re-renders it to refuse every other spelling.
 _PART: Final = re.compile(r"(-?)([0-9]{1,15}),([0-9]{2}) (\S+)")
+
+# Why the FX-leg gate or an unconfirmed entry refuses an `a`: fixed text.
+_EXCLUDED: Final = (
+    "the FX-leg gate excludes the row (FX leg or two currencies), so `a` cannot book it: "
+    "mark it `s` and book it by hand, or type another account"
+)
+_UNCONFIRMED: Final = (
+    "the entry in the ledger has to be confirmed first, so `a` cannot create beside it"
+)
 
 
 class Refusal(ValueError):
@@ -150,6 +162,7 @@ class StagedRow:
     human_correction: str | None = None
     orphaned: bool = False  # its claim is orphaned (proposal 0005 section 8.2)
     rule_id: str | None = None  # the rule that proposed it, where its method is `rule`
+    match_held: bool = False  # an entry waits for the user: `a` cannot create beside it
 
 
 @dataclass(frozen=True)
@@ -166,12 +179,16 @@ class ListedRow:
 class ReviewFacts:
     """Everything the parser knows besides the file. ``listed`` and ``staged`` are keyed
     by proposal ID; ``unlisted`` are the IDs staging holds that the review does not list;
-    ``claims`` are the claims in force, as (source account, currency, entry, proposal)."""
+    ``claims`` are the claims in force, as (source account, currency, entry, proposal).
+    ``accounts`` is what the FX-leg gate knows of the accounts now, and ``gate_results``
+    the gate results the review showed, by proposal ID, as the review record holds them."""
 
     review_id: str
     listed: Mapping[str, ListedRow]
     staged: Mapping[str, StagedRow]
     coa: CoaContract
+    accounts: fx_gate.Accounts
+    gate_results: Mapping[str, Sequence[Mapping[str, Any]]]
     unlisted: frozenset[str] = frozenset()
     claims: tuple[tuple[Account, str, str, str], ...] = ()
 
@@ -199,9 +216,12 @@ class Decision:
     searches the review ran (R3). ``unrelated`` is what the file marks ``u`` (R5), in the
     shape of one screen of ``shown``. ``approval`` and ``approved_set`` are R3's.
     ``queued`` marks a create that records no approval: a trade line's fixed destination
-    that has stopped being open. ``reasserts`` marks a ``match`` that re-asserts the match
-    the review held (``held_match`` ``chosen`` or ``rebound``), which G2 accepts only
-    while the row still holds it.
+    that has stopped being open. Two more do, both from the FX-leg gate:
+    ``unshown_currency``, a destination typed over whose currency is unknown and which the
+    review did not show so, and ``gate_changed``, a row nobody typed over whose result is
+    no longer the one the review showed. ``reasserts`` marks a ``match`` that re-asserts
+    the match the review held (``held_match`` ``chosen`` or ``rebound``), which G2 accepts
+    only while the row still holds it.
     """
 
     proposal_id: str
@@ -212,6 +232,8 @@ class Decision:
     typed_over: bool = False
     searches_changed: bool = False
     queued: bool = False
+    unshown_currency: bool = False
+    gate_changed: bool = False
     match: MatchChoice | None = None
     held_source: str | None = None  # the review's held_match, its match_source
     reasserts: bool = False
@@ -424,11 +446,8 @@ class _Chart:
         self, row: StagedRow, destination: Account | None, splits: Sequence[SplitPosting]
     ) -> set[tuple[Account, int]]:
         """The destination searches the postings give (the spec, R3)."""
-        postings = [(p.account, p.amount) for p in splits]
-        if not splits and destination is not None:
-            postings = [(destination, -row.amount)]
         legs: Counter[Account] = Counter()
-        for account, amount in postings:
+        for account, amount in _postings(row, destination, splits):
             if account in self.own:
                 legs[account] += amount
         return set(legs.items())
@@ -861,7 +880,51 @@ def _approval(kind: Kind, match: MatchChoice | None) -> dict[str, Any] | None:
     }
 
 
-def _decision(chart: _Chart, row: StagedRow, listed: ListedRow, block: _Block) -> Decision:
+def _postings(
+    row: StagedRow, destination: Account | None, splits: Sequence[SplitPosting]
+) -> list[tuple[Account, int]]:
+    """The destination postings of the row as saved, each an account and its cents."""
+    if destination is not None:
+        return [(destination, -row.amount)]
+    return [(p.account, p.amount) for p in splits]
+
+
+def _gate(
+    facts: ReviewFacts,
+    row: StagedRow,
+    postings: Sequence[tuple[Account, int]],
+    *,
+    typed_over: bool,
+    number: int,
+) -> tuple[bool, bool]:
+    """The FX-leg gate over the saved postings of a row marked ``a``: ``unshown_currency``
+    and ``gate_changed`` as :class:`Decision` holds them. It refuses the file for a leg
+    Autobook cannot book. A row nobody typed over is compared with what the review showed
+    first, and one that differs is left as it is, nothing about it refused."""
+    source = ":".join(row.source_account)
+    moved = [(account, row.currency, cents) for account, cents in postings]
+    legs = fx_gate.held_legs(source, moved, facts.accounts)
+    # As the review record writes a leg.
+    found = {
+        (tuple(_components(":".join(leg.account))), _column(leg.currency), _shown(leg.result))
+        for leg in legs
+    }
+    shown = {
+        (tuple(leg["account"]), leg["currency"], leg["result"])
+        for leg in facts.gate_results.get(row.proposal_id, ())
+    }
+    if not typed_over and found != shown:
+        return False, True
+    if fx_gate.excludes(legs):
+        raise ReviewFileError(_EXCLUDED, number)
+    # The legs left are of unknown currency, and only an edit brings one the review did not
+    # show.
+    return not found <= shown, False
+
+
+def _decision(
+    facts: ReviewFacts, chart: _Chart, row: StagedRow, listed: ListedRow, block: _Block
+) -> Decision:
     """The one decision the file gives a row it lists, or why it gives none."""
     line = block.row
     assert line is not None  # noqa: S101 - `_check_parents` and the caller see to it
@@ -891,10 +954,19 @@ def _decision(chart: _Chart, row: StagedRow, listed: ListedRow, block: _Block) -
         and chart.searches(row, destination, splits)
         != chart.searches(row, row.clearing_destination or row.destination, row.splits)
     )
-    queued = False
+    queued = unshown_currency = gate_changed = False
     if kind == "create" and row.status != "applied":
-        queued = _checked_create(chart, row, destination, splits, line.number)
-    approval = None if searches_changed or queued else _approval(kind, match)
+        if row.match_held:
+            raise ReviewFileError(_UNCONFIRMED, line.number)
+        postings = _postings(row, destination, splits)
+        if postings:
+            unshown_currency, gate_changed = _gate(
+                facts, row, postings, typed_over=typed_over, number=line.number
+            )
+        if not gate_changed:
+            queued = _checked_create(chart, row, destination, splits, line.number)
+    unapproved = searches_changed or queued or unshown_currency or gate_changed
+    approval = None if unapproved else _approval(kind, match)
     judged = [] if marks.create_u else [marks.records[name] for name in marks.unrelated]
     return Decision(
         row.proposal_id,
@@ -905,6 +977,8 @@ def _decision(chart: _Chart, row: StagedRow, listed: ListedRow, block: _Block) -
         typed_over=typed_over,
         searches_changed=searches_changed,
         queued=queued,
+        unshown_currency=unshown_currency,
+        gate_changed=gate_changed,
         match=match,
         held_source=marks.held_source,
         reasserts=reasserts,
@@ -955,7 +1029,7 @@ def parse_review_file(data: bytes, facts: ReviewFacts) -> tuple[Decision, ...]:
         blocks.items(), key=lambda item: item[1].row.number if item[1].row else 0
     )
     decisions = [
-        _decision(chart, facts.staged[proposal], facts.listed[proposal], block)
+        _decision(facts, chart, facts.staged[proposal], facts.listed[proposal], block)
         for proposal, block in listed_blocks
     ]
     for proposal, listed in facts.listed.items():
