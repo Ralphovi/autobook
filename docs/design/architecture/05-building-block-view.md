@@ -998,8 +998,9 @@ never by the source's.
 One found queues the row ("transfer amounts disagree"). An entry an `unverified` row
 claims is found whatever its date and claims, and queues the row with that hard hold,
 which the result marks (§8.2). Every screened row carries what was found per account,
-nothing included. The pairing's decisions and reservations stay as they are. Refusing an
-approval over a held entry is not built (#299, #38).
+nothing included. The pairing's decisions and reservations stay as they are. The review
+file shows what the screen finds (*Review file*), and an approval is bound to what it
+showed. Refusing to apply one over an entry that has come since is not built (#38).
 
 A **payment provider** (a wallet that pays merchants and is funded from a bank
 account) is configured per provider, with the memo pattern that marks a bank line
@@ -1662,8 +1663,8 @@ take out what a row without a kept edit no longer needs (*A kept edit*, below).
     it. That holds also for an entry that the FX-leg gate would hold or that moves more than
     one currency, and for a typed account that the gate holds: the user can still approve
     the row. An entry that **does** move every account typed and that the gate holds is an
-    early match like any other: `match_held` is set, and `a` is refused until the entry can
-    be confirmed (#299).
+    early match like any other: `match_held` is set, and `a` is refused (*Review file*
+    shows the entry).
   - **What the row is told.** `decide` refuses `a` on such a row only where `match_held` is
     set, or where its source or its destination cannot be booked. Everywhere else nothing
     but `queue_reason` keeps the user from booking one payment twice. So it names **every**
@@ -1720,11 +1721,10 @@ take out what a row without a kept edit no longer needs (*A kept edit*, below).
   decided, and the digits are of a SHA-256 over the rules file's bytes and the kNN
   settings, the half-life included.
 
-Not built: the LLM tail (#45); the trade screens (#127); payment providers (#233);
-candidate lines in the review file (#299), so nothing lets the user confirm a proposed
-match, or the entry of a dropped one, and a matched row stays `pending`. An account typed
-over in the review is searched only by the next `propose`, and only where the edit is kept.
-The screen's findings are not stored.
+Not built: the LLM tail (#45); the trade screens (#127); payment providers (#233). An
+account typed over in the review is searched only by the next `propose`, and only where the
+edit is kept. What the search and the screen find is not stored by `propose`: `review-file`
+finds it again, and records it with the review.
 
 #### FX-leg gate
 
@@ -1806,7 +1806,8 @@ add up to zero in one move nothing there.
   queues it, and `decide` refuses `a` on it. The same goes for a row the search itself
   queued over one candidate, if that moves more than one currency, whatever its accounts
   (a conversion, a payment abroad), or the gate would hold it: it keeps the search's
-  reason if its own postings pass. Confirming the entry needs its candidate line (#299). A
+  reason if its own postings pass. The entry of such a row stands under it (*Review file*),
+  to confirm with `m` where the row's offer allows that. A
   row with several candidates is queued as "ambiguous match", which bars no `a`. Nor does
   an entry that does not move what the user typed for the row (*A kept edit*).
 - **The reason of a held row** is the gate's, whatever the search found. Where
@@ -1868,34 +1869,115 @@ writer exists (build step 5) that is all saving the file can do.
 **As built (#32).** `pipeline/review_file.py` holds the renderer, `write_review_file`: typed
 review rows in; the file and the review record it implies out, the same bytes for the same
 rows. `may_premark` is the one place that decides `a`. `autobook review-file` reads the
-pending queue (`staging.pending_queue`), renders it, records the review (`reviews`) and
-writes the file to standard output, in one `BEGIN IMMEDIATE` transaction; the file is
+pending queue (`staging.pending_queue`), loads the main ledger, searches it for each row
+(*Entries under a row*, below), renders the rows, records the review (`reviews`) and
+writes the file to standard output; from the first staging read to the record it is one
+`BEGIN IMMEDIATE` transaction, and the review record is all it writes. The file is
 written after the commit, so a review whose file could not be written is one nothing refers
-to. It exits 1, recording nothing, when no row is pending, and 2 on a store error or a row
-it cannot show, with a message that quotes nothing of a row but its proposal ID, where it
-has one. `version_tuple` is NULL: no version gate exists yet (#46, which must treat such a
-review as stale).
+to. It takes `--config` and, as `decide` does, refuses a store that belongs to another owned
+file. It exits 1 when no row is pending, without reading the configuration or the ledger;
+and 2 on a configuration, ledger or store error, or a row, or an entry under it, that it
+cannot show, with a message that quotes nothing of a row but its proposal ID, where it has
+one, and nothing of an entry but that it is the cause. Neither 1 nor 2 records anything.
+`version_tuple` is NULL: no version gate exists yet (#46, which must treat such a review as
+stale).
 
 `propose` writes a classification or a match to staging (*Disposition*), and the FX-leg
 gate's result, but no batch, rule-`auto` or ambiguity gate, so **every row the command
-shows is `?`**, with its proposed account, `(split)` with its postings, or `(none)`, and no
-candidate line. A row whose proposal the user has typed over (a kept edit, or one taken back
-that `propose` has not yet replaced) has no `rule` or `knn` comment and is never pre-marked:
-it shows what the user typed or, until the next `propose`, what the user has already
-corrected. A row the FX-leg gate holds has R12's `FX gate:` comment, which names each
-account, currency and result, and `may_premark` refuses a row with such a leg whatever the
-other gates say. A matched row is `(none)` with the comment "already in the ledger: typing
-an account and marking it a would book it twice", which names no entry. That comment is the
-only warning there: `decide` approves a create typed over a matched row, and apply has to
-search again (#38). A row with `match_held` whose reason does not tell of the entry (one the
-gate holds, or of a source that is not configured) has the comment "an entry already in the
-ledger may be this line, so a is refused, whatever the account: mark it s, or leave it at
-?", and `decide` does refuse it. The renderer covers
+shows is `?`**, with its proposed account, `(split)` with its postings, or `(none)`, and
+its candidate lines, none of them pre-marked. A row whose proposal the user has typed over
+(a kept edit, or one taken back that `propose` has not yet replaced) has no `rule` or `knn`
+comment and is never pre-marked: it shows what the user typed or, until the next `propose`,
+what the user has already corrected. A row the FX-leg gate holds has R12's `FX gate:`
+comment, which names each account, currency and result, and `may_premark` refuses a row with
+such a leg whatever the other gates say. A matched row is `(none)`; a row dispositioned
+`out_of_scope` is not listed, although the review-file specification shows one for `m`, since
+`a` on it is no create and staging records no kind of no-create row. The renderer covers
 candidate lines, no-create, orphaned, rejected, trade and split rows; of these the command
-can feed it split rows only. A row dispositioned `out_of_scope`
-is not listed, although the review-file specification shows one for `m`: staging holds no
-candidate line, no kind of no-create row and no number of currencies to show it with
-(#299).
+feeds it candidate lines and split rows.
+
+**Entries under a row** (#299). `correlator.find_shown` reads, through the reader's
+`existing` contract, what the ledger holds of every listed row, also of one `propose`
+searched less for (a row the pairing queued, one of a multi-currency source, one with a
+kept edit):
+
+- **`exact`**: the entries that move the row's source account by its amount and currency
+  within 5 days, then those that move each other asset or liability account of its proposed
+  postings by the net amount of the postings there; the source account first, the others in
+  the order of the postings. Claim-blind: an entry another row claims is shown too. The parts
+  of a split the user saved can add up to more cents in one account than a search of the
+  contract names (2**63). There the entries of the account in those days are read at any
+  amount, as a settlement window, and those of the row's amount are kept.
+- **`transfer`**: what the amount-independent screen finds in the same accounts
+  (*Correlation pass*), which hides an entry only where a validated claim does.
+- The bookmark applies to both as it does in the search and the screen.
+
+An entry has one line under the row, whatever finds it and however often: identical entries
+share one, with their number. The line is `m` where the entry passes the match predicate in
+the source account, else `e`: an entry found only in another account names that account in
+its comment, and the screen's entry shows its own amount. Every review record of a row
+whose offer takes `a` has both screens in `shown`, empty ones included, so that an
+approval is bound to what the user saw (the specification, R3). An amount is written out in
+full, however many digits it has. One that has more than a line of the file holds, as only a
+plugin or a product in the ledger can give, ends the command (exit 2) rather than leave the
+entry out. The review record holds an amount of more than 640 digits as `units`, also where
+it is whole cents, which the specification gives as an integer: Python's limit on integers as
+text, which JSON shares, can be set as low as that. The file shows the same either way.
+
+With the lines a row has its offer. A row of a source account that holds more than one
+currency, by the configuration or the statements admitted, takes `m`; so does a row the
+FX-leg gate holds that has an `m` line. A `search` match on a line section 7 only offers
+(`fx_offered`: the entry moves more than one currency, or the gate holds its postings) is
+not proposed as the match.
+
+**What the comments say of an entry.** The lines do not tell what an entry means for the
+row, so comments do. None quotes an entry; one that names a line names it by its ID, and at
+most five of them. And none names a decision that `decide` would refuse as the ledger, the
+configuration and staging stand. So "m on `<line>` confirms it" names only the lines where
+the row's offer allows `m`, that stand for one entry, of which the ledger holds no copy on
+any date and which no other row claims. But for the comment of an offered match, the
+specification lists none of these:
+
+- A matched row whose entry an `m` line shows, but which **`a` does not confirm**. Where
+  section 7 only offers the entry, on every such line, the comment is the specification's of
+  an offered match (R4): "an entry already in the ledger may be this line: m on `<line>`
+  confirms it; a books the line again", with what holds instead in place of either part.
+  Where the ledger holds a copy of an entry that it does not only offer (one identical to it,
+  or one with its `autobook-id` on any date), or another row claims either, it is "the entry
+  this row was matched to (`<line>`) cannot be confirmed now:", then the way out (remove the
+  copy, or run `autobook propose`, and review again) and what `a` does. Without the comment
+  such a row would look like one that `a` confirms, since both show `(none)`, and an account
+  typed there books the entry a second time.
+- A matched row that `a` does confirm, where **another `m` line** stands beside that of its
+  entry, such as one of an entry booked since, has "a confirms `<line>`, the entry this row
+  was matched to": both lines look the same.
+- A matched row whose entry is in the ledger, though no `m` line shows it (the bookmark
+  accounts for it, or it does not fit the line any more), has "already in the ledger: typing
+  an account and marking it a would book it twice".
+- One whose match is lost, its identity resolving to no entry, has "the entry this row was
+  matched to is not in the ledger any more: run `autobook propose` and review again before
+  you approve the row", also where the entry as edited stands under it.
+- A row without a match that has an `m` line with an entry no other row claims, such as one
+  booked by hand after `propose` ran, has "an entry already in the ledger may be this line,
+  and creating the row books it again:" and the way out. That is `m`, on the lines where
+  `decide` takes it, as above. Where only a copy keeps `m` from a line, it is the removal of
+  the copy, and the comment names that line, since the copy need not stand under the row;
+  but it is `s` or `?` where another row claims one of the two, since the entry left would be
+  that row's. Else it is another `propose`, which searches again, for a source that is not
+  configured after configuring it again; and for a trade line, which `propose` matches to
+  nothing, `s` or `?`. Where the queue reason tells of the entry already ("ambiguous match",
+  for one), the comment only says which lines take `m`, if any does: "an entry already in the
+  ledger may be this line: m on `<line>` confirms it". Where another row claims every such
+  entry, the line is a second payment, and nothing is said.
+- A row without a match that has an `e` line has "an entry already in the ledger may be the
+  other side of this line, and creating the row books it again: if it is, mark the row s, or
+  leave it at ?". An entry found only in a destination account queues no row, and one the
+  screen finds queues only a row that `propose` saw it for, so this comment is written
+  whatever the queue reason says, and whoever claims the entry.
+- A row with `match_held` whose reason does not tell of the entry (one the gate holds, or of
+  a source that is not configured) has "an entry already in the ledger may be this line, so a
+  is refused, whatever the account: m on `<line>` confirms it; else mark it s, or leave it at
+  ?", without the `m` where `decide` would not take it.
 
 `may_premark` writes `a` only where every gate is recorded as passed (batch, FX-leg, no
 `auto: false` rule, no ambiguity flag, not queued), the method is `rule` or `knn`, every
@@ -1917,9 +1999,9 @@ specification allows it. A line of settlement evidence is one whose entries the 
 records in `shown.settlement`, whether or not the row says the evidence defers an
 assertion, because `decide` takes the judgement lines from that record.
 
-**No account list read.** Proposal 0005 §4.2 has `review-file` read the chart of accounts.
-It reads none: it shows what staging records, and `decide`'s strict parser checks every
-saved account against the live chart.
+**The ledger is loaded** (proposal 0005 §4.2), as `propose` loads it, so its plugins run.
+The rows' own columns are shown as staging records them, and `decide`'s strict parser checks
+every saved account against the live chart.
 
 The format is proposal 0005 §12's; every rule of its bytes and lines is the
 [review-file specification](../specs/review-file/v1.md)'s: framing and encoding (R7), the
@@ -1928,8 +2010,9 @@ header (R8), row IDs (R9), columns and layout (R10), echoed text (R11), the comm
 `pipeline/review_file.py`, which the parser reads. Where the code differs from it, or does
 what it leaves undecided, its *Open questions* say so (38 to 43, 58), but for two things.
 The renderer takes numbers only for the document hint, and D3 (#41) brings it to the form
-that R12 gives. And the comment on a matched row, written after the `queued:` line's place,
-is not one the specification lists: it is interim until #299 shows the candidate line.
+that R12 gives. And the comments about an entry that the specification does not list
+(*Entries under a row*) are written after the `queued:` line's place, but for those of a
+matched entry that an `m` line shows, which take the place of an offered match's.
 
 - **`reviews.gate_results`** is keyed by proposal ID, one list per listed row with one
   object per FX leg the file shows: `{"account": […], "currency": "…", "result": "…"}`;
@@ -1975,15 +2058,17 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
   `unverified` rows and `u`.
 - `pipeline/decide.py` applies the specification's decide table (R4, with `s`, `x`, `a`
   and `?` on `unverified` rows) and writes `status`, `approved_account`,
-  `approved_splits`, `human_correction`, `revision`, `matched_entry`, `match_source` and,
-  for a rebind, `applied_entry`. A row the file omits, or no longer marks, is withdrawn
-  only where it is `approved`.
+  `approved_splits`, `human_correction`, `revision`, `matched_entry`, `match_source`,
+  for a rebind `applied_entry`, and `approved` in `reviews.baselines`. A row the file omits,
+  or no longer marks, is withdrawn only where it is `approved`.
 - An account column left as `review-file` wrote it is the staged account, never the shown
   text read back, which escaping may have changed; the parts of a split the user writes are
   read as text (the specification, R11). `a` with the row's account typed over is a create
   to the typed account, never a confirm of the match the review proposed (the
   specification, C129), and that account must be open on the row's date and allow its
-  currency (L1).
+  currency (L1). An `a` that names no account and confirms nothing is refused; on a row that
+  holds a match the message says that `a` does not confirm the entry and points to the
+  comment above the row, rather than ask for an account, which would book the entry again.
 - A **split the user writes** (proposal 0005 section 12) is `(split)` in a row's account
   column with posting lines that are not a proposed split's as staged: the `.0` source
   posting exactly as staged, then two parts or more numbered without gaps, each a
@@ -2060,29 +2145,48 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
   saved has no one destination and gives none. `propose` adds them to its kNN index
   (*Disposition*).
 
+**What `decide` asks the ledger** (#299). An approval is bound to the entries the review
+showed: `decide` takes them from the review record and computes none again. It judges the
+entry a row matches, or holds as its match, against the ledger as loaded now, and refuses
+the file (exit 5) otherwise:
+
+- `m`, or an `a` that confirms, needs the entry of that identity to be there once (a held
+  match: no more often than the review counted), with the review fingerprint shown, passing
+  the line's match predicate, and claimed by no other row of the source account and currency
+  once the whole file is recorded (G2). So an entry edited, deleted, copied or claimed since
+  the review is not confirmed, and two `m` cannot take one entry; a claim the same file
+  releases is free.
+- While a row's match is **lost**, its identity resolving to no entry, no file approves the
+  row (G4). A file that books nothing is accepted, and where it clears the match or
+  releases the claim the row gets a new revision, so no older review can approve it.
+- A create over a `search` match the review did not show as proposed is refused (G3),
+  except where every `m` line holding the entry had `fx_offered` and the entry is still one
+  section 7 only offers.
+- A create over candidate lines records what was shown (R3), edited or deleted since or
+  not; the second search before writing is apply's (#38).
+
+`approved` in `reviews.baselines` holds what the decision approved, in the record of the
+file's review only; a decision that ends an approval makes it null in every record of the
+row.
+
 **What `decide` does not do yet.**
 
-- It refuses (exit 5) a file with a candidate line, so no `m` or `u`: no review written
-  from staging shows one yet (#299), and the approved candidate set (R3) and the
-  judgement (R5) that `reviews.baselines` would hold are not written.
-  `decide.record` takes typed decisions and records a match or a rebind.
-- No review written from staging has the offer `fx_confirmation` either, which needs a
-  candidate (#299). So a row that is FX-gated only for a candidate's own ground (proposal
-  0005 section 12) is offered `no_chosen_match`. With one candidate, `match_held` refuses
-  its `a`. With several ("ambiguous match"), a split the user writes on it can be
-  approved.
+- It refuses (exit 5) a file that marks `u`: nothing keeps the judgement (R5) yet, which
+  the trade screens need (#127). `decide.record` takes typed decisions, without a ledger,
+  and records a rebind.
 - No version gate (#46): `version_tuple` is NULL and nothing is compared.
-- The checks that need the ledger's entries are not made: no claim is found orphaned, a
-  match's entry is not looked up (G2 checks the claims in staging only), and rejecting an
+- Some checks against the ledger are not made: no claim is found orphaned, and rejecting an
   `unverified` row takes no other row with it (G1). The rejection of an S2 trade group's
   unresolved rows together (proposal 0005 section 10.3) is the extension the S2 step must
   add.
 - R3's *A destination typed over* applies where the review record holds `shown` for the
-  row. A review written from staging records no search result there, so `a` on an account
-  typed over is recorded as usual, but for the FX-leg gate, above; proposal 0005 section
-  10.3 has `apply`, not built yet, search the destination again. Where the edit is kept
-  instead, the next `propose` searches the row and proposes it with the edit
-  (*Disposition*).
+  row, as every review now does for a row whose offer takes `a`. So a destination typed over
+  that is searched, an asset or liability account other than the source, is not approved:
+  the edit is kept, the next `propose` searches the row and proposes it with the edit
+  (*Disposition*), and the next review shows what is there. A review recorded by an earlier
+  version has no `shown`, and `a` on it is recorded as usual, but for the FX-leg gate,
+  above; proposal 0005 section 10.3 has `apply`, not built yet, search the destination
+  again.
 - A split the user writes leaves `disposition` and `method` as `propose` wrote them;
   `create_split` and `user_split` (proposal 0005 section 12) need a staging migration,
   since `method` allows neither.
@@ -2784,8 +2888,8 @@ Its limits:
   its target count as two owned files, and pointing the link at another file is not noticed
   (#110).
 - `decide` on a store that no `propose` has bound yet cannot check anything.
-- `review-file` reads no configuration: it lists the rows of whichever store
-  `XDG_DATA_HOME` selects. `rules accept` and `trial mine` name no owned file either.
+- `review-file` with no pending row reads no configuration and checks nothing. `rules
+  accept` and `trial mine` name no owned file.
 
 **Queries.** `pending_queue(store)` is the pending review queue and `status_counts(store)`
 the number of proposals per status. Both leave out rows dispositioned `out_of_scope`
@@ -2963,8 +3067,8 @@ editor or another program (proposal 0005 §4.2).
 | `autobook init` | Create the owned file with its header; print the `include` line for the user to add | creates the owned file |
 | `autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -] [--json] FILE…` | Attach a producer string to the named `FILE`; original checksums are read from standard input, never from the arguments, which other users can see (proposal 0005 §4.2). Admit the statements, dedup, correlate, classify, dispose, run the batch gate, stage | read |
 | `autobook pending` | Count and list pending proposals; exit 1 when there are none | none |
-| `autobook review-file` | Write the review file of the pending queue to standard output and record the review in staging | none: reads staging only (*Review file*, *No account list read*) |
-| `autobook decide --from FILE [--check] [--config PATH]` | Parse a saved review file and record its decisions to staging; `--check` validates and records nothing | read (account list) |
+| `autobook review-file [--config PATH]` | Write the review file of the pending queue, with the ledger's entries under its rows, to standard output and record the review in staging | read (*Review file*, *Entries under a row*) |
+| `autobook decide --from FILE [--check] [--config PATH]` | Parse a saved review file and record its decisions to staging; `--check` validates and records nothing | read (accounts, and the entries the rows match) |
 | `autobook apply --from FILE` | `decide`, then book the approved rows: write, read back, assert | **write** |
 | `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` — except a batch holding an S1 trade create, whose confirmation `--yes` cannot bypass (proposal 0005 §18.1): non-interactively it refuses without writing | **write** |
 | `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |

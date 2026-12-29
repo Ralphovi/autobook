@@ -21,7 +21,7 @@ import datetime
 import json
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -97,10 +97,7 @@ EXCLUDED = (
     "mark it `s` and book it by hand, or type another account"
 )
 TO_CONFIRM = "the entry in the ledger has to be confirmed first, so `a` cannot create beside it"
-MAY_BE_BOOKED = (
-    "#   an entry already in the ledger may be this line, so a is refused, whatever the"
-    " account: mark it s, or leave it at ?"
-)
+TOLD_MAY_BE = "#   an entry already in the ledger may be this line, so a is refused"
 
 BOOK_THEM = "note: {} bank line(s) Autobook cannot book; book them by hand\n"
 CHECK_THEM = (
@@ -109,6 +106,11 @@ CHECK_THEM = (
 )
 
 _POSTING = re.compile(r"(?P<head>(?P<id>[0-9A-Z]+)\.(?P<n>[0-9]+)\s+>\s+\S+\s+\S+\s+)\S+")
+
+
+def told_may_be(comments: Sequence[str]) -> bool:
+    """Whether the comments say, in either form, that an entry may be the line."""
+    return any(comment.startswith(TOLD_MAY_BE) for comment in comments)
 
 
 class Books(World):
@@ -186,6 +188,17 @@ class Books(World):
                 return found
             found = [*found, line] if line.startswith("#   ") else []
         raise AssertionError("the row is not in the review file")
+
+    def m_confirms(self, memo: str, text: str) -> str:
+        """What a comment says of the row's one line of kind `m`."""
+        row_id = self.id_of(memo, text)
+        (line_id,) = re.findall(rf"^{row_id}\.m[0-9a-f]{{12}}(?= )", text, re.MULTILINE)
+        return f"m on {line_id} confirms it"
+
+    def may_be_booked(self, memo: str, text: str) -> str:
+        """The comment of a row whose entry only the user can confirm."""
+        way = self.m_confirms(memo, text)
+        return f"{TOLD_MAY_BE}, whatever the account: {way}; else mark it s, or leave it at ?"
 
     def mark(self, text: str, memo: str, status: str, account: str | None = None) -> str:
         return marked(text, self.row(memo), status, account)
@@ -506,7 +519,7 @@ def test_a_stored_result_that_cannot_be_read_is_not_shown_as_none_held(world: Bo
     world.rules(rule("over", "OVER", LOOSE))
     world.proposed(world.statement(("OVER ONE", "-10.00")))
     world.sql("UPDATE proposals SET fx_gate = '{}'")
-    result = world.run("review-file")
+    result = world.run("review-file", "--config", str(world.config))
     assert (result.code, result.out) == (2, "")
     proposal = world.row("OVER ONE")["proposal_id"]
     assert f"the staged row {proposal} cannot be shown" in result.err
@@ -1064,13 +1077,14 @@ def test_a_line_booked_by_hand_and_approved_from_its_other_side_says_both(
         world.book("2026-01-02", f"by hand {number}", FOOD)
     result = world.propose(world.statement(("OVER ONE", "-10.00")))
     assert result.err == ""
-    comments = world.comments("OVER ONE", world.review())
+    text = world.review()
+    comments = world.comments("OVER ONE", text)
     if copies == 1:
         assert world.disposed("OVER ONE") == ("queue", PENDING)
-        assert MAY_BE_BOOKED in comments
+        assert world.may_be_booked("OVER ONE", text) in comments
     else:
         assert world.disposed("OVER ONE") == ("queue", f"{AMBIGUOUS}; {PENDING}")
-        assert MAY_BE_BOOKED not in comments
+        assert not told_may_be(comments)
 
 
 @pytest.mark.parametrize(
@@ -1323,7 +1337,7 @@ def test_the_approved_account_says_which_line_is_the_other_side(
         world.statement(("BACK ONE", "10.00"), source=B),
     )
     world.proposed(*files)
-    text = world.mark(world.review(), "SAVE ONE", "a", typed)
+    text = world.mark(world.before_searches(world.review()), "SAVE ONE", "a", typed)
     world.recorded(world.mark(text, "BACK ONE", "a"))
     result = world.propose(*files)
     if booked:
@@ -1836,8 +1850,14 @@ def test_nothing_is_created_beside_the_conversion_the_user_booked(
     row = world.row("GROCER ONE")
     assert (row["matched_entry"], row["match_held"]) == (None, 1)
     text = world.mark(world.review(), "GROCER TWO", "a")
-    # The reason tells of the entry already, as it did before the gate.
-    assert world.comments("GROCER ONE", text) == ["#   rule grocer", f"#   queued: {reason}"]
+    # The reason tells of the entry already, as it did before the gate, but not how to
+    # confirm it.
+    way = world.m_confirms("GROCER ONE", text)
+    assert world.comments("GROCER ONE", text) == [
+        "#   rule grocer",
+        f"#   queued: {reason}",
+        f"#   an entry already in the ledger may be this line: {way}",
+    ]
     for account in (None, FEES):
         refused = world.refused(world.mark(text, "GROCER ONE", "a", account))
         assert TO_CONFIRM in refused.err
@@ -1890,7 +1910,8 @@ def test_a_guess_beside_a_conversion_is_told_as_a_guess_and_refused(world: Books
     world.proposed(world.statement((memo, "-10.00")))
     assert world.disposed(memo) == ("queue", POSSIBLE)
     text = world.review()
-    assert world.comments(memo, text)[-2:] == [MAY_BE_BOOKED, gate_comment((G, FX))]
+    told = world.may_be_booked(memo, text)
+    assert world.comments(memo, text)[-2:] == [told, gate_comment((G, FX))]
     refused = world.refused(world.mark(text, memo, "a", FOOD))
     assert TO_CONFIRM in refused.err
 
@@ -1908,7 +1929,7 @@ def test_a_held_row_that_fits_several_entries_has_both_reasons(
     world.book("2026-01-02", "second", FEES)
     world.proposed(world.statement(("OVER ONE", "-10.00")))
     assert world.disposed("OVER ONE") == ("queue", f"{reason}; {AMBIGUOUS}")
-    assert MAY_BE_BOOKED not in world.comments("OVER ONE", world.review())
+    assert not told_may_be(world.comments("OVER ONE", world.review()))
 
 
 @pytest.mark.parametrize("booked", [LOOSE, FOOD], ids=["both-held", "only-the-proposal"])
@@ -1924,8 +1945,8 @@ def test_the_review_says_that_a_row_of_unknown_currency_may_be_booked(
     assert world.disposed("OVER ONE") == ("queue", UNKNOWN)
     assert (row["matched_entry"], row["match_source"]) == (None, None)
     text = world.review()
-    assert MAY_BE_BOOKED in world.comments("OVER ONE", text)
-    assert MAY_BE_BOOKED not in world.comments("OVER TWO", text)
+    assert world.may_be_booked("OVER ONE", text) in world.comments("OVER ONE", text)
+    assert not told_may_be(world.comments("OVER TWO", text))
     refused = world.refused(world.mark(text, "OVER ONE", "a"))
     assert TO_CONFIRM in refused.err
     world.recorded(world.mark(text, "OVER TWO", "a"))
@@ -1997,7 +2018,8 @@ def test_typing_over_to_an_unknown_currency_keeps_the_edit_and_approves_nothing(
 
     assert (
         f"row {row_id}: not approved, its edit is kept; the `open` directive of the account it"
-        " books to should name the row's currency\n"
+        " books to should name the row's currency; then run `autobook propose` and review it"
+        " again\n"
     ) in result.err
     for value in ("GROCER", "10,00", target):
         assert value not in result.err
@@ -2007,8 +2029,8 @@ def test_typing_over_to_an_unknown_currency_keeps_the_edit_and_approves_nothing(
     assert world.row("GROCER TWO")["status"] == "approved"
 
     world.open(target, "EUR")
-    again = world.review()
-    world.recorded(world.mark(again, "GROCER ONE", "a", target))
+    world.again()  # the review has to search the account typed (R3)
+    world.recorded(world.mark(world.review(), "GROCER ONE", "a"))
     row = world.row("GROCER ONE")
     assert (row["status"], row["approved_account"]) == ("approved", target)
 
@@ -2042,7 +2064,7 @@ def test_an_edit_that_takes_one_of_two_shown_results_away_is_accepted(world: Boo
     """The one that is left was shown."""
     world.rules(split_rule("part", "PART", LOOSE, SEVERAL))
     world.proposed(world.statement(("PART ONE", "-10.00")))
-    text = world.mark(world.review(), "PART ONE", "a")
+    text = world.mark(world.before_searches(world.review()), "PART ONE", "a")
     world.recorded(world.type_posting(text, "PART ONE", 1, FOOD))
     row = world.row("PART ONE")
     assert row["status"] == "approved"
@@ -2282,7 +2304,9 @@ def test_a_split_on_a_row_that_waits_for_its_entry_is_refused(world: Books) -> N
 def test_a_split_on_a_row_that_fits_several_entries_is_approved(
     world: Books, queued: Callable[..., str]
 ) -> None:
-    """As built, an ambiguous match holds back no `a`: no review shows its entries (#299)."""
+    """An ambiguous match holds back no `a`, which books beside the entries shown. The
+    split takes the proposed account's search away, so it is kept and approved once it is
+    proposed (R3)."""
     world.book("2026-01-01", "first", FOOD)
     world.book("2026-01-02", "second", FEES)
     memo = queued(world, f"; {AMBIGUOUS}")
@@ -2290,6 +2314,9 @@ def test_a_split_on_a_row_that_fits_several_entries_is_approved(
 
     world.recorded(world.write_split(world.review(), memo, *PARTS))
 
+    assert world.row(memo)["status"] == "pending"
+    world.again()
+    world.recorded(world.mark(world.review(), memo, "a"))
     row = world.row(memo)
     assert (row["status"], json.loads(row["approved_splits"])) == ("approved", _cents(*PARTS))
 
@@ -2350,6 +2377,8 @@ def test_an_approved_row_whose_result_changed_says_how_to_withdraw_it(world: Boo
     world.recorded(text)
     before = world.row("OVER ONE")
     assert before["status"] == "approved"
+    (review,) = world.sql("SELECT baselines FROM reviews")
+    assert json.loads(review["baselines"])[before["proposal_id"]]["approved"] is not None
 
     world.open(EURO, "GBP")
     result = world.recorded(text)
@@ -2359,6 +2388,7 @@ def test_an_approved_row_whose_result_changed_says_how_to_withdraw_it(world: Boo
         " approval, mark it `?` in this file and run `autobook decide` again\n"
     ) in result.err
     assert world.row("OVER ONE") == before
+    assert world.sql("SELECT baselines FROM reviews") == [review]  # and what it approved
 
     # The way out it names works.
     world.recorded(world.mark(text, "OVER ONE", "?"))
@@ -2377,7 +2407,7 @@ def test_an_approval_that_the_file_replaces_does_not_stay_in_force(
     world.rules(rule("over", "OVER", EURO) + rule("grocer", "GROCER", FOOD))
     files = world.statement(("OVER ONE", "-10.00"), ("GROCER TWO", "-7.00"))
     world.proposed(files)
-    text = world.review()
+    text = world.before_searches(world.review())
     world.recorded(world.mark(text, "OVER ONE", "a", FOOD))
     approved = world.row("OVER ONE")
     assert (approved["status"], approved["approved_account"]) == ("approved", FOOD)
@@ -2407,7 +2437,7 @@ def test_an_approval_that_the_file_replaces_does_not_stay_in_force(
 def test_check_says_that_an_approval_would_go_and_keeps_it(world: Books) -> None:
     world.rules(rule("over", "OVER", EURO))
     world.proposed(world.statement(("OVER ONE", "-10.00")))
-    text = world.review()
+    text = world.before_searches(world.review())
     world.recorded(world.mark(text, "OVER ONE", "a", FOOD))
     world.open(EURO, "GBP")
     before = world.snapshot()
@@ -2432,7 +2462,7 @@ def test_an_approved_split_goes_only_where_the_file_books_another(
 ) -> None:
     world.rules(split_rule("part", "PART", FEES, EURO))
     world.proposed(world.statement(("PART ONE", "-10.00")))
-    text = world.mark(world.review(), "PART ONE", "a")
+    text = world.mark(world.before_searches(world.review()), "PART ONE", "a")
     world.recorded(world.type_posting(text, "PART ONE", 2, FOOD) if typed else text)
     approved = [(FEES, 100), (FOOD if typed else EURO, 900)]
     assert _splits_saved(world, "PART ONE") == approved
@@ -2451,7 +2481,7 @@ def test_an_approved_split_goes_only_where_the_file_books_another(
 def test_a_split_the_user_wrote_goes_where_the_file_books_the_proposal(world: Books) -> None:
     world.rules(rule("over", "OVER", EURO))
     world.proposed(world.statement(("OVER ONE", "-10.00")))
-    text = world.review()
+    text = world.before_searches(world.review())
     world.recorded(world.write_split(text, "OVER ONE", ("4,00", FOOD), ("6,00", FEES)))
     assert _splits_saved(world, "OVER ONE") == [(FOOD, 400), (FEES, 600)]
     world.open(EURO, "GBP")
@@ -2742,7 +2772,7 @@ def test_a_row_of_a_removed_source_waits_while_a_conversion_may_be_its_line(
     world.proposed(files)
     world.configure(A, G, M)
     world.proposed(files)
-    assert MAY_BE_BOOKED not in world.comments("GROCER ONE", world.review())
+    assert not told_may_be(world.comments("GROCER ONE", world.review()))
 
     world.write("2026-01-02", "by hand", f"{B}  -10.00 EUR @@ 8.50 GBP", other)
     world.proposed(files)
@@ -2750,14 +2780,14 @@ def test_a_row_of_a_removed_source_waits_while_a_conversion_may_be_its_line(
     assert world.disposed("GROCER ONE") == ("queue", NOT_CONFIGURED)
     assert (row["matched_entry"], row["match_source"]) == (None, None)
     text = world.review()
-    assert MAY_BE_BOOKED in world.comments("GROCER ONE", text)
+    assert world.may_be_booked("GROCER ONE", text) in world.comments("GROCER ONE", text)
     assert TO_CONFIRM in world.refused(world.mark(text, "GROCER ONE", "a")).err
 
     world.entries.clear()
     world.write_ledger()
     world.proposed(files)
     text = world.review()
-    assert MAY_BE_BOOKED not in world.comments("GROCER ONE", text)
+    assert not told_may_be(world.comments("GROCER ONE", text))
     world.recorded(world.mark(text, "GROCER ONE", "a"))
 
 
@@ -2775,7 +2805,7 @@ def test_a_removed_source_waits_for_an_entry_by_the_proposal_the_row_keeps(
     assert world.legs("OVER ONE") == [(LOOSE, "EUR", UNKNOWN)]
     text = world.review()
     assert world.shown_as("OVER ONE", text) == ("?", LOOSE)
-    assert MAY_BE_BOOKED in world.comments("OVER ONE", text)
+    assert world.may_be_booked("OVER ONE", text) in world.comments("OVER ONE", text)
     assert TO_CONFIRM in world.refused(world.mark(text, "OVER ONE", "a")).err
 
 

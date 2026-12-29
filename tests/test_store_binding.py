@@ -342,6 +342,26 @@ def test_a_call_the_version_gate_refuses_leaves_the_store_unbound(ledger: Ledger
     b.admit(base.FEB)
 
 
+# --- review-file ----------------------------------------------------------------------
+
+
+def test_review_file_refuses_a_store_of_another_owned_file(ledger: Ledger) -> None:
+    """Else it would list one ledger's rows beside another ledger's entries."""
+    a, b = ledger("a"), ledger("b")
+    a.admit(base.JAN)  # binds the store
+    before = a.store.read_bytes()
+    cli = importlib.import_module("autobook.cli")
+    a.capsys.readouterr()
+
+    code = cli.main(["review-file", "--config", str(b.config)])
+
+    captured = a.capsys.readouterr()
+    assert (code, captured.out) == (2, ""), captured.err
+    assert REFUSAL in captured.err
+    assert "nothing was recorded" in captured.err
+    assert a.store.read_bytes() == before
+
+
 # --- decide ---------------------------------------------------------------------------
 
 
@@ -350,7 +370,7 @@ def saved_review(world: World) -> tuple[str, str]:
     and the file."""
     cli = importlib.import_module("autobook.cli")
     world.capsys.readouterr()
-    assert cli.main(["review-file"]) == 0
+    assert cli.main(["review-file", "--config", str(world.config)]) == 0
     text = world.capsys.readouterr().out
     first = world.query("SELECT proposal_id FROM proposals ORDER BY post_date")[0]
     proposal: str = first["proposal_id"]
