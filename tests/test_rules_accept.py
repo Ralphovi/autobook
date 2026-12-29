@@ -2993,7 +2993,7 @@ def test_a_store_that_cannot_be_taken_is_refused_by_check_and_run(
         )
     else:
         world.query("PRAGMA user_version = 9")
-        message = "error: the staging store has schema version 9; Autobook uses 6\n"
+        message = "error: the staging store has schema version 9; Autobook uses 7\n"
 
     world.refused(2, message)
 
@@ -3053,7 +3053,7 @@ def test_trial_mine_refuses_a_store_it_cannot_read(
         )
     elif fault == "version-9":
         world.query("PRAGMA user_version = 9")
-        message = "error: the staging store has schema version 9; Autobook uses 6\n"
+        message = "error: the staging store has schema version 9; Autobook uses 7\n"
     else:
 
         def failing(store: staging.Store) -> Any:

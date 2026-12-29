@@ -142,7 +142,7 @@ investment statement, which v1 cannot parse, is rejected whole instead,
 §18; a settlement-account line before S1's step is neither: it is staged
 and reviewed as an ordinary row, §18.1): recorded, shown as skipped,
 kept out of the review queue (except where §7 shows it: on a
-multi-currency source for `m`, `s` or `x`, and on any source whenever it
+multi-currency source for `m` or `s`, and on any source whenever it
 has a match candidate, for `m`, or evidence that defers an assertion —
 exact candidates or settlement evidence — for an evidence-only decision;
 never for a create), and **excluded from coverage and drift metrics**.
@@ -1196,8 +1196,8 @@ accounts appears in two statements. Booking both sides double-books.
   a retired account and becomes pending again (an undo) is proposed afresh;
   the retired account is never its destination, so it is queued for the user.
   It stays a trade line: without an active clearing account for its source
-  it cannot be created at all (only matched or rejected), and it never falls
-  back to ordinary classification.
+  it cannot be created at all (only matched, also to an entry the user writes
+  by hand), and it never falls back to ordinary classification.
   Configured **clearing accounts** (§18.1) are not transfer destinations: the
   gate does not apply to them, and each must have an `open` directive that
   declares exactly one currency, **the currency recorded for it in staging**
@@ -1284,8 +1284,8 @@ accounts appears in two statements. Booking both sides double-books.
   a rule that only proposes is treated like a model guess below. A user who
   sees that a row queued as a possible FX leg is really one marks it `s` and
   books it by hand; a skipped row returns as `?` on the next run, whose
-  `match_existing` search then offers that entry as its match (`x` rejects
-  the line for good). A row a deciding rule put `out_of_scope` is not in the
+  `match_existing` search then offers that entry as its match.
+  A row a deciding rule put `out_of_scope` is not in the
   review — except when it has a match candidate, shown with `m` available
   to confirm the user's own booking, or **any** evidence that defers an
   assertion (exact candidates, or settlement evidence at any amount,
@@ -1335,15 +1335,15 @@ accounts appears in two statements. Booking both sides double-books.
   currencies (a EUR debit and a GBP credit on one statement) looks like two
   ordinary lines, and an entry one leg matches already holds the other. Each
   line's candidates are shown **claim-blind** (an entry another line of the
-  account claimed included), the user decides every line (`m`, `a`, `s`,
-  `x`), and a create is bound to exactly the candidates shown, as in §18.1,
+  account claimed included), the user decides every line (`m`, `a`, `s`),
+  and a create is bound to exactly the candidates shown, as in §18.1,
   so the entry that holds both legs is in front of the user for each. A
   user's `m` on such a line is a chosen match (§8.2), also where §18.1 would
   otherwise propose an automatic trade match: this rule takes precedence.
   This rule controls review visibility: a line on a multi-currency source is
   always in the review, even where a deciding rule would put it
   `out_of_scope` (that disposition only bars a create, as the FX gate does;
-  `m`, `s` and `x` stay available).
+  `m` and `s` stay available).
   On such an account a **claim is per account and currency**: the EUR leg
   claims the entry's EUR movement and the GBP leg its GBP movement, so both
   legs of a conversion booked as one entry can match it, no movement is
@@ -1424,8 +1424,8 @@ proposed account not open on the line's date; a currency the account does not
 allow; an ambiguous or pending match. A queued row carries its reason and
 appears in the review file as `?`. Where it has no usable destination (none
 proposed, or one not open on the line's date), its account column shows the
-placeholder `(none)`; the parser accepts `(none)` on a row left at `?`, `s` or
-`x`, and aborts only when a row marked `a` has `(none)` or an account that is
+placeholder `(none)`; the parser accepts `(none)` on a row left at `?` or
+`s`, and aborts only when a row marked `a` has `(none)` or an account that is
 not open. A queued row saved unchanged therefore never blocks the rest of the
 file.
 
@@ -1581,8 +1581,9 @@ chosen match the review recorded as **held** (*A held match*, below). The
 same choice seen again is a no-op on an applied
 row, or that row's approval on one not yet applied; a different one on an
 applied row needs `autobook undo`. An `m` on a candidate line of any other
-row aborts the parse (exit 5). `x` on the row rejects it: Autobook does not
-book the line, and the user books it by hand (§11.2).
+row aborts the parse (exit 5). No mark on the row line rejects the line: one
+the user will not book as proposed is marked `s` and booked by hand
+(§11.2).
 
 **A held match.** A review records an `approved` row's chosen match as held
 where exactly one line of a match candidate shows an entry of the match's
@@ -1590,7 +1591,7 @@ identity, and that line also stands for another entry, such as an identical
 copy: no line can then carry the row's `m`. While the row keeps the revision
 the review recorded (§10.3), a file that leaves the row as written, or leaves
 it out, keeps the match without an `m`, as the same choice seen again; `a`,
-`s`, `x` or an `m` on another line decides the row as usual. On a row not yet
+`s` or an `m` on another line decides the row as usual. On a row not yet
 applied, `decide` refuses (exit 5, nothing recorded) a file that keeps the
 match, unless the row is still `approved` with that match and the match's
 identity resolves to the entry and the identical copies of it that the review
@@ -1775,17 +1776,12 @@ that review at all** (a line pasted from a newer review has no saved
 revision to check). Rows may be deleted or reordered; none may be added. An older review of a
 re-proposed row can therefore never pass as an account edit.
 **The batch is exactly the rows marked `a` in this file** — except an `a`
-— or any decision (`a`, `m`, `x`; an `s` there is a no-op that keeps the
+— or any decision (`a`, `m`; an `s` there is a no-op that keeps the
 row's state and claim) — on an `unverified` row, which is
-staging-only (an `a` is a reapproval, §18.1; an `x` is the same
-staging-only rejection as `resolve --reject`, **group-aware**, and every
-row it rejects gets a new revision, so a staging-only `a` saved for it in
-another review can never become a write approval: for an S2
-trade group, §18.2, it rejects the group's unresolved rows together, never
-one alone; the rows become `rejected`, their claims released, the entries
-left as the user's), recorded before batch
+staging-only (an `a` is a reapproval, §18.1), recorded before batch
 selection and never part of the write batch (after an `a` or `m` the row
-stays `unverified` until `resolve` passes) — plus every **chosen match**
+stays `unverified` until `resolve` passes; no file rejects it, which is
+`autobook resolve --reject`'s alone, §10.4) — plus every **chosen match**
 (§8.2) marked `m` in it, or kept by it as a held match, also by leaving the
 row out (§8.2, *A held match*) — a trade-screen choice (§18.1), a §7 FX
 confirmation or the match of a line of a multi-currency source account,
@@ -2390,9 +2386,16 @@ the batch becomes `unverified`. A row that does not pass becomes
 listed, and its revision is incremented so no old review can book it. Step 2
 of apply never drops an `unverified` row on its ID's presence. It keeps its
 claim and is a hard hold (§8.2) until a later `resolve` validates it, or
-`--reject ID` records it `rejected` (a new revision; the entry is left as
-the user's and never removed by a later undo), never creating a second
-entry. Rows that hold each other, and a trade with its settlement rows, are
+`--reject ID` records it `rejected` (a new revision; its entry, where there
+is one, is left as the user's and never removed by a later undo), never
+creating a second entry (§11.2, *A rejected row*). `--reject ID` is the one
+way to give up an `unverified` row's claim: no review file rejects a row.
+`--reject ID` rejects every unresolved row that
+`resolve` decides together with ID, never one alone, each with a new revision,
+so a staging-only `a` saved for one of them in a review can never become a
+write approval (for an S2 trade group, §18.2, the group's unresolved rows);
+the rows become `rejected`, their claims released, any entries left as the
+user's. Rows that hold each other, and a trade with its settlement rows, are
 resolved together, never one alone: the holds between them are lifted for
 that check (their position assertions run on the proposed result), and none
 is committed unless all pass. **For an undo**, only **created** rows
@@ -2436,9 +2439,10 @@ writes: a missing entry is not silently created again.
 #### 10.5 Undo
 
 Undo removes an entry only if its `autobook-id` is the proposal ID of a staged
-row with disposition `create` or `create_split` in that batch, that row is
-not `rejected` (a row `resolve --reject` left as the user's entry is
-relinquished: never removed by undo, recovery or undo resolution), **and**
+row with disposition `create` or `create_split` in that batch, `resolve
+--reject` has not left it to the user (such an entry is relinquished: never
+removed by undo, recovery or undo resolution, also once its row is `pending`
+again, §11.2), **and**
 the entry is in the owned file; all are asserted first. It removes exactly that
 entry's lines, under the writer lock, through the same journal, compare-and-replace and restore-on-failure as apply. An
 entry the user edited is still removed, with its differences listed before
@@ -2486,9 +2490,25 @@ entry a first side created in an earlier batch (§8.2). Removing that entry
 would leave the matching row recorded as `applied` with no entry behind it. So
 undo refuses (exit 4) while any row outside the batch that is `pending`,
 `approved`, `unverified` or `applied` has a `matched_entry` equal to the proposal ID of an
-entry the undo would remove, and names those rows. The user undoes or rejects
-them first; undoing a matched row changes staging only, so this order always
-works.
+entry the undo would remove, and names those rows. The user first makes each
+of them give up the entry:
+
+- an `applied` one is undone; undoing a matched row changes staging only;
+- a `pending` or `approved` one is marked `s` (§11.2), and an `m` that the review
+  shows under it is cleared, since no row takes both;
+- a no-create row of a single-currency source takes no `s` (§7). Only the user's
+  `m` matches such a row, so a `pending` one holds no entry. An `approved` one
+  gives its entry up when its `m` is cleared, which withdraws the approval.
+  Where the ledger holds an identical entry, a review shows no `m` to clear: it
+  keeps the match, says so in a comment, and approves it again when it is saved
+  as written. The user first removes that copy from the ledger, not the entry
+  Autobook wrote, and takes a new review, which marks the `m`. A review that
+  shows the row with neither an `m` nor that comment withdraws the match when it
+  is saved as written;
+- an `unverified` one is rejected with `resolve --reject` (§10.4).
+
+The undo then runs before the next `propose`, which searches for the `pending`,
+`skipped` and `rejected` rows again (§11.2) and would find the same entry.
 
 #### 10.6 No ledger lock; one writer lock
 
@@ -2850,11 +2870,18 @@ A statement is:
    - every line of it is **accounted for**: `applied`, created or matched.
      Any other line keeps the statement open — queued, `skipped`, `rejected`
      and `out_of_scope` alike — because the bank shows a movement the ledger
-     does not yet account for. Where Autobook does not book a line (the user
-     rejected it, or it is out of scope, an FX leg say), the user books it by
-     hand, and every later `propose` searches again for such a line's
+     does not yet account for. So no mark in the review file rejects a line
+     (§12): a line the user will not book as proposed is marked `s`, the user
+     books it by hand, and the next `propose` returns the row to the review
+     and finds that entry. An `out_of_scope` line (an FX leg, say) the user
+     books by hand too. For such a line, and for a `rejected` one (*A rejected
+     row*, below), every later `propose` searches again for its
      `match_existing` candidate (§8.2) and, on finding exactly one, proposes
-     the match as a new revision of the row; and
+     the row again with a new revision. That entry is then the row's match,
+     unless §7 or §18.1 leaves the match to the user, as on a row that is
+     `out_of_scope` or that the FX-leg gate holds back and on a line of a
+     multi-currency source: there the entry is only **offered**, and the row
+     holds no match until the user marks the entry `m`; and
    - every posting in the account and currency dated after the bookmark and
      on or before its closing date is **evidenced** (step 7, §10.3): its entry
      was created or matched by a line of this account, or it is a counterpart
@@ -2878,6 +2905,34 @@ A statement is:
    only removes the rows; it never writes a second one. A line that a later open statement shares with
    it (overlap, §5) is dated on or before the bookmark and goes with it; the
    later statement now straddles the bookmark (§11.3).
+
+**A rejected row.** Only `autobook resolve --reject` makes a row `rejected`
+(§10.4). It gives up the row's claim and leaves the line to the user, and
+**Autobook never creates that line again**, whatever has become of its entry.
+The entry may still be in the ledger, with its `autobook-id` or without; it may
+have been deleted, or never have reached the file the user kept; and a row
+that had only matched an entry, now lost or not, never wrote one. Autobook
+cannot always tell these cases apart, and a create beside an entry that is
+still there would book the line twice. Where no entry is left, the user books
+the line by hand.
+
+While a row is `rejected` it is in no review, whatever its candidates and its
+source account. The search above brings it back. Where `propose` finds exactly
+one candidate, the entry that was left or one the user has booked by hand
+since, the row is `pending` again with a new revision, that entry its match or
+only offered to it (above), and the next review shows it for the user to
+confirm, as on any other row of its account. Where `propose` finds none or
+several, the row stays `rejected` until the user has booked the line, or
+changed the ledger so that one candidate is left.
+
+Two bars outlast the return. Autobook still never creates the line: where the
+row holds no match, or loses it again, the line is the user's to book. And undo
+still never removes an entry that `resolve --reject` left to the user, although
+its row is no longer `rejected` (§10.5). How staging, the review file and undo
+hold these bars is specified with `resolve --reject` itself (#38; the
+review-file and the recovery specification, *Open questions*). (A review file
+could once reject a row; the rows it rejected become `skipped` once, when the
+store is upgraded.)
 
 Statements of one account complete **in date order**: a statement completes
 only once every earlier one has, since the bookmark it would set is only
@@ -3025,7 +3080,7 @@ other amounts is written by the user instead (below). The strict parser
 compares every posting line's ID, amount and currency with staging on every
 rule split, and, on a
 row marked `a`, checks each account against the live chart of accounts: open
-on the row's date, currency allowed. A split left at `?`, `s` or `x` whose
+on the row's date, currency allowed. A split left at `?` or `s` whose
 destination was closed since does not block the file.
 A posting line with no parent row, or a parent row missing a posting, aborts
 the parse.
@@ -3083,12 +3138,15 @@ never scaled or recomputed — with this line's own source posting. The row is `
 sum to this line's amount, the parse aborts as above, so a stale offer is
 never booked. The entry is read from the ledger, which leads: a statement
 completed long ago still supplies it.
-Status: `a` accept, `?` needs a decision, `s` skip, `x` reject (recorded as a
-negative example), and `m` on a candidate line under a row the trade
+Status: `a` accept, `?` needs a decision, `s` skip, and `m` on a candidate
+line under a row the trade
 screens queued, a §7 FX confirmation (there only on the lines §8.2 names) or
 any line of a multi-currency source account (§7), which matches it
 (§18.1; the review-file specification fixes the details); a row takes one
-decision. Change an account by typing over it — except a recognised trade
+decision. No mark rejects a bank line, since every line ends in the ledger
+(§11.2). Nor is a refusal needed as a negative example: what Autobook learns
+from is an account the user typed over. Change an account by typing over it —
+except a recognised trade
 line's clearing destination, which an edit aborts the parse for (§18.1). Rows that passed the
 gates are pre-marked `a`; everything else is `?`.
 
@@ -3105,7 +3163,7 @@ gates are pre-marked `a`; everything else is `?`.
   ledger on a created row marked `a` (a row decided as a match is checked by
   its match predicate, §7, §8.2; a trade row's fixed clearing destination the
   user left untouched that has stopped being open only queues that row,
-  §18.1) (a `?`, `s` or `x` row may keep `(none)`, §8.1), or a date, amount or currency that differs from staging aborts the whole file with a
+  §18.1) (a `?` or `s` row may keep `(none)`, §8.1), or a date, amount or currency that differs from staging aborts the whole file with a
   line number (exit 5) and applies nothing. The date is a statement fact, like
   the amount: it is shown, never edited. So does a destination account, or
   a split's destination posting, equal to the row's source account. A
@@ -3401,9 +3459,9 @@ rules changes the rule-file hash in the version tuple, so they are proposed
 again under S1 like after any classifier change.
 
 **When a phase lands**, the staged `out_of_scope` rows of the kinds it books
-that are still `pending` or `skipped` are proposed again (a row the user
-rejected with `x` keeps its rejection; only the evidence-only review may
-reopen its evidence, leaving the rejection intact): same proposal ID, a new revision (§10.3), so a review
+that are still `pending` or `skipped` are proposed again (a row `resolve
+--reject` rejected keeps its rejection; Autobook never creates its line, also
+once it is back, §11.2): same proposal ID, a new revision (§10.3), so a review
 written before cannot approve them. This covers lines v1 stages, from bank
 and card statements (an FX transfer leg). An investment statement handed
 over before S2 is **rejected** at admission ("investment statements not
@@ -3473,8 +3531,8 @@ outlives any clearing account it has booked to. A trade rule belongs to its
 settlement source, not to the clearing account: when the source has no
 active clearing account (its clearing account was retired without a
 replacement), a line its trade rules match is still a trade line, queued for
-the user to match or reject, never created and never classified as an
-ordinary line. Recognition is decided before
+the user to match, or to book by hand, never created and never classified as
+an ordinary line. Recognition is decided before
 correlation, together with conflict detection over the rule tiers known from
 the line (creditor-ID, memo patterns, ambiguity flags). Document-keyed rules
 (proposal 0002) do not apply to trade lines, and a trade line takes no part
@@ -3511,11 +3569,11 @@ the row's approval is bound to review evidence at all — a trade-screen row,
 a chosen match, a §7 FX confirmation, a row of a multi-currency source (the
 memo is what tells the user which trade or transfer it is) — a row still `pending`, `approved` or `skipped` is proposed again with a
 new revision; a row
-the user rejected (`x`) keeps its decision but gets a new revision, so a
-review saved under the old memo cannot record an evidence-only decision
-for it — and in **every** state, any "unrelated" judgement recorded on the row
+`resolve --reject` rejected keeps its status but gets a new revision — and in
+**every** state, any "unrelated" judgement recorded on the row
 (§18.1, bound to the memo it was made under) is invalidated and offered
-for review again, since the memo may now identify that entry;
+for review again, since the memo may now identify that entry (a `rejected` row
+is in no review, §11.2, so there it is only invalidated);
 an applied row is reported by `autobook status`, never rebooked; an
 `unverified` row keeps its entry, but its old approval is invalidated and it
 gets a new revision: it needs a fresh, **staging-only** reapproval that
@@ -3679,7 +3737,7 @@ to the review-file specification (below).
   its claim in the same staging transaction. The user can match the row to one candidate
   (also a trade written without a clearing posting), create it over the
   candidates shown (to the clearing account for a trade line, to its own
-  destination otherwise), skip or reject it. A match the user **chose** is
+  destination otherwise) or skip it. A match the user **chose** is
   recorded as `match_source = chosen` and validated as §8.2 says, at apply,
   in the read-back and in recovery: the chosen entry must pass the ordinary predicate, be unclaimed
   by another row, still have the review fingerprint the review showed, and be the
@@ -3794,15 +3852,19 @@ reported, never failed and never satisfied by marking a line applied. Only
 an explicit judgement that the shown evidence is **unrelated** ends that
 deferral for a line — a create over it, or an "unrelated" decision the
 review-file specification defines — bound to the evidence the user saw, so
-evidence that appears later defers again; `s` and `x` keep their meanings
-(skip, reject) and do not end it. A row already rejected (`x`) is offered
-again in review for this evidence alone — an evidence-only decision that
-records the entries judged unrelated and leaves the rejection as it is —
-so one rejected row cannot defer later assertions for good. The same
-evidence-only decision, bound to the shown candidates' fingerprints, is
-offered for **exact candidates** of a row that cannot be created — an FX
-leg the gate holds back, or a rejected row — so an unrelated same-amount
-entry never keeps deferring a closing balance. The entry stays
+evidence that appears later defers again; `s` keeps its meaning (skip) and
+does not end it. An evidence-only decision, bound to the shown candidates'
+fingerprints, records the entries judged unrelated and leaves the row as it
+is; it is offered for the **exact candidates** of a row that cannot be
+created — an FX leg the gate holds back — so an unrelated same-amount entry
+there does not keep deferring a closing balance. Nothing offers it for a
+`rejected` row, which is in no review (§11.2), nor for an ordinary skipped
+row, which returns with the offer it would have had. So an unrelated entry
+of the same amount, beside the line's own, keeps a rejected row out of the
+review and the closing balance deferred, and it keeps the match of a line the
+user skipped and booked by hand ambiguous on every run; the review can settle
+neither, only a change to the ledger. v1 accepts that: the decision only ever
+ended a deferral, never completed a statement (§11.2). The entry stays
 evidence for duplicate screening either way.
 
 **What the review-file specification must settle** for these rows. Its

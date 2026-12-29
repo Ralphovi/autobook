@@ -286,7 +286,7 @@ def test_a_version_4_store_keeps_its_rows_and_is_bound_by_the_first_propose(
 
     a.admit(base.FEB)
 
-    assert version(a) == 6
+    assert version(a) == 7
     after = rows(a)
     for table, held in before.items():
         # Version 6 adds columns at the end: the ones the row had are compared.
