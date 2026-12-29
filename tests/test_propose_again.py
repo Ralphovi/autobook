@@ -7,7 +7,7 @@ rules file and the configuration are written to ``tmp_path``, and everything in 
 invented. The commands are called as ``autobook.cli.main([...])``, and staging is read back
 with the standard library's ``sqlite3``. The world is ``test_propose_typed_over``'s. What
 no command writes yet is set with SQL: an ``applied`` or ``unverified`` row, a match the
-user chose or rebound, and a skipped row that is ``out_of_scope``.
+user chose or rebound, a skipped row that is ``out_of_scope``, and a ``rejected`` one.
 
 Nothing of Autobook is imported at module scope or in a fixture: a missing module must
 fail a test, not the collection.
@@ -487,8 +487,8 @@ def test_the_status_decides_which_rows_return(world: Again) -> None:
     world.skip()
     world.skip(memo="GROCER OUTSIDE")
     world.set("GROCER OUTSIDE", disposition="out_of_scope")
-    text = marked(world.review(), world.row("GROCER REJECTED"), "x")
-    result = world.decide(marked(text, world.row("GROCER APPROVED"), "a"))
+    world.set("GROCER REJECTED", status="rejected")  # `resolve --reject`'s, not built
+    result = world.decide(marked(world.review(), world.row("GROCER APPROVED"), "a"))
     assert result.code == 0, result.err
     world.applied("GROCER APPLIED")
     world.set("GROCER UNVERIFIED", status="unverified", approved_account=FOOD)

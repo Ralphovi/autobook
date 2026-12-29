@@ -370,14 +370,14 @@ def test_a_typed_over_correction_makes_an_accepted_rule_stale(world: World) -> N
     assert world.row(other)["status"] == "pending"
 
 
-def test_a_rebind_and_a_reject_without_a_typed_over_account_count_nothing(
+def test_a_rebind_and_a_skip_without_a_typed_over_account_count_nothing(
     world: World,
 ) -> None:
     rule, _ = _accepted_rule(world)
-    rejected = world.stage_rule_row(rule, post_date="2026-07-15")
+    skipped = world.stage_rule_row(rule, post_date="2026-07-15")
     text = world.review()
     assert (
-        world.decide(test_decide._edit(text, test_decide._id(text, rejected), status="x"))[0]
+        world.decide(test_decide._edit(text, test_decide._id(text, skipped), status="s"))[0]
         == 0
     )
 
@@ -402,7 +402,7 @@ def test_a_rebind_and_a_reject_without_a_typed_over_account_count_nothing(
     test_decide._record(world, facts, *test_decide._parse(world, saved, facts).values())
 
     assert world.row(rebound)["match_source"] == "rebound"
-    assert world.row(rejected)["status"] == "rejected"
+    assert world.row(skipped)["status"] == "skipped"
     assert world.corrections() == {}
     assert world.stale() == frozenset()
 
@@ -416,40 +416,6 @@ def test_a_typed_over_skip_counts(world: World) -> None:
     assert world.row(proposal)["status"] == "skipped"
     assert world.corrections() == {rule: 1}
     assert world.stale() == {rule}
-
-
-def test_a_typed_over_reject_on_a_rebound_row_counts_once(world: World) -> None:
-    """Rejected to an account typed over, again to the same one, then created to it: one
-    correction, since only the saved account is compared."""
-    rule, _ = _accepted_rule(world)
-    proposal = world.stage_rule_row(rule)
-    text = world.review()
-    former = {
-        "matched_entry": test_decide._fp("0ld"),
-        "match_source": "search",
-        "applied_entry": None,
-    }
-    world.update(
-        proposal,
-        matched_entry=test_decide._fp("new"),
-        match_source="rebound",
-        human_correction=json.dumps(former),
-    )
-    line = test_decide._id(text, proposal)
-    rejected = test_decide._edit(test_decide._edit(text, line, status="x"), line, account=FUN)
-
-    assert world.decide(rejected) == (0, "")
-    stored = json.loads(world.row(proposal)["human_correction"])
-    assert stored["matched_entry"] == test_decide._fp("0ld")  # the rebind stays on record
-    assert world.corrections() == {rule: 1}
-
-    assert world.decide(rejected) == (0, "")  # the same account again
-    assert world.corrections() == {rule: 1}
-
-    created = test_decide._edit(rejected, line, status="a")
-    assert world.decide(created) == (0, "")
-    assert world.row(proposal)["status"] == "approved"
-    assert world.corrections() == {rule: 1}
 
 
 def test_a_correction_saved_again_unchanged_counts_once_and_a_new_one_again(
@@ -1223,7 +1189,7 @@ def test_rules_accept_upgrades_an_older_store_in_the_commit_of_its_record(
     assert (world.snapshot(), world.version()) == (before, version)
     world.accepted(_edited(text, status="a"))
 
-    assert world.version() == 6
+    assert world.version() == 7
     (record,) = world.acceptances()
     assert (record["corrections_baseline"], record["suspended"]) == (0, 0)
 
