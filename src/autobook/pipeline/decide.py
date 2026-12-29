@@ -6,13 +6,31 @@ Design: `docs/design/architecture/05-building-block-view.md` (*Review file*), pr
 (``docs/design/specs/review-file/v1.md``; R4 is its decide table).
 
 :func:`decide` reads the facts from staging, has
-:func:`~autobook.pipeline.review_parser.parse_review_file` decode the file over them and
-records every decision. The caller holds the store's one transaction from before the
-first read, so no ``propose`` can change a row between the check and the write, and any
-error leaves the store as it was. Nothing here reads or writes a ledger.
+:func:`~autobook.pipeline.review_parser.parse_review_file` decode the file over them,
+checks against the loaded ledger what only the ledger can tell, and records every
+decision. The caller holds the store's one transaction from before the first read, so no
+``propose`` can change a row between the check and the write, and any error leaves the
+store as it was. Nothing here reads a ledger file, which the caller's ``existing`` does,
+or writes one.
 
-:func:`record` is the second half, over typed decisions. It records what no review
-written from staging can show yet (a match, a rebind), which :func:`decide` refuses.
+**What the ledger is asked.** An approval is bound to the entries the review showed, which
+`decide` takes from the review record and never computes again. It does judge the entry a
+row matches, or holds as its match:
+
+* a ``match`` or ``confirm`` it records needs exactly one entry of that identity, with the
+  review fingerprint shown, that passes the line's match predicate and that no other row
+  claims for the account and currency once the whole file is recorded (the spec, G2). A
+  held match stands for up to as many entries of its identity as the review counted;
+* while a row's match is **lost**, its identity resolving to no entry, no file approves the
+  row, and one that gives the match up gives the row a new revision (G4);
+* a create over a match the review did not show as proposed is refused (G3), but for one
+  that section 7 only offers, and still only offers now.
+
+``approved`` in ``reviews.baselines`` is what a decision approved (R3): in the record of
+the file's review only, and null in every record once a decision ends the approval.
+
+:func:`record` is the second half, over typed decisions and without a ledger, so it makes
+none of the checks above but those of staging.
 
 **The record of an edit.** ``human_correction`` holds ``proposed``, what the classifier
 had proposed, and ``saved``, the destination the file gives the row where that differs. A
@@ -52,10 +70,9 @@ did not show; one nobody typed over, whose result is no longer the one shown, is
 it is. Only an approval of other postings than the file saves is withdrawn there: the user
 has replaced it. All of this is reported and the rest is recorded.
 
-Not built: the version gate (no ``version_tuple`` is recorded while there is none), the
-checks that need the loaded ledger's entries (whether a claim is orphaned, a matched
-entry's identity and predicate, the rows an ``unverified`` rejection takes with it), and
-R3's ``approved`` and R5's ``unrelated`` in ``reviews.baselines``.
+Not built: the version gate (no ``version_tuple`` is recorded while there is none),
+whether a claim is orphaned, the rows an ``unverified`` rejection takes with it, and R5's
+judgement ``u``, which :func:`decide` refuses.
 
 Pipeline module: must never import `gnucash`.
 """
@@ -63,12 +80,12 @@ Pipeline module: must never import `gnucash`.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from autobook import staging
-from autobook.contracts import CoaContract, Sign
+from autobook.contracts import CoaContract, ExistingContract, ExistingRequest, Sign
 from autobook.pipeline import correlator, fx_gate
 from autobook.pipeline.review_parser import (
     Account,
@@ -113,6 +130,32 @@ _RECORDS_NOTHING = frozenset({"noop", "kept_orphan", "left_out"})
 
 # The outcomes that record the destination the file gives the row (`_correction`).
 _SAVES = frozenset({"create", "queued", "typed_over", "skip", "reject"})
+
+# The outcomes that record an approval (R3), and those that end one.
+_APPROVES = frozenset(
+    {
+        "create",
+        "confirm",
+        "chosen",
+        "reapprove",
+        "reapprove_match",
+        "reapprove_rebind",
+        "rebind",
+        "rebind_again",
+        "rebind_unverified",
+    }
+)
+_ENDS_APPROVAL = frozenset(
+    {
+        "queued",
+        "typed_over",
+        "skip",
+        "reject",
+        "reject_unverified",
+        "withdraw",
+        "withdraw_repair",
+    }
+)
 
 
 def _path(account: str | None) -> Account | None:
@@ -191,6 +234,125 @@ def load_facts(
     )
 
 
+# --- what the loaded ledger holds ----------------------------------------------------------
+
+
+class _Ledger:
+    """What the loaded ledger holds of the listed rows that hold a match, or that the file
+    gives one: the entries of each such row's own amount in its source account, within its
+    window, and those with an ``autobook-id``, on any date."""
+
+    def __init__(
+        self,
+        facts: ReviewFacts,
+        decisions: Sequence[Decision],
+        existing: Callable[[ExistingRequest], ExistingContract],
+    ) -> None:
+        matching = {d.proposal_id for d in decisions if d.match is not None}
+        self._lines = {
+            proposal: correlator.Line(
+                proposal,
+                ":".join(row.source_account),
+                row.date,
+                row.amount,
+                row.currency,
+            )
+            for proposal, row in facts.staged.items()
+            if proposal in facts.listed
+            and (row.matched_entry is not None or proposal in matching)
+        }
+        searches = map(correlator.search_of, self._lines.values())
+        self._answered = existing(
+            correlator.ledger_request(
+                set().union(*facts.accounts.sources.values()),
+                searches=tuple(dict.fromkeys(searches)),
+            )
+        )
+
+    def resolved(self, proposal: str, identity: str) -> list[tuple[str, Any]]:
+        """The entries of ``identity``, each with its review fingerprint."""
+        return correlator.resolved_entries(self._lines[proposal], identity, self._answered)
+
+    def fits(self, proposal: str, identity: str, fingerprint: str) -> bool:
+        """Whether the entry passes the row's match predicate."""
+        return any(
+            (entry.claim_key, entry.review_fingerprint) == (identity, fingerprint)
+            for entry in correlator.found_entries(self._lines[proposal], self._answered)
+        )
+
+    def taken(
+        self,
+        proposal: str,
+        identity: str,
+        fingerprint: str,
+        claims: Mapping[str, tuple[Account, str, str]],
+    ) -> bool:
+        """Whether another row of ``claims`` has the entry, also by the hash it was claimed
+        by before it gained an ``autobook-id``."""
+        held = [
+            (":".join(source), currency, entry, other)
+            for other, (source, currency, entry) in claims.items()
+        ]
+        line = self._lines[proposal]
+        return correlator.taken(line, identity, fingerprint, self._answered, held)
+
+
+def _lost(row: StagedRow, ledger: _Ledger) -> bool:
+    """G4: whether the row holds a match whose identity resolves to no entry."""
+    return (
+        row.status in ("pending", "approved")
+        and row.matched_entry is not None
+        and _source(row) in ("search", "chosen")
+        and not ledger.resolved(row.proposal_id, row.matched_entry)
+    )
+
+
+def _only_offered(
+    facts: ReviewFacts, row: StagedRow, listed: ListedRow, ledger: _Ledger
+) -> bool:
+    """G3's exception: the review showed the row's match as one section 7 only offers, on
+    every line that can confirm it, and it still only offers each such entry that has not
+    changed since."""
+    identity = row.matched_entry
+    lines = (listed.baseline or {}).get("lines", [])
+    holding = [
+        line
+        for line in lines
+        if line["id"].startswith("m")
+        and any(e["identity"] == identity for e in line["entries"])
+    ]
+    if identity is None or not holding or not all(line["fx_offered"] for line in holding):
+        return False
+    shown = {e["fingerprint"] for line in holding for e in line["entries"]}
+    source = ":".join(row.source_account)
+    return all(
+        fx_gate.only_offered(source, row.currency, entry, facts.accounts)
+        for fingerprint, entry in ledger.resolved(row.proposal_id, identity)
+        if fingerprint in shown
+    )
+
+
+def _check_entry(decision: Decision, listed: ListedRow, ledger: _Ledger) -> None:
+    """G2, over the ledger: the entry a row takes or keeps is there once, as shown."""
+    match = decision.match
+    assert match is not None  # noqa: S101 - the caller sees to it
+    # A held match stands for the identical copies the review counted, and no more. A line
+    # that takes `m`, or that `a` confirms, stands for one entry.
+    found = ledger.resolved(decision.proposal_id, match.identity)
+    if not 1 <= len(found) <= match.count:
+        reason = (
+            "the ledger no longer holds the matched entry as the review showed it: it was"
+            " edited, deleted or copied"
+        )
+    elif any(fingerprint != match.fingerprint for fingerprint, _ in found):
+        reason = "the matched entry has changed since the review"
+    elif not ledger.fits(decision.proposal_id, match.identity, match.fingerprint):
+        reason = "the matched entry no longer fits the line"
+    else:
+        return
+    raise ReviewFileError(reason, decision.line, listed.row_id)
+
+
 # --- the decide table ---------------------------------------------------------------------
 
 
@@ -243,7 +405,15 @@ def _as_recorded(row: StagedRow, decision: Decision) -> bool:
 class _Table:
     """One row's state and decoded decision, and the outcome R4 gives the pair."""
 
-    def __init__(self, row: StagedRow, decision: Decision, listed: ListedRow) -> None:
+    def __init__(
+        self,
+        row: StagedRow,
+        decision: Decision,
+        listed: ListedRow,
+        *,
+        only_offered: bool,
+    ) -> None:
+        self.only_offered = only_offered
         self.row = row
         self.decision = decision
         self.listed = listed
@@ -323,6 +493,7 @@ class _Table:
         if kind == "confirm":
             return "confirm"
         unshown = decision.held_source != "search" and not decision.typed_over
+        unshown = unshown and not self.only_offered  # G3's exception
         if row.status in ("pending", "approved") and self.source == "search" and unshown:
             raise self.refuse("a create over a match the review did not show as proposed")
         return "queued" if decision.queued else "create"
@@ -590,7 +761,7 @@ def _check_claims(
     facts: ReviewFacts,
     planned: Mapping[str, Mapping[str, Any]],
     taking: Sequence[Decision],
-) -> None:
+) -> dict[str, tuple[Account, str, str]]:
     """G2, over staging: once the whole file is recorded, an entry a row takes, keeps or
     restores is claimed by no other row of its source account and currency."""
     claims = {
@@ -612,6 +783,7 @@ def _check_claims(
                 decision.line,
                 facts.listed[decision.proposal_id].row_id,
             )
+    return claims
 
 
 def _check_reasserted(row: StagedRow, decision: Decision, listed: ListedRow) -> None:
@@ -652,18 +824,88 @@ def _left_out(row_id: str, status: str, *, withdrawn: bool) -> str:
     return f"row {row_id}: left as it was, still {status}, since {changed}"
 
 
+def _check_lost(decision: Decision, listed: ListedRow) -> None:
+    """G4: no file approves a row whose match is lost. It overrides the table: every
+    ``match`` and ``confirm``, and every create with Edited ``no``, also one that would
+    only be queued or left out."""
+    edited = decision.searches_changed or decision.unshown_currency
+    if decision.kind in ("confirm", "match") or (decision.kind == "create" and not edited):
+        raise ReviewFileError(
+            "the row's recorded match is no longer in the ledger, so the row cannot be"
+            " approved: mark it `?` or `s`, then run `autobook propose`",
+            decision.line,
+            listed.row_id,
+        )
+
+
+def _notices(outcome: str, row: StagedRow, decision: Decision, row_id: str) -> list[str]:
+    """What to tell the user of one row."""
+    notices: list[str] = []
+    if outcome == "kept_orphan":
+        notices.append(f"row {row_id}: its orphaned match was not cleared")
+    if outcome == "queued":
+        notices.append(f"row {row_id}: queued, its source or clearing account cannot book it")
+    if decision.gate_changed:
+        withdrawn = outcome == "withdraw"
+        notices.append(_left_out(row_id, row.status, withdrawn=withdrawn))
+    if outcome == "typed_over":
+        why = "the edit changes what is searched for the row, so"
+        if decision.unshown_currency:
+            why = (
+                "the `open` directive of the account it books to should name the row's"
+                " currency; then"
+            )
+        notices.append(
+            f"row {row_id}: not approved, its edit is kept; {why} run `autobook propose` and"
+            " review it again"
+        )
+    return notices
+
+
+def _check_matched(
+    facts: ReviewFacts,
+    planned: Mapping[str, Mapping[str, Any]],
+    taking: Sequence[Decision],
+    ledger: _Ledger | None,
+) -> None:
+    """G2 for the rows that take or keep an entry: the claims of staging once the whole
+    file is recorded, and, with ``ledger``, the entry each one matches."""
+    matching = [d for d in taking if d.match is not None] if ledger is not None else []
+    for decision in matching:
+        assert ledger is not None  # noqa: S101 - `matching` is empty without one
+        _check_entry(decision, facts.listed[decision.proposal_id], ledger)
+    claims = _check_claims(facts, planned, taking)
+    for decision in matching:
+        match = decision.match
+        assert ledger is not None  # noqa: S101 - as above
+        assert match is not None  # noqa: S101 - `matching` holds no other
+        if ledger.taken(decision.proposal_id, match.identity, match.fingerprint, claims):
+            raise ReviewFileError(
+                "another row already claims the matched entry",
+                decision.line,
+                facts.listed[decision.proposal_id].row_id,
+            )
+
+
 def _plan(
-    facts: ReviewFacts, decisions: Sequence[Decision]
-) -> tuple[dict[str, dict[str, Any]], list[str]]:
-    """For each row the decisions change, the columns that change, and what to tell the
-    user; raises where the decide table or a claim refuses the file."""
+    facts: ReviewFacts, decisions: Sequence[Decision], ledger: _Ledger | None
+) -> tuple[dict[str, dict[str, Any]], dict[str, Mapping[str, Any] | None], list[str]]:
+    """For each row the decisions change, the columns that change; for each whose approval
+    they set or end, the approval; and what to tell the user. Raises where the decide
+    table, a claim or the loaded ledger refuses the file. Without ``ledger`` nothing is
+    asked of one."""
     planned: dict[str, dict[str, Any]] = {}
+    approvals: dict[str, Mapping[str, Any] | None] = {}
     taking: list[Decision] = []
     notices: list[str] = []
     for decision in decisions:
         row = facts.staged[decision.proposal_id]
         listed = facts.listed[decision.proposal_id]
-        outcome = _Table(row, decision, listed).outcome()
+        lost = ledger is not None and _lost(row, ledger)
+        if lost:
+            _check_lost(decision, listed)
+        only_offered = ledger is not None and _only_offered(facts, row, listed, ledger)
+        outcome = _Table(row, decision, listed, only_offered=only_offered).outcome()
         if decision.reasserts and outcome not in _RECORDS_NOTHING:
             _check_reasserted(row, decision, listed)
         recorded = _carried(outcome, row, decision, _changes(outcome, row, decision))
@@ -672,27 +914,22 @@ def _plan(
             for column, value in recorded.items()
             if value != _current(row, column)
         }
+        given_up = "matched_entry" in changes and changes["matched_entry"] is None
+        if lost and (decision.kind in ("skip", "reject") or given_up):
+            # No review written before can approve the row over what was given up (G4).
+            changes["revision"] = row.revision + 1
         if changes:
             planned[decision.proposal_id] = changes
+        if outcome in _APPROVES:
+            approvals[decision.proposal_id] = decision.approval
+        elif outcome in _ENDS_APPROVAL:
+            approvals[decision.proposal_id] = None
         # A withdrawal takes a claim only where it restores the entry a rebind replaced.
         if outcome in _CLAIMS and (outcome != "withdraw" or changes.get("matched_entry")):
             taking.append(decision)
-        if outcome == "kept_orphan":
-            notices.append(f"row {listed.row_id}: its orphaned match was not cleared")
-        if outcome == "queued":
-            notices.append(
-                f"row {listed.row_id}: queued, its source or clearing account cannot book it"
-            )
-        if decision.gate_changed:
-            withdrawn = outcome == "withdraw"
-            notices.append(_left_out(listed.row_id, row.status, withdrawn=withdrawn))
-        if outcome == "typed_over" and decision.unshown_currency:
-            notices.append(
-                f"row {listed.row_id}: not approved, its edit is kept; the `open` directive of"
-                " the account it books to should name the row's currency"
-            )
-    _check_claims(facts, planned, taking)
-    return planned, notices
+        notices += _notices(outcome, row, decision, listed.row_id)
+    _check_matched(facts, planned, taking, ledger)
+    return planned, approvals, notices
 
 
 def _saved(correction: object) -> tuple[bool, object]:
@@ -759,8 +996,9 @@ def record(
     :raises staging.StoreError: a correction against a rule, on a store older than
         version 4.
     """
-    planned, notices = _plan(facts, decisions)
+    planned, approvals, notices = _plan(facts, decisions, None)
     _write(store, planned, _counted(store, facts, decisions, planned))
+    store.record_approvals(facts.review_id, approvals)
     return notices
 
 
@@ -769,12 +1007,13 @@ def decide(
     data: bytes,
     coa: CoaContract,
     configured: Mapping[str, Collection[str]],
+    existing: Callable[[ExistingRequest], ExistingContract],
     *,
     check: bool = False,
 ) -> list[str]:
     """Parse the saved review file ``data`` and record its decisions; with ``check``,
-    validate them and record nothing. ``configured`` is :func:`load_facts`'s. The caller
-    holds the store's transaction.
+    validate them and record nothing. ``configured`` is :func:`load_facts`'s, and
+    ``existing`` answers for the loaded ledger. The caller holds the store's transaction.
 
     :raises ReviewFileError: the file does not parse, or a decision is refused (exit 5).
     :raises StaleReviewError: the file is not of a current review (exit 3).
@@ -785,18 +1024,19 @@ def decide(
     facts = load_facts(store, read_review_id(data), coa, configured)
     decisions = parse_review_file(data, facts)
     for decision in decisions:
-        # No review written from staging shows a candidate before correlation is built,
-        # and there is nowhere yet to keep an approved candidate set or a judgement.
-        if decision.candidate_lines or decision.match is not None or decision.unrelated:
+        # deferred: #127 - nothing keeps a judgement yet, and no create over a trade
+        # match (`u`) has one to replace.
+        if decision.marked_u:
             raise ReviewFileError(
-                "decisions on candidate lines cannot be recorded yet",
+                "`u` cannot be recorded yet",
                 decision.line,
                 facts.listed[decision.proposal_id].row_id,
             )
-    planned, notices = _plan(facts, decisions)
+    planned, approvals, notices = _plan(facts, decisions, _Ledger(facts, decisions, existing))
     counted = _counted(store, facts, decisions, planned)
     if not check:
         _write(store, planned, counted)
+        store.record_approvals(facts.review_id, approvals)
     return notices
 
 
