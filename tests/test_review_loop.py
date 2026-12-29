@@ -133,6 +133,10 @@ def shell(
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
     world = test_decide.World(tmp_path, capsys)
     world.stage()
+    # The commands the help gives run unchanged, so the configuration is where they look.
+    default = tmp_path / "xdg-config" / "autobook" / "config.toml"
+    default.parent.mkdir(parents=True)
+    default.symlink_to(world.config)  # its paths stay those of the file it names
     return Shell(tmp_path, world.config)
 
 

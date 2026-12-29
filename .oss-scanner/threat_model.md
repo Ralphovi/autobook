@@ -73,18 +73,19 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     There is one default store per user, whatever ledger the configuration names, so the
     first `propose` that commits binds it to the configuration's owned file (version 5:
     `owned_file`, the parent directory resolved plus the file name, as bytes), and
-    `propose` and `decide` refuse a configuration naming another with exit 2, before any
-    row is read or written. This is the interim until `autobook init` (#38) binds by the
+    `propose`, `decide` and `review-file` refuse a configuration naming another with exit 2,
+    before anything is written. This is the interim until `autobook init` (#38) binds by the
     store's UUID. Limits: the first `propose` decides, and a store that already mixes two
     ledgers is not detected; a moved owned file is refused until the configuration points
     at the old path again; two stores used for one owned file are not detected (#38); an
     owned path that is itself a symbolic link is known by the link's own path, so pointing
     it elsewhere is not noticed (#110); `decide` on a store not yet bound checks nothing;
-    `review-file`, `rules accept` and `trial mine` read no configuration and use whichever
-    store `XDG_DATA_HOME` selects. It is private (directory 0700, file 0600; a store with
-    wider permissions, another owner or an unknown schema version is refused), and one
-    `propose` call is one `BEGIN IMMEDIATE` transaction, committed once or not at all
-    (*Statement admission*, below); a `review-file` or `decide` call is one too.
+    `rules accept`, `trial mine` and a `review-file` with no pending row read no
+    configuration and use whichever store `XDG_DATA_HOME` selects. It is private (directory
+    0700, file 0600; a store with wider permissions, another owner or an unknown schema
+    version is refused), and one `propose` call is one `BEGIN IMMEDIATE` transaction,
+    committed once or not at all (*Statement admission*, below); a `review-file` or `decide`
+    call is one too.
     PostgreSQL, and what apply, undo and the journal do with the store (`applied`,
     claims the loaded ledger decides, pre-images), are designed only: their columns and
     tables exist, and nothing writes them.
@@ -450,7 +451,8 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     balance as it was are not seen either, and can hide an entry: amounts that cancel out,
     or a `pad` that makes up for an added entry. Nothing writes the fingerprint a
     validated claim needs yet (#38), so until then no claim hides an entry. The mark of a
-    hard hold refuses nothing by itself: refusing the approval is not built (#299, #38).
+    hard hold refuses nothing by itself: the review shows the entry and the approval is
+    bound to it, and refusing to book over one that has come since is not built (#38).
   - Designed only: apply's second check (§10.3 step 3, #38), which runs the screen again
     and there also covers what the batch's other rows would write (§18.1).
 - **Bill matcher** (`pipeline/bill_matcher`, built; its one caller is the linkage
@@ -649,13 +651,13 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     `out_of_scope`. One entry in the source account that fits is matched only where it
     moves every account typed, net; else the row is queued and the entry is left to other
     lines. There is no `match_held` then, so `decide` does not refuse `a`, and such a row can
-    be booked a second time where the entry was the same payment. Until #299 the queue
-    reason is the only warning, and apply has to search again (#38). So that reason names
-    everything known that could make `a` a second booking, and none of it hides another: the
-    entries that fit, also those that another line of the run takes, and what the pairing
-    and the screen say of the row, or would say of one that they do not decide. A row
-    without a typed account is told less: a reason of the search can hide a pending transfer
-    there.
+    be booked a second time where the entry was the same payment. The queue reason and the
+    entry under the row in the review are the warning, and apply has to search again (#38).
+    So that reason names everything known that could make `a` a second booking, and none of
+    it hides another: the entries that fit, also those that another line of the run takes,
+    and what the pairing and the screen say of the row, or would say of one that they do not
+    decide. A row without a typed account is told less: a reason of the search can hide a
+    pending transfer there.
   - It queues, whatever was decided, a row of a source account that is not configured or
     has more than one currency.
   - The **FX-leg gate** (`pipeline/fx_gate`, #128) keeps a line's amount out of an account
@@ -672,10 +674,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     refuses `a` on an excluded leg (*Review file*, below). A row with one candidate whose
     postings, or its own, the gate holds, or that moves more than one currency, is not
     matched; `decide` refuses to create beside that entry. Limits: a row with several
-    candidates can still be created beside them, since no review shows candidates yet
-    (#299); apply does not run the gate yet (#38), so a change of the ledger after `decide`
-    is not seen; clearing accounts are not held (#127); a row approved before the gate
-    stays approved.
+    candidates can be created beside them, which the review shows under it; apply does not
+    run the gate yet (#38), so a change of the ledger after `decide` is not seen; clearing
+    accounts are not held (#127); a row approved before the gate stays approved.
   - Before it classifies, `propose` searches the ledger for every pending row but a trade
     line, finding its own earlier matches again from nothing. A row of a source that is not
     configured is never matched: its search only tells whether an entry may be its line, so
@@ -693,11 +694,11 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     A ledger that cannot answer the search or the screen (a sum that cannot be added
     exactly, an unbooked cost a plugin left) ends the call with exit 2, a fixed message and
     nothing recorded.
-  - Limits: a match is only proposed. No candidate line shows its entry and nothing
-    confirms it (#299), so the row stays `pending`; a comment says the line is already in
-    the ledger, and `a` with an account typed over it is still approved as a create, which
-    apply has to search again (#38). An account typed over in the review is searched in
-    the ledger only by the next `propose`, and only where `decide` keeps the edit. A new
+  - Limits: a match is only proposed, until the user confirms it on the candidate line the
+    review shows under the row. `a` with an account typed over it that no search covers
+    (an expense account) is still approved as a create, which apply has to search again
+    (#38). An account typed over in the review is searched in the ledger only by the next
+    `propose`, and only where `decide` keeps the edit. A new
     line with an earlier date can take a match nobody has confirmed. The other side of a
     transfer can still be proposed as a `create` where the first side matched an entry
     that the other side's search does not
@@ -733,13 +734,21 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
 - **Review file** (writing built, #32: `pipeline/review_file`, `autobook review-file`;
   reading it back built, #194: `pipeline/review_parser`, `pipeline/decide`, `autobook
   decide`; proposal 0005 §12): a plain-text file, one row per proposal, parsed back by
-  ID. Autobook writes it to standard output and records the
-  review it names in staging; the driver keeps it, opens it in an editor and hands it back
+  ID. `review-file` loads the configuration and the ledger, as `propose` does, so the
+  ledger's plugins run; with no pending row it reads neither. It writes the file to
+  standard output and records the review it names in staging, which is all it writes. Under
+  each row stand the entries of the ledger that are its match or hold it back (#299): the
+  exact matches of its source account and of each asset or liability account it posts
+  into, claimed ones included, and what the amount-independent transfer screen finds there.
+  So the file holds dates, amounts, currencies, account names and narrations of ledger
+  entries, escaped as the row's own text is. The review record keeps all of these but the
+  narrations, with each entry's identity and review fingerprint, for as long as staging
+  keeps the review. The driver keeps the file, opens it in an editor and hands it back
   saved, after the editor has exited. Autobook starts no editor. Rows that passed the gates
   are pre-marked `a`, the rest `?`, and LLM rows are always `?` until shadow mode has
   measured them; anything a gate did not record counts as not passed, so today, with only
-  the FX-leg gate's result staged, every row the command writes is `?`, and a row that
-  gate holds is never `a`. Nor is a row `a` whose account
+  the FX-leg gate's result staged, every row the command writes is `?`, no candidate line
+  is pre-marked, and a row that gate holds is never `a`. Nor is a row `a` whose account
   is empty, reads as a placeholder of the account column, or would be shown other than as
   proposed, whose currency would be shown other than as recorded, whose split comes from
   below the rules tier, or whose match §7 offers for `m` only. Echoed text (names,
@@ -782,9 +791,28 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   not show leaves the row pending with the edit kept; a row nobody typed over whose result
   changed is left as it was, but an approval of other postings than the file saves is
   withdrawn. All of this is reported by row ID, and the rest is recorded. Not
-  built: the version gate (§9.3), the checks of claims and entries against the loaded
-  ledger, and the refusal while a batch journal exists (#38). `decide` refuses any
-  candidate line (exit 5): no review written from staging shows one before correlation.
+  built: the version gate (§9.3), whether a claim is orphaned, and the refusal while a
+  batch journal exists (#38).
+  **An approval is bound to what was shown** (#299). `decide` records, in the file's review
+  only, what it approved: the entry an `m` or a confirming `a` takes, or for a create the
+  entries the review showed under the row, taken from the review record and never computed
+  again. A match it takes must still be in the ledger once, with the review fingerprint
+  shown, pass the line's match predicate and be claimed by no other row of that account and
+  currency, by its identity or by the content hash it had before it gained an
+  `autobook-id`. These checks run against the ledger loaded for that call, and while a row's
+  match resolves to no entry, no file approves the row. Otherwise the file is refused
+  (exit 5), naming no entry. A create over entries edited or deleted since the review is
+  accepted: the second search before writing is apply's (#38). Where a row's match cannot be
+  confirmed as things stand, since the ledger holds a copy of its entry or another row
+  claims it, `a` with an account typed over is still approved as a create, which books the
+  payment again. A comment above the row says that `a` does not confirm the entry and names
+  the way out, and the refusal of an `a` that types no account points to it. An entry booked
+  by hand after `propose` ran is no match yet, so there `a` books the payment again too; a
+  comment says so and names the way out, and nothing refuses the `a`. Nor does anything
+  refuse an `a` beside an entry that may be the other side of a transfer: one found only in
+  the destination account, which `propose` queues no row for, or one of the transfer screen
+  that came after `propose`. Another comment warns of these, whoever claims the entry. `u`
+  is refused (#127).
   Before it reads the configuration, the ledger or staging, `decide` checks the file it
   is handed back (`pipeline/handback.py`, proposal 0005 §12): `lstat` must find a regular
   file, not a symbolic link, FIFO or device, which is then opened once with `O_NOFOLLOW |

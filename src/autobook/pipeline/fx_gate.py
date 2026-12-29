@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final, Literal
 
-from autobook.contracts import CoaContract
+from autobook.contracts import CoaContract, ExistingEntry, exact_sum
 
 __all__ = [
     "FX_LEG",
@@ -35,6 +35,8 @@ __all__ = [
     "accounts_of",
     "excludes",
     "held_legs",
+    "held_movement",
+    "only_offered",
     "verdict",
 ]
 
@@ -132,6 +134,28 @@ def held_legs(
         if result is not None:
             legs.append(Leg(path, currency, result))
     return tuple(legs)
+
+
+def held_movement(
+    source: str, currency: str, moved: Iterable[tuple[str, ...]], known: Accounts
+) -> tuple[Leg, ...]:
+    """The legs the gate would hold of a line of ``source`` in ``currency`` that goes to the
+    accounts ``moved``, those an entry moves, in whatever currency it moves them."""
+    return held_legs(source, [(account, currency, 1) for account in moved], known)
+
+
+def only_offered(source: str, currency: str, entry: ExistingEntry, known: Accounts) -> bool:
+    """Whether section 7 only offers ``entry`` as the match of a line of ``source`` in
+    ``currency``, for the user to confirm: it moves more than one currency, however it
+    balances, or the gate would hold back its own postings."""
+    posted: dict[tuple[tuple[str, ...], str], list[Decimal]] = {}
+    for posting in entry.postings:
+        units = posting.units
+        posted.setdefault((posting.account, units.currency), []).append(Decimal(units.number))
+    moved = [key for key, numbers in posted.items() if exact_sum(numbers) != 0]
+    if len({moved_currency for _, moved_currency in moved}) > 1:
+        return True
+    return bool(held_movement(source, currency, {account for account, _ in moved}, known))
 
 
 def excludes(legs: Iterable[Leg]) -> bool:
