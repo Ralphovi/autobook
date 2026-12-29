@@ -10,9 +10,11 @@ library's ``sqlite3``. The world is ``test_propose_correlate``'s.
 
 A kept edit is made in one of two ways. Through the commands alone, A's ``open`` loses its
 currency after ``review-file``, so ``decide`` queues the row with the edit
-(:meth:`Books.keep`). As it will be once a review records its searches (#299), the row's
-record of them is added to the review with SQL (:meth:`Books.searched`); the rest runs
-through the commands. What no review shows yet either, a match confirmed and a rebind, is
+(:meth:`Books.keep`). A review records the searches it ran, so an account of the user's own
+that it did not search is kept as an edit too; where a test needs such an edit approved at
+once, it takes the row's record out of the review with SQL, as a review written before
+that record has none (``before_searches``). The rest runs through the commands.
+What the tests set up without one, a match confirmed and a rebind, is
 recorded with the code ``decide`` records it with (:meth:`Books.recorded`), and the status
 that a writer leaves is set with SQL.
 
@@ -26,6 +28,7 @@ import dataclasses
 import importlib
 import json
 import os
+import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -45,6 +48,7 @@ X = "GROCER ONE"  # a line of A that the rule `grocer`, R, books to Expenses:Foo
 R = "grocer"
 
 QUEUED_BY_DECIDE = "queued, its source or clearing account cannot book it"
+NOT_SEARCHED = "the edit changes what is searched for the row"
 
 # The queue reasons, written out: none is read from the code or from a run.
 ELSEWHERE = (
@@ -68,11 +72,6 @@ class Books(Ledger):
 
     # -- setting out --
 
-    def again(self) -> None:
-        """Another ``autobook propose``. It takes a file, so the first one is handed over
-        once more, which stages nothing."""
-        self.proposed(str(self.root / "statement-1.ofx"))
-
     def start(self, *more: tuple[str, int, int], memo: str = X) -> None:
         """Propose the line ``memo`` of A, -10.00 on the 10th, and ``more`` lines of A."""
         self.proposed(self.lines(A, (memo, -1000, 10), *more))
@@ -95,9 +94,12 @@ class Books(Ledger):
         return result.err
 
     def keep(self, account: str, memo: str = X, *, text: str | None = None) -> str:
-        """Type ``account`` over the row and keep the edit; the review as saved."""
+        """Type ``account`` over the row and keep the edit; the review as saved. ``decide``
+        keeps it since the source cannot book it, or, where ``account`` is one of the
+        user's own, since the review did not search there."""
         saved = marked(text or self.review(), self.row(memo), "a", account)
-        assert QUEUED_BY_DECIDE in self.unbookable_source(saved)
+        said = self.unbookable_source(saved)
+        assert QUEUED_BY_DECIDE in said or NOT_SEARCHED in said
         row = self.row(memo)
         assert (row["status"], row["approved_account"]) == ("pending", None)
         return saved
@@ -113,27 +115,6 @@ class Books(Ledger):
         result = self.decide(self.split(self.review(), *parts))
         assert result.code == 0, result.err
         assert self.decision_of() == ("pending", None)
-
-    def searched(self, text: str, memo: str = X) -> str:
-        """Record for the row in the review ``text`` that A was searched, as a review will
-        once it records its searches, so that ``decide`` keeps an edit that changes them."""
-        review_id = text.split()[2]
-        (review,) = self.sql("SELECT baselines FROM reviews WHERE review_id = ?", review_id)
-        baselines = json.loads(review["baselines"])
-        baselines[self.proposal(memo)] = {
-            "offer": "no_chosen_match",
-            "held_match": None,
-            "lines": [],
-            "shown": {"exact": [{"account": A.split(":"), "currency": "EUR", "entries": []}]},
-            "approved": None,
-            "unrelated": None,
-        }
-        self.sql(
-            "UPDATE reviews SET baselines = ? WHERE review_id = ?",
-            json.dumps(baselines),
-            review_id,
-        )
-        return text
 
     def save(self, text: str, status: str, account: str | None = None, memo: str = X) -> None:
         """``decide`` over ``text`` with the row marked, and typed over with ``account``."""
@@ -502,13 +483,13 @@ def test_an_entry_that_does_not_move_the_typed_account_is_not_taken(
     assert world.unchanged() == before
 
     # From there, the expense account of the entry is typed over B.
-    if approved_at_once:  # the known limit: a second booking, as on the base
+    if approved_at_once:  # not approved: the edit takes the search of B away (R3)
         world.save(world.review(), "a", FEES)
-        assert world.decision_of() == ("approved", FEES)
+        assert world.decision_of() == ("pending", None)
     else:
         world.keep(FEES)
-        world.again()
-        world.assert_matched(X, world.content_hash("booked"))
+    world.again()
+    world.assert_matched(X, world.content_hash("booked"))
 
 
 @pytest.mark.parametrize("day", [9, 11], ids=["earlier line", "later line"])
@@ -822,7 +803,7 @@ def test_an_edit_changes_nothing_for_two_lines_the_gate_holds(world: Books) -> N
 
 def test_the_proposed_account_typed_back_ends_the_edit(world: Books) -> None:
     world.proposed_with(B)
-    world.save(world.searched(world.review()), "a", FOOD)
+    world.save(world.review(), "a", FOOD)
 
     assert world.decision_of() == ("pending", None)
     assert "saved" not in world.record()
@@ -841,7 +822,7 @@ def approved_as_first_proposed(world: Books) -> str:
     """X proposed with B, then Expenses:Food typed back and approved at once; the
     review, which shows B."""
     world.proposed_with(B)
-    text = world.review()
+    text = world.before_searches(world.review())
     world.save(text, "a", FOOD)
     assert world.decision_of() == ("approved", FOOD)
     assert "saved" not in world.record()
@@ -866,7 +847,7 @@ def test_no_rule_is_named_for_what_the_user_typed_before(world: Books) -> None:
     text = world.review()
     world.keep(FUN, text=text)
 
-    world.save(world.searched(text), "a", FOOD)
+    world.save(text, "a", FOOD)
 
     assert world.decision_of() == ("pending", None)
     text = world.review()
@@ -939,6 +920,8 @@ def test_an_approval_withdrawn_brings_the_edit_back(
 ) -> None:
     world.proposed_with(B)
     text = world.review()
+    if typed is not None:
+        world.before_searches(text)
     world.save(text, "a", typed)
     assert world.decision_of() == ("approved", typed or B)
 
@@ -1003,7 +986,7 @@ def test_a_correction_saved_again_with_another_mark_counts_once(
     world: Books, mark: str, status: str
 ) -> None:
     world.proposed_with(B)
-    text = world.review()
+    text = world.before_searches(world.review())
     world.save(text, "a", FUN)
 
     world.save(text, mark, FUN)
@@ -1039,7 +1022,9 @@ def test_an_edit_typed_back_does_not_return_with_a_row_set_aside(
     marked, with B left as shown, before any ``propose``."""
     world.proposed_with(B)
     text = world.review()
-    world.save(world.searched(text) if kept else text, "a", FOOD)
+    if not kept:
+        world.before_searches(text)
+    world.save(text, "a", FOOD)
     assert world.decision_of() == (("pending", None) if kept else ("approved", FOOD))
 
     world.save(text, mark)
@@ -1063,7 +1048,7 @@ def test_an_edit_typed_back_on_a_matched_row_is_over(world: Books) -> None:
     world.keep(FOOD)
     world.book(10, (A, -1000), (FOOD, 1000))
     world.again()
-    text = world.searched(world.review())
+    text = world.review()
     world.save(text, "a", B)
     assert world.decision_of() == ("pending", None)
     assert world.row(X)["matched_entry"] is not None
@@ -1217,7 +1202,8 @@ def split_kept(world: Books) -> tuple[tuple[tuple[str, ...], int], ...]:
     """X booked as a split with one part to B, and the edit kept; its parts."""
     world.start()
     saved = world.split(world.review(), ("4,00 EUR", B), ("6,00 EUR", FUN))
-    assert QUEUED_BY_DECIDE in world.unbookable_source(saved)
+    said = world.unbookable_source(saved)
+    assert QUEUED_BY_DECIDE in said or NOT_SEARCHED in said
     return ((tuple(saved_as(B)), 400), (tuple(saved_as(FUN)), 600))
 
 
@@ -1476,7 +1462,7 @@ def test_an_unconfigured_source_proposes_the_edit_and_not_one_taken_back(
 
     assert world.proposal_of() == ("queue", "the source account is not configured", B)
 
-    world.save(world.searched(world.review()), "a", FOOD)
+    world.save(world.review(), "a", FOOD)
     world.again()
     assert world.proposal_of() == ("queue", "the source account is not configured", FOOD)
     assert world.record() is None
@@ -1504,7 +1490,12 @@ def test_an_unconfigured_source_tells_of_the_entry_beside_its_own_reason(
     assert world.proposal_of() == ("queue", reason, B)
     assert world.row(X)["match_held"] is None
     text = world.review()
-    assert world.comments(text) == [f"queued: {reason}"]
+    told = [f"queued: {reason}"]
+    if entry != FEES_ENTRY:  # section 7 offers it, for the user to confirm
+        (line_id,) = re.findall(r"^[0-9A-Z]{6}\.m[0-9a-f]{12}(?= )", text, re.MULTILINE)
+        may_be = "an entry already in the ledger may be this line"
+        told.append(f"{may_be}: m on {line_id} confirms it")
+    assert world.comments(text) == told
     world.save(text, "a")
     assert world.decision_of() == ("approved", B)
 
@@ -1869,9 +1860,7 @@ def test_what_is_known_of_one_part_does_not_hide_the_line_of_the_other(
     world.proposed(
         world.lines(MULTI, held, *(more if currency == "EUR" else ()), currency="EUR")
     )
-    world.unbookable_source(
-        world.split(world.searched(world.review()), ("6,00 EUR", B), ("4,00 EUR", MULTI))
-    )
+    world.unbookable_source(world.split(world.review(), ("6,00 EUR", B), ("4,00 EUR", MULTI)))
     if currency != "EUR":
         world.configure(A, B, MULTI, currencies={MULTI: ("EUR", currency)})
         world.proposed(world.lines(MULTI, *more, currency=currency))
@@ -1894,6 +1883,7 @@ def test_an_approved_split_that_books_the_line_is_told_of_beside_another_row(
     parts = (("-10,00 EUR", A), ("1,00 EUR", FEES))
     decided = world.decide(world.split(world.review(), *parts, memo="FROMCHECK LESS"))
     assert decided.code == 0, decided.err
+    world.approve_as_proposed("FROMCHECK LESS")
     assert world.row("FROMCHECK LESS")["status"] == "approved"
     world.keep(B)
 
@@ -1941,6 +1931,7 @@ def test_only_the_row_itself_is_let_in(world: Books) -> None:
     parts = (("-5,00 EUR", B), ("15,00 EUR", FEES))
     decided = world.decide(world.split(world.review(), *parts, memo="OTHER LINE"))
     assert decided.code == 0, decided.err
+    world.approve_as_proposed("OTHER LINE")
     assert world.row("OTHER LINE")["status"] == "approved"
     world.keep(B)
     world.configure(B, M)

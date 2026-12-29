@@ -40,6 +40,7 @@ from autobook.pipeline.review_file import (
     _components,
     _money,
     _shown,
+    _unbookable,
 )
 
 __all__ = [
@@ -102,6 +103,11 @@ _EXCLUDED: Final = (
 )
 _UNCONFIRMED: Final = (
     "the entry in the ledger has to be confirmed first, so `a` cannot create beside it"
+)
+# Why an `a` that names no account is refused on a row that holds a match. Such a row shows
+# none, and to ask for one would lead the user to book the entry a second time.
+_NOT_CONFIRMED: Final = (
+    "`a` does not confirm the entry this row is matched to; see the comment above the row"
 )
 
 
@@ -238,6 +244,7 @@ class Decision:
     held_source: str | None = None  # the review's held_match, its match_source
     reasserts: bool = False
     candidate_lines: tuple[str, ...] = ()
+    marked_u: bool = False  # a candidate line is marked `u`, of whatever meaning
     judgement_lines: tuple[str, ...] = ()
     unrelated: tuple[Mapping[str, Any], ...] = ()
     approval: Mapping[str, Any] | None = None
@@ -430,27 +437,21 @@ class _Chart:
     def bookable(
         self, account: Account, row: StagedRow, *, declared: bool = False
     ) -> str | None:
-        """Why the row cannot book a posting to ``account``, or None. ``declared``: the
-        account's `open` must name the row's currency; one that names none allows it
-        only where ``declared`` is false (AGENTS.md, *The currency is read*)."""
+        """Why the row cannot book a posting to ``account``, or None; ``declared`` as for
+        :func:`~autobook.pipeline.review_file._unbookable`."""
         entry = self.accounts.get(account)
-        if entry is None:
-            return "no such account in the ledger"
-        if row.date < entry.open or (entry.close is not None and row.date > entry.close):
-            return "the account is not open on the row's date"
-        if (entry.currencies or declared) and row.currency not in entry.currencies:
-            return "the account does not allow the row's currency"
-        return None
+        return _unbookable(entry, row.date, row.currency, declared=declared)
 
     def searches(
         self, row: StagedRow, destination: Account | None, splits: Sequence[SplitPosting]
     ) -> set[tuple[Account, int]]:
-        """The destination searches the postings give (the spec, R3)."""
+        """The destination searches the postings give (the spec, R3): none for those that
+        add up to nothing."""
         legs: Counter[Account] = Counter()
         for account, amount in _postings(row, destination, splits):
             if account in self.own:
                 legs[account] += amount
-        return set(legs.items())
+        return {(account, amount) for account, amount in legs.items() if amount}
 
 
 def _parsed(column: str) -> Account:
@@ -855,7 +856,8 @@ def _checked_create(
     accounts = [p.account for p in splits]
     if not splits:
         if destination is None:
-            raise ReviewFileError("a row marked `a` needs an account", number)
+            needed = "a row marked `a` needs an account"
+            raise ReviewFileError(_NOT_CONFIRMED if row.matched_entry else needed, number)
         accounts = [destination]
     queued = chart.bookable(row.source_account, row, declared=True) is not None
     for account in accounts:
@@ -983,6 +985,7 @@ def _decision(
         held_source=marks.held_source,
         reasserts=reasserts,
         candidate_lines=tuple(block.candidates),
+        marked_u=bool(marks.unrelated),
         judgement_lines=marks.judgement,
         unrelated=_judgement(row, judged),
         approval=approval,
@@ -1002,12 +1005,20 @@ def _judgement(
 
 
 def _omitted(row: StagedRow, listed: ListedRow) -> Decision:
-    held = (listed.baseline or {}).get("held_match")
+    baseline = listed.baseline or {}
+    held = baseline.get("held_match")
     held_source = None if held is None else held["match_source"]
     if held is not None and held["line"] is None:
+        # The row left out approves the held match, as the row saved as written does (C32).
         match = _held_choice(held)
         return Decision(
-            row.proposal_id, "match", match=match, held_source=held_source, reasserts=True
+            row.proposal_id,
+            "match",
+            match=match,
+            held_source=held_source,
+            reasserts=True,
+            approval=_approval("match", match),
+            approved_set=baseline.get("shown"),
         )
     return Decision(row.proposal_id, "omitted", held_source=held_source)
 
