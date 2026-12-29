@@ -278,6 +278,20 @@ file. Secrets are never in the configuration; they go in the Secret Service.
 Every configuration value that can change a classification is part of the
 version tuple.
 
+The **kNN thresholds** are an optional table, both keys or neither:
+
+```toml
+[knn]
+max_distance = 0.0   # placeholder, not a recommendation: 0 <= max_distance < 1
+min_margin = 1.0     # placeholder, not a recommendation: 0 < min_margin <= 1
+```
+
+Without the table `autobook propose` asks no kNN, and a line no rule decides is queued.
+There is no default and no recommended value: the numbers come from backtest evidence
+(section 8.3). One key alone, a value that is not a number or one out of range is a
+configuration error (exit 2) that names the key and not the value. A changed value changes
+the `classifier_version` a row records.
+
 The **paperless token** is the Secret Service entry with exactly these
 attributes:
 
