@@ -513,6 +513,13 @@ def test_an_accepted_line_becomes_one_rule_that_fires(world: World, named: bool)
 
     # And the review file shows it as that rule.
     review_file = importlib.import_module("autobook.pipeline.review_file")
+    reader = importlib.import_module("autobook.book.reader")
+    ledger = world.root / "ledger.beancount"
+    ledger.write_text(
+        f"2020-01-01 open {CHECKING} EUR\n2020-01-01 open {POWER}\n", encoding="utf-8"
+    )
+    reading = reader.read(ledger, [tuple(CHECKING.split(":"))])
+    books = review_file.Books(reading.coa(), reading.existing, {CHECKING: ("EUR",)})
     proposal = staging.new_proposal_id()
     store = staging.open_store()
     try:
@@ -525,7 +532,7 @@ def test_an_accepted_line_becomes_one_rule_that_fires(world: World, named: bool)
                 " 'pending', 't', 'create', ?, ?, ?)",
                 (CHECKING, proposal, POWER, decided.method, decided.rule_id),
             )
-            shown = review_file.review_pending(store)
+            shown = review_file.review_pending(store, books)
     finally:
         store.close()
     assert shown is not None

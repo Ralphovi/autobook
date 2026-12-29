@@ -4,7 +4,10 @@ Design: `docs/design/architecture/05-building-block-view.md` and proposal 0005
 sections 7 (transfers and multi-currency sources), 8.2 (the search) and 11.3 (bookmarks).
 
 What is built: the ``match_existing`` search (:func:`match_existing`), which tells for
-each staged line whether the ledger already holds it and writes nothing; the pairing
+each staged line whether the ledger already holds it and writes nothing; the reads by the
+same predicate that return the entries themselves, which ``review-file`` shows
+(:func:`find_shown`) and ``decide`` judges against (:func:`found_entries`,
+:func:`taken`, :func:`resolved_entries`); the pairing
 of the transfers that have neither side booked (:func:`correlate_transfers`), whose one
 write is staging's ``transfers_pending``; and the amount-independent screen of the creates
 against the entries Autobook has booked (:func:`screen_creates`, with the windows it needs
@@ -17,32 +20,50 @@ Pipeline module: must never import `beancount`.
 from __future__ import annotations
 
 import datetime
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Final, Literal
 
+from autobook import contracts
 from autobook.contracts import (
+    PROPOSAL_ID,
     Bookmark,
     Candidate,
+    CoaContract,
     ExistingContract,
+    ExistingEntry,
+    ExistingRequest,
+    ExistingSearch,
     Occurrence,
     ScreenWindow,
+    SettlementWindow,
 )
 from autobook.staging import Reservation, Store
 
 __all__ = [
+    "Found",
     "Line",
     "MatchResult",
     "PairResult",
     "ScreenFinding",
     "ScreenedAccount",
     "ScreenedRow",
+    "Searched",
+    "Shown",
     "TransferRow",
     "correlate_transfers",
+    "find_shown",
+    "found_entries",
+    "free_entries",
+    "ledger_request",
     "match_existing",
+    "resolved_entries",
     "screen_creates",
     "screen_windows",
+    "search_of",
+    "taken",
+    "tells_of_entry",
 ]
 
 _WINDOW: Final = datetime.timedelta(days=5)  # either side of a line's post date
@@ -60,6 +81,31 @@ _AMBIGUOUS_TRANSFER: Final = "ambiguous transfer"
 _AMOUNTS_DISAGREE: Final = "transfer amounts disagree"
 _NOT_BOOKABLE: Final = "counterpart not bookable"
 _PENDING_TRANSFER: Final = "pending transfer"
+
+# What is said of an entry that only the user can confirm, and to a row with a kept edit of an
+# entry of its amount. The one entry that fits it does not move what the user typed; it does,
+# and the row is not matched to it.
+_UNCONFIRMED: Final = "an entry already in the ledger needs your confirmation"
+_NOT_THE_TYPED: Final = (
+    "the ledger already holds an entry of this amount that does not move the typed account"
+)
+_THE_TYPED: Final = (
+    "the ledger already holds an entry of this amount that moves the typed account"
+)
+_AND: Final = "; "  # between the reasons of a row that is queued for more than one
+# The reasons that tell of an entry that fits the row in its source account.
+_OF_AN_ENTRY: Final = frozenset(
+    {
+        _AMBIGUOUS,
+        _DUPLICATE_ID,
+        _UNVERIFIED,
+        _MULTI_CURRENCY_ENTRY,
+        _TRADE,
+        _UNCONFIRMED,
+        _NOT_THE_TYPED,
+        _THE_TYPED,
+    }
+)
 
 _Claim = tuple[str, str, str, str]  # source account, currency, entry, proposal ID
 
@@ -242,6 +288,19 @@ def _in_window(line: Line, existing: ExistingContract) -> list[Candidate]:
         return []  # `existing` takes no search for it, and it moves nothing
     account = tuple(line.source_account.split(":"))
     first, last = _window(line.post_date)
+    if _over_a_search(line):
+        wanted = contracts.decimal_cents(line.amount_cents)
+        for whole in existing.settlement:
+            if whole.window == _whole_window(line):
+                return [
+                    found
+                    for found in whole.entries
+                    if any(
+                        (moved.account, moved.currency) == (account, line.currency)
+                        and Decimal(moved.amount) == wanted
+                        for moved in found.net_movements
+                    )
+                ]
     for result in existing.candidates:
         search = result.search
         if (
@@ -690,3 +749,252 @@ def _findings(
         marked = mark is not None and _accounted_for(found.date, identities, mark)
         if held or not (claimed or marked):
             yield ScreenFinding(found, held)
+
+
+# --- the reads that return the entries ------------------------------------------------------
+
+
+def tells_of_entry(reason: str | None) -> bool:
+    """Whether a row's queue reason tells the user of an entry that fits its line."""
+    return reason is not None and not _OF_AN_ENTRY.isdisjoint(reason.split(_AND))
+
+
+def ledger_request(
+    currencies: Iterable[str],
+    *,
+    searches: tuple[ExistingSearch, ...] = (),
+    windows: tuple[ScreenWindow, ...] = (),
+    whole_windows: tuple[SettlementWindow, ...] = (),
+) -> ExistingRequest:
+    """The request for ``existing``. ``currencies`` are those configured or held."""
+    # The configuration takes spellings that are no currency name, such as "X.": no posting
+    # carries one, and the request refuses it.
+    known = sorted(c for c in set(currencies) if contracts._CURRENCY.fullmatch(c))
+    # No clearing or settlement account can be configured before #127.
+    return ExistingRequest(
+        searches=searches,
+        screen_windows=windows,
+        clearing_accounts=(),
+        settlement_accounts=(),
+        known_currencies=tuple(known),
+        settlement_windows=whole_windows,
+    )
+
+
+def search_of(line: Line) -> ExistingSearch:
+    """The search that covers the line's window."""
+    account = tuple(line.source_account.split(":"))
+    first, last = _window(line.post_date)
+    return ExistingSearch(account, line.currency, line.amount_cents, first, last)
+
+
+def _over_a_search(line: Line) -> bool:
+    """Whether the line moves more than a search of ``existing`` can name. No staged line
+    does, but the parts of a split can add up to it in one account: its search is
+    :func:`_whole_window`'s."""
+    return abs(line.amount_cents) > contracts._SEARCH_LIMIT
+
+
+def _whole_window(line: Line) -> SettlementWindow:
+    """What asks for every entry that moves the line's account within its window, at any
+    amount; :func:`_in_window` keeps those of the line's own."""
+    account = tuple(line.source_account.split(":"))
+    return SettlementWindow(account, *_window(line.post_date))
+
+
+def found_entries(line: Line, existing: ExistingContract) -> list[Candidate]:
+    """Every entry that the line's match predicate passes: it moves the line's account by
+    its amount and currency within the window, and the bookmark does not account for it.
+    Claim-blind. ``existing`` answers a search that covers the window."""
+    mark = _bookmark(tuple(line.source_account.split(":")), line.currency, existing)
+    return [entry for entry in _in_window(line, existing) if not _evidenced(entry, mark)]
+
+
+def free_entries(
+    line: Line, existing: ExistingContract, claims: Iterable[_Claim]
+) -> list[Candidate]:
+    """Those of :func:`found_entries` that no row claims, by the claim rule of the search;
+    all of them where that is unclear, for any can then be the line."""
+    mark = _bookmark(tuple(line.source_account.split(":")), line.currency, existing)
+    free, unclear = _unclaimed(line, _in_window(line, existing), mark, claims)
+    return found_entries(line, existing) if unclear else free
+
+
+def taken(
+    line: Line,
+    identity: str,
+    fingerprint: str,
+    existing: ExistingContract,
+    claims: Iterable[_Claim],
+) -> bool:
+    """Whether another row of the line's account and currency claims the entry of
+    ``identity`` and ``fingerprint``, which fits the line. Only this entry is judged: that
+    the claims on others are unclear is nothing to the user, who has named this one.
+
+    A claim names the entry's identity, or its content hash where the entry has gained an
+    ``autobook-id`` since: such a claim is on this entry unless one without an ID still has
+    that hash as its identity. The hash covers the date, so that one is in the window too,
+    which a search of ``existing`` covers."""
+    others = {
+        entry
+        for source, currency, entry, proposal_id in claims
+        if (source, currency) == (line.source_account, line.currency)
+        and proposal_id != line.proposal_id
+    }
+    if identity in others:
+        return True
+    return fingerprint in others and not _copies(line, fingerprint, existing)
+
+
+def _copies(line: Line, identity: str, existing: ExistingContract) -> int:
+    """How many entries carry ``identity``, that of an entry in the line's window: an
+    ``autobook-id`` anywhere in the ledger, a content hash in the window, since entries of
+    one content are of one date."""
+    if PROPOSAL_ID.fullmatch(identity):
+        return sum(found.autobook_id == identity for found in existing.ids)
+    return sum(entry.claim_key == identity for entry in _in_window(line, existing))
+
+
+def resolved_entries(
+    line: Line, identity: str, existing: ExistingContract
+) -> list[tuple[str, ExistingEntry]]:
+    """The entries of the whole ledger whose canonical identity is ``identity``, the match
+    or a candidate of ``line``, each with its review fingerprint. An ``autobook-id`` is
+    looked up in ``ids``; a content hash in the line's window, for it covers the date and
+    the amount: no entry elsewhere can have that of one that fits the line."""
+    if PROPOSAL_ID.fullmatch(identity):
+        return [(i.content_hash, i.entry) for i in existing.ids if i.autobook_id == identity]
+    return [
+        (found.review_fingerprint, found.entry)
+        for found in _in_window(line, existing)
+        if found.claim_key == identity
+    ]
+
+
+@dataclass(frozen=True)
+class Found:
+    """One copy of an entry that a screen found."""
+
+    identity: str
+    fingerprint: str
+    entry: ExistingEntry = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Searched:
+    """What one screen found in one account, also where that is nothing."""
+
+    screen: Literal["exact", "transfer"]
+    account: tuple[str, ...]
+    entries: tuple[Found, ...]
+
+
+@dataclass(frozen=True)
+class Shown:
+    """What the ledger holds of one row that a review lists."""
+
+    searched: tuple[Searched, ...]
+    free: frozenset[tuple[str, str]]
+    """The identity and fingerprint of each entry that fits the row in its source account
+    and that no row claims (:func:`free_entries`)."""
+    copied: frozenset[tuple[str, str]]
+    """The same of each entry that fits the row and whose identity the ledger holds more than
+    once: ``decide`` takes neither it nor one of the next set as the row's match."""
+    claimed: frozenset[tuple[str, str]]
+    """The same of each entry that fits the row and that another row claims (:func:`taken`)."""
+    lost: bool
+    """Whether the row has a match whose identity no entry of the whole ledger carries."""
+
+
+def find_shown(
+    rows: Sequence[TransferRow],
+    matched: Mapping[str, str],
+    store: Store,
+    coa: CoaContract,
+    currencies: Iterable[str],
+    existing: Callable[[ExistingRequest], ExistingContract],
+) -> dict[str, Shown]:
+    """What the ledger holds of each of ``rows``, which are the rows a review lists, by
+    proposal ID. ``matched`` holds the identity of the match of each row that has one.
+
+    ``postings`` are each row's proposed ones. Every row is searched, whatever the search of
+    :func:`match_existing` and the screen of :func:`screen_creates` leave out so as to
+    dispose it:
+
+    * ``exact`` in its source account, claim-blind, a line of a multi-currency source
+      included; then in each other account of the user's that it posts into, for the net
+      amount of the postings there, claim-blind too, also where that is more than a search
+      of ``existing`` names (:func:`_over_a_search`);
+    * ``transfer``, the amount-independent screen, in the same accounts, as
+      :func:`screen_creates` has it: a validated claim hides an entry.
+
+    The bookmark applies as in those. In each screen the source account comes first, then
+    the others in the order of the postings. Nothing is written."""
+    own = {a.path for a in coa.accounts if a.root in ("assets", "liabilities")}
+    names = {":".join(account) for account in own}
+    lines: dict[str, list[Line]] = {}  # the row's own first
+    for row in rows:
+        moved = [(account, cents) for account, cents in _movements(row, names).items() if cents]
+        lines[row.proposal_id] = [
+            Line(row.proposal_id, account, row.post_date, cents, row.currency)
+            for account, cents in [(row.source_account, row.amount_cents), *moved]
+        ]
+    # A line of zero has no search: nothing moves an account by that.
+    wanted = [line for of_row in lines.values() for line in of_row if line.amount_cents]
+    searches = [search_of(line) for line in wanted if not _over_a_search(line)]
+    paired = {row.proposal_id: PairResult("create") for row in rows}
+    answered = existing(
+        ledger_request(
+            currencies,
+            searches=tuple(dict.fromkeys(searches)),
+            windows=screen_windows(rows, paired, own),
+            whole_windows=tuple(
+                dict.fromkeys(_whole_window(line) for line in wanted if _over_a_search(line))
+            ),
+        )
+    )
+    claims = store.claims()
+    origins = store.proposals([found.autobook_id for found in answered.ids])
+    screened = screen_creates(
+        rows,
+        paired,
+        answered,
+        store.validated_claims(),
+        store.first_unapplied(),
+        {pid: record.source_account for pid, record in origins.items()},
+        claims,
+        set(store.ids_with_status("unverified")),
+        own,
+    )
+    # By both: two entries can carry one `autobook-id`.
+    entries = {(i.autobook_id, i.content_hash): i.entry for i in answered.ids}
+    shown: dict[str, Shown] = {}
+    for row in rows:
+        of_row = lines[row.proposal_id]
+        booked = of_row[0]
+        identity = matched.get(row.proposal_id)
+        exact = {line.source_account: found_entries(line, answered) for line in of_row}
+        found = [
+            Searched(
+                "exact",
+                tuple(account.split(":")),
+                tuple(Found(e.claim_key, e.content_hash, e.entry) for e in there),
+            )
+            for account, there in exact.items()
+        ]
+        findings = {s.window.account: s.findings for s in screened[row.proposal_id].accounts}
+        for account in [searched.account for searched in found]:
+            occurrences = [finding.occurrence for finding in findings.get(account, ())]
+            keys = [(o.autobook_id, o.review_fingerprint) for o in occurrences]
+            hits = tuple(Found(*key, entries[key]) for key in keys)
+            found.append(Searched("transfer", account, hits))
+        fitting = {(e.claim_key, e.content_hash) for e in exact[row.source_account]}
+        free = free_entries(booked, answered, claims)
+        shown[row.proposal_id] = Shown(
+            tuple(found),
+            frozenset((entry.claim_key, entry.content_hash) for entry in free),
+            frozenset(key for key in fitting if _copies(booked, key[0], answered) > 1),
+            frozenset(key for key in fitting if taken(booked, *key, answered, claims)),
+            identity is not None and not resolved_entries(booked, identity, answered),
+        )
+    return shown
