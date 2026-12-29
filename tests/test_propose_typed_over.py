@@ -937,10 +937,8 @@ def test_an_approval_withdrawn_brings_the_edit_back(
 
 ANOTHER = "f" * 64  # an entry that a match or a rebind takes, whatever the ledger holds
 
-# `s` and `x`, and the status each leaves.
-SET_ASIDE = pytest.mark.parametrize(
-    ("mark", "status"), [("s", "skipped"), ("x", "rejected")], ids=["skipped", "rejected"]
-)
+# The mark that sets a row aside, and the status it leaves.
+SET_ASIDE = pytest.mark.parametrize(("mark", "status"), [("s", "skipped")], ids=["skipped"])
 
 
 @SET_ASIDE
@@ -1061,7 +1059,7 @@ def test_an_edit_typed_back_on_a_matched_row_is_over(world: Books) -> None:
     assert world.count() == 1
 
 
-@pytest.mark.parametrize("then", ["?", "s", "x"])
+@pytest.mark.parametrize("then", ["?", "s"])
 @pytest.mark.parametrize(
     ("typed", "saved"), [(None, saved_as(B)), (FUN, None)], ids=["B as shown", "C typed over"]
 )
@@ -1418,26 +1416,17 @@ def test_a_repair_withdrawn_leaves_the_record_as_it_was(world: Books) -> None:
         assert world.record() == {**replaced, **KEPT}
 
 
-def test_a_rebound_row_rejected_keeps_both_records(world: Books) -> None:
+def test_a_rebound_row_takes_no_x_and_no_s(world: Books) -> None:
     text, replaced = rebound(world)
+    before = world.row(X)
 
-    world.save(text, "x")
+    for mark, reason in (("x", "no decision on a bank line"), ("s", "clear a rebind")):
+        result = world.decide(marked(text, before, mark))
+        assert result.code == 5
+        assert reason in result.err
 
-    assert world.decision_of() == ("rejected", None)
-    assert world.record() == {**replaced, **KEPT, "saved": saved_as(B)}
-    assert world.count() == 1
-
-
-def test_a_rebound_row_rejected_and_then_skipped_keeps_the_edit(world: Books) -> None:
-    """As for any row, ``s`` drops the record of the match that the rebind replaced."""
-    text, _ = rebound(world)
-    world.save(text, "x")
-
-    world.save(text, "s")
-
-    assert world.decision_of() == ("skipped", None)
-    assert world.record() == {**KEPT, "saved": saved_as(B)}
-    assert world.count() == 1
+    assert world.row(X) == before
+    assert world.record() == {**replaced, **KEPT}
 
 
 def test_a_skip_of_the_matched_row_leaves_the_edit(world: Books) -> None:
