@@ -48,7 +48,7 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   stages from an admitted statement to an approved row. It stages proposals in SQLite
   (or PostgreSQL; proposal 0005 §11).
   - The **staging store** (`src/autobook/staging.py`) is built in part (#160, #31):
-    SQLite at schema version 6, with every table and column of proposal 0005 §11, the
+    SQLite at schema version 7, with every table and column of proposal 0005 §11, the
     FX-leg gate's two columns of `proposals` (version 6), the owned file the store belongs
     to, and the records of the mined rules: the acceptances
     and rejections `rules accept` writes, and the count of corrections review recorded
@@ -63,9 +63,15 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     below); the others are empty. `propose` writes some of the decision columns too: it
     raises `revision` with a changed proposal, trims `human_correction`, and makes every
     `skipped` row `pending` again (#279; *Classification*, below). It moves no other
-    decided row. An older store (version 1 to 5) is upgraded in place, additively, in one
+    decided row. An older store (version 1 to 6) is upgraded in place, in one
     transaction when `propose` or `review-file` opens it, or by `rules accept` in the
-    transaction of its records;
+    transaction of its records. Every step but one only adds tables and columns. The
+    step to version 7 changes rows, once (#303): each `rejected` proposal becomes
+    `skipped`, and a `chosen` match on it is cleared; a row claims no entry in either
+    status. Only an `x` in a review file had written `rejected` until then, which `decide`
+    now refuses. The step approves nothing and keeps the row's `revision`, so until the
+    next `propose` raises it, a review written before the row was rejected can still
+    approve it, with the user's own `a`.
     `decide` opens the store as it is and never creates or upgrades one, so a refused file
     leaves it byte-identical. On a store older than version 4 it refuses (exit 2,
     `--check` too) a decision that would record a correction against a rule, which it
@@ -775,10 +781,14 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   sum to zero, or a decision the specification's decide table refuses aborts the whole
   file (exit 5) with a line number. A column left as written is the staged account, never
   the shown text read back. A file with no header, a header that names no recorded review,
-  or a row not in that review or re-proposed since exits 3. The framing and header are
-  checked before staging is opened; the rest, and every decision, run in one `BEGIN
-  IMMEDIATE` transaction begun before the first staging read, so the file is recorded
-  whole or not at all, and `--check` records nothing. A correction a decision records on
+  or a row not in that review or re-proposed since exits 3. An `x` on a row line exits 5
+  with one fixed text, whatever the row's offer and status: a bank line ends in the
+  ledger, so the review rejects none (#303; `x` in the rule candidate file is another
+  mark). Giving up the claim on an `unverified` row is `autobook resolve --reject`'s
+  alone, which is not built (#38). The framing and header are checked before staging is
+  opened; the rest, and every decision, run in one `BEGIN IMMEDIATE` transaction begun
+  before the first staging read, so the file is recorded whole or not at all, and
+  `--check` records nothing. A correction a decision records on
   a row a rule proposed (an account typed over whose saved record is not the one the row
   held) is counted against that rule in the same transaction; a count only grows, and a
   store too old to hold one refuses the decision. No message quotes the file.
@@ -869,10 +879,11 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   opt-in and receives only tokens that match a rule-pack entry or the user's allowlist
   of business names, and the account list as numeric indices, never names.
 - **Undo** (designed only): removes an entry only when its `autobook-id` is the proposal
-  ID of a row staged as `create` or `create_split` in that batch, that row is not
-  `rejected`, **and** the entry is in the owned file; all are asserted first. An entry
-  whose row `autobook resolve --reject` left as the user's is relinquished: undo,
-  recovery and undo resolution never remove it (proposal 0005 §10.4, §10.5).
+  ID of a row staged as `create` or `create_split` in that batch, `autobook resolve
+  --reject` has not left it to the user, **and** the entry is in the owned file; all are
+  asserted first. An entry left to the user is relinquished: undo, recovery and undo
+  resolution never remove it, also once its row is back in the review (proposal 0005
+  §10.5, §11.2).
 
 ## Who or what causes harm
 
@@ -959,7 +970,8 @@ Treat all of the following as attacker-controlled or plain wrong:
    user's own history.
 
 Trusted:
-- the user's approve, reject and correct decisions in the review file, once parsed by ID;
+- the user's decisions in the review file (approve, correct, skip, choose a match), once
+  parsed by ID. No mark there rejects a bank line: `decide` refuses `x`;
 - the ledger files and the live chart of accounts read from them, once the reader's load
   guards have passed (the user's own booking history is their own labelling; it is
   still checked against the live chart of accounts);
@@ -1071,14 +1083,17 @@ the properties a finding breaks.
     never restores over the newer version.
 - **Every row is written at most once.** Created rows are found by ID before each batch; a
   proposal ID staging holds as applied that the ledger lacks is reported, never
-  re-created silently.
+  re-created silently. A row `autobook resolve --reject` rejected is never created again,
+  whatever has become of its entry, also once it is back in the review (proposal 0005
+  §11.2).
 - **Undo is narrow.** It removes an entry only if its ID belongs to a created row of that
-  batch, that row is not `rejected`, and the entry is in the owned file; all are
-  asserted. An entry relinquished to the user (its row rejected by
+  batch, `autobook resolve --reject` has not left it to the user, and the entry is in the
+  owned file; all are asserted. An entry relinquished to the user (its row rejected by
   `autobook resolve --reject`, which leaves the entry as the user's) is never removed,
   by a live undo, by recovery or by undo resolution, although it is in the owned file
-  and carries a staged create's ID; its row keeps its status and revision (proposal
-  0005 §10.4, §10.5).
+  and carries a staged create's ID. That holds also once its row is back in the review;
+  while the row is `rejected`, an undo leaves its status and revision too (proposal 0005
+  §10.4, §10.5, §11.2).
 - **`match_existing` searches the source account.** It never guesses between candidates.
   Its predicate: the entry's net movement in the source account and the line's currency
   equals the line's amount, the entry is within the date window (±5 days), and it is not
@@ -1376,8 +1391,8 @@ that their financial data stays on their machine.
     symbolic link or not a regular file instead of refusing it, or a write runs without
     the writer lock;
   - undo removes an entry Autobook did not create, or one relinquished to the user (its
-    row `rejected`, for example by `autobook resolve --reject`), whether in a live undo,
-    in recovery or in undo resolution;
+    row rejected by `autobook resolve --reject`, also where it is back in the review),
+    whether in a live undo, in recovery or in undo resolution;
   - a statement is partly admitted, or a line is staged from a rejected one;
   - a statement is admitted although a reason *What this project does* lists rejects
     it: in particular over a **missing predecessor** (an uncovered day between the

@@ -1454,14 +1454,13 @@ def test_an_approved_row_books_a_held_line_up_to_five_days_away(
         world.assert_out_of_scope("OVER ONE")
 
 
-@pytest.mark.parametrize("status", ["s", "x"])
 @pytest.mark.parametrize(
     ("other", "amount"),
     [(SAVE, "-10.00"), ("", "-10.00"), (split_rule("save", "SAVE", FEES, B), "-11.00")],
     ids=["leads-back", "no-rule", "with-a-fee"],
 )
 def test_the_other_side_that_the_user_takes_out_stays_the_other_side(
-    world: Books, other: str, amount: str, status: str
+    world: Books, other: str, amount: str
 ) -> None:
     world.rules(TO_POUND + BACK + other)
     files = (
@@ -1470,7 +1469,7 @@ def test_the_other_side_that_the_user_takes_out_stays_the_other_side(
     )
     world.proposed(*files)
     text = world.mark(world.review(), "BACK ONE", "a")
-    world.recorded(world.mark(text, "SAVE ONE", status))
+    world.recorded(world.mark(text, "SAVE ONE", "s"))
     for _ in range(2):
         assert world.propose(*files).err == BOOK_THEM.format(1)
         world.assert_out_of_scope("OVER ONE")
