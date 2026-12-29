@@ -4,7 +4,9 @@ Design: `docs/design/architecture/05-building-block-view.md` (*Disposition*), pr
 0005 sections 6, 7 and 8, and proposal 0004 section 4.
 
 What is built: the disposition of pending rows, which ``autobook propose`` runs after
-admission. :func:`load_inputs` reads the rules file and the normaliser profiles, before
+admission. It makes every ``skipped`` row ``pending`` before that
+(:meth:`autobook.staging.Store.return_skipped`), so that such a row is decided here like any
+other. :func:`load_inputs` reads the rules file and the normaliser profiles, before
 the staging store is opened and the ledger loads; :func:`disposition_rows` decides each
 row it is given and returns what to stage, without writing it
 (:meth:`autobook.staging.Store.classify_row` does). In order (proposal 0005 section 7):
