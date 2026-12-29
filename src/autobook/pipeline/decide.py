@@ -24,7 +24,10 @@ row matches, or holds as its match:
 * while a row's match is **lost**, its identity resolving to no entry, no file approves the
   row, and one that gives the match up gives the row a new revision (G4);
 * a create over a match the review did not show as proposed is refused (G3), but for one
-  that section 7 only offers, and still only offers now.
+  that section 7 only offers;
+* a create beside an entry the review showed as one section 7 only offers, that is still as
+  shown and that section 7 no longer only offers, is refused (G5). The ledger is searched
+  for such an entry only where the decision would create the row.
 
 ``approved`` in ``reviews.baselines`` is what a decision approved (R3): in the record of
 the file's review only, and null in every record once a decision ends the approval.
@@ -108,6 +111,21 @@ if TYPE_CHECKING:
     from autobook.pipeline.normaliser import Normaliser
 
 __all__ = ["corrected_rows", "decide", "load_facts", "record"]
+
+# The refusal of G5, and how the user goes on from it, by the row's status: `review-file`
+# lists `pending` rows only.
+_REGULAR_NOW = (
+    "an entry the review showed as only offered is now a regular match, so `a` cannot book"
+    " the line beside it"
+)
+_GO_ON = {
+    "pending": "take a new review",
+    "skipped": "run `autobook propose`, then take a new review",
+    "approved": (
+        "the earlier decision stands; to decide again, save the row with `?` and then take a"
+        " new review"
+    ),
+}
 
 # What `human_correction` keeps of the match a rebind replaced (the spec, R4).
 _REBIND = ("matched_entry", "match_source", "applied_entry")
@@ -239,9 +257,10 @@ def load_facts(
 
 
 class _Ledger:
-    """What the loaded ledger holds of the listed rows that hold a match, or that the file
-    gives one: the entries of each such row's own amount in its source account, within its
-    window, and those with an ``autobook-id``, on any date."""
+    """What the loaded ledger holds of the listed rows that hold a match, that the file
+    gives one, or that it creates beside an entry G5 judges (:func:`_offered_beside`): the
+    entries of each such row's own amount in its source account, within its window, and
+    those with an ``autobook-id``, on any date."""
 
     def __init__(
         self,
@@ -249,7 +268,12 @@ class _Ledger:
         decisions: Sequence[Decision],
         existing: Callable[[ExistingRequest], ExistingContract],
     ) -> None:
-        matching = {d.proposal_id for d in decisions if d.match is not None}
+        asked = {
+            d.proposal_id
+            for d in decisions
+            if d.match is not None
+            or _offered_beside(facts.staged[d.proposal_id], d, facts.listed[d.proposal_id])
+        }
         self._lines = {
             proposal: correlator.Line(
                 proposal,
@@ -259,8 +283,7 @@ class _Ledger:
                 row.currency,
             )
             for proposal, row in facts.staged.items()
-            if proposal in facts.listed
-            and (row.matched_entry is not None or proposal in matching)
+            if proposal in facts.listed and (row.matched_entry is not None or proposal in asked)
         }
         searches = map(correlator.search_of, self._lines.values())
         self._answered = existing(
@@ -308,28 +331,55 @@ def _lost(row: StagedRow, ledger: _Ledger) -> bool:
     )
 
 
-def _only_offered(
-    facts: ReviewFacts, row: StagedRow, listed: ListedRow, ledger: _Ledger
-) -> bool:
-    """G3's exception: the review showed the row's match as one section 7 only offers, on
-    every line that can confirm it, and it still only offers each such entry that has not
-    changed since."""
-    identity = row.matched_entry
+def _match_lines(listed: ListedRow) -> list[Mapping[str, Any]]:
+    """The lines of kind ``m`` the review showed under the row."""
     lines = (listed.baseline or {}).get("lines", [])
+    return [line for line in lines if line["id"].startswith("m")]
+
+
+def _offered_beside(
+    row: StagedRow, decision: Decision, listed: ListedRow
+) -> set[tuple[str, str]]:
+    """The entries G5 judges, each by identity and review fingerprint: those the review
+    showed as ones section 7 only offers (``fx_offered``), where the decision would create
+    the row beside them, queued or not. None where it creates nothing: the ledger is then
+    not searched for any, so that a search that fails ends no save it is not needed for."""
+    edit_kept = decision.searches_changed or decision.unshown_currency
+    creates = decision.kind == "create" and not (edit_kept or decision.gate_changed)
+    if not creates or row.status in ("unverified", "applied"):
+        return set()
+    return {
+        (entry["identity"], entry["fingerprint"])
+        for line in _match_lines(listed)
+        if line["fx_offered"]
+        for entry in line["entries"]
+    }
+
+
+def _only_offered(row: StagedRow, listed: ListedRow) -> bool:
+    """G3's exception: the review showed the row's match as one section 7 only offers, on
+    every line that can confirm it. That it still only offers it is G5's to check
+    (:func:`_regular_now`)."""
     holding = [
         line
-        for line in lines
-        if line["id"].startswith("m")
-        and any(e["identity"] == identity for e in line["entries"])
+        for line in _match_lines(listed)
+        if any(e["identity"] == row.matched_entry for e in line["entries"])
     ]
-    if identity is None or not holding or not all(line["fx_offered"] for line in holding):
-        return False
-    shown = {e["fingerprint"] for line in holding for e in line["entries"]}
+    return bool(holding) and all(line["fx_offered"] for line in holding)
+
+
+def _regular_now(
+    facts: ReviewFacts, row: StagedRow, offered: Collection[tuple[str, str]], ledger: _Ledger
+) -> bool:
+    """G5: whether one of the ``offered`` entries (:func:`_offered_beside`) is still in the
+    ledger as shown, and section 7 no longer only offers it, so that it is a match like any
+    other. Whatever the row's match is by now."""
     source = ":".join(row.source_account)
-    return all(
-        fx_gate.only_offered(source, row.currency, entry, facts.accounts)
+    return any(
+        not fx_gate.only_offered(source, row.currency, entry, facts.accounts)
+        for identity, shown in offered
         for fingerprint, entry in ledger.resolved(row.proposal_id, identity)
-        if fingerprint in shown
+        if fingerprint == shown
     )
 
 
@@ -413,8 +463,10 @@ class _Table:
         listed: ListedRow,
         *,
         only_offered: bool,
+        regular_now: bool,
     ) -> None:
         self.only_offered = only_offered
+        self.regular_now = regular_now
         self.row = row
         self.decision = decision
         self.listed = listed
@@ -491,6 +543,9 @@ class _Table:
             return "typed_over"
         if kind == "confirm":
             return "confirm"
+        if self.regular_now:  # G5: what is left is a create, queued or not
+            again = _GO_ON.get(row.status, _GO_ON["pending"])
+            raise self.refuse(f"{_REGULAR_NOW}: {again}")
         unshown = decision.held_source != "search" and not decision.typed_over
         unshown = unshown and not self.only_offered  # G3's exception
         if row.status in ("pending", "approved") and self.source == "search" and unshown:
@@ -886,8 +941,15 @@ def _plan(
         lost = ledger is not None and _lost(row, ledger)
         if lost:
             _check_lost(decision, listed)
-        only_offered = ledger is not None and _only_offered(facts, row, listed, ledger)
-        outcome = _Table(row, decision, listed, only_offered=only_offered).outcome()
+        offered = _offered_beside(row, decision, listed)
+        table = _Table(
+            row,
+            decision,
+            listed,
+            only_offered=ledger is not None and _only_offered(row, listed),
+            regular_now=ledger is not None and _regular_now(facts, row, offered, ledger),
+        )
+        outcome = table.outcome()
         if decision.reasserts and outcome not in _RECORDS_NOTHING:
             _check_reasserted(row, decision, listed)
         recorded = _carried(outcome, row, decision, _changes(outcome, row, decision))
