@@ -153,7 +153,7 @@ class World:
     def review(self) -> str:
         """The file ``autobook review-file`` writes for the pending rows."""
         cli = importlib.import_module("autobook.cli")
-        assert cli.main(["review-file"]) == 0
+        assert cli.main(["review-file", "--config", str(self.config)]) == 0
         return self.capsys.readouterr().out
 
     def decide(self, saved: str | bytes, *options: str) -> tuple[int, str]:
@@ -456,7 +456,16 @@ def test_a_chosen_match_the_file_no_longer_carries_is_cleared(world: World, mark
     proposal = world.stage(proposed_account=FOOD)
     world.stage(post_date="2026-07-15")
     text = world.review()
-    world.update(proposal, status="approved", matched_entry=_fp("ab"), match_source="chosen")
+    # An entry the ledger holds: an approval over a lost match is refused.
+    chosen = "AB-" + "0" * 25 + "C"
+    ledger = world.root / "ledger.beancount"
+    ledger.write_text(
+        ledger.read_text(encoding="utf-8")
+        + f'2026-07-14 * "chosen"\n  autobook-id: "{chosen}"\n'
+        f"  {CHECKING}  -42.90 EUR\n  {FOOD}  42.90 EUR\n",
+        encoding="utf-8",
+    )
+    world.update(proposal, status="approved", matched_entry=chosen, match_source="chosen")
 
     row_id = _id(text, proposal)
     saved = _without(text, row_id) if mark == "omitted" else _edit(text, row_id, status=mark)
@@ -958,6 +967,9 @@ def test_an_m_is_recorded_as_a_chosen_match(world: World) -> None:
     )
     assert (row["approved_account"], row["human_correction"]) == (None, None)
     assert world.row(second)["status"] == "pending"
+    (review,) = world.sql("SELECT baselines FROM reviews")
+    approved = {p: r["approved"] for p, r in json.loads(review["baselines"]).items()}
+    assert approved == {first: decisions[first].approval, second: None}
 
     # The entry is claimed for the account and currency: no second row may take it.
     parser = importlib.import_module("autobook.pipeline.review_parser")
@@ -1177,9 +1189,11 @@ def test_the_evidence_only_unrelated_decision_parses(world: World) -> None:
     parser = importlib.import_module("autobook.pipeline.review_parser")
     with pytest.raises(parser.ReviewFileError, match="did not offer this status"):
         _parse(world, _edit(saved, _id(text, proposal), status="a"))
-    # The command records nothing of a candidate line until a review can show one.
+    # The command records no `u` yet; saved as written, the file records nothing.
     world.refused(saved)
-    world.refused(text)
+    before = world.digest()
+    assert world.decide(text) == (0, "")
+    assert world.digest() == before
 
 
 def test_an_automatic_trade_match_is_confirmed_or_overridden(world: World) -> None:
@@ -1748,7 +1762,7 @@ def test_a_review_too_large_to_read_back_is_not_written(world: World) -> None:
     before = world.digest()
     cli = importlib.import_module("autobook.cli")
 
-    assert cli.main(["review-file"]) == 2
+    assert cli.main(["review-file", "--config", str(world.config)]) == 2
     out, err = world.capsys.readouterr()
 
     assert out == ""
