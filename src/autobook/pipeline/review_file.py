@@ -7,8 +7,10 @@ Design: `docs/design/architecture/05-building-block-view.md` (*Review file*), pr
 :func:`write_review_file` is the renderer: typed review rows in; the file and the review
 record it implies out. It reads nothing and is deterministic. :func:`review_pending`
 feeds it what staging holds today and records the review; ``autobook review-file`` runs
-it. Nothing writes a gate result to staging yet, so every row the command shows is ``?``.
-A row the ledger search matched has a comment that says so; its candidate line is not
+it. Staging records no batch, rule-``auto`` or ambiguity gate yet, so every row the command
+shows is ``?``. It does record the FX-leg gate's result, and the file shows it.
+A row the ledger search matched has a comment that says so, and so has one that an entry
+waits to be confirmed for, where its queue reason does not say it; no candidate line is
 shown yet (#299).
 
 Pipeline module: must never import `beancount`.
@@ -25,6 +27,7 @@ from dataclasses import astuple, dataclass, field
 from typing import Final, Literal, cast
 
 from autobook import staging
+from autobook.pipeline import correlator
 
 __all__ = [
     "MAX_FILE_BYTES",
@@ -91,6 +94,11 @@ _PLACEHOLDERS: Final = frozenset({_NO_ACCOUNT, _SPLIT, _ORPHANED})
 # The comment of a matched row: fixed text, naming no entry.
 _IN_LEDGER: Final = (
     "already in the ledger: typing an account and marking it a would book it twice"
+)
+# The comment of a row whose one candidate only the user can confirm.
+_MAY_BE_IN_LEDGER: Final = (
+    "an entry already in the ledger may be this line, so a is refused, whatever the"
+    " account: mark it s, or leave it at ?"
 )
 
 
@@ -237,6 +245,8 @@ class ReviewRow:
     doc_count: int | None = None
     # A match is recorded in staging, and no candidate line shows it (#299).
     in_ledger: bool = False
+    # An entry may be the row's line (``match_held``), and the queue reason does not say so.
+    may_be_in_ledger: bool = False
 
     def __post_init__(self) -> None:
         if not _PROPOSAL_ID.fullmatch(self.proposal_id):
@@ -307,6 +317,8 @@ def may_premark(row: ReviewRow) -> bool:
         or row.orphaned
         or row.paused
         or row.fx_ground
+        # A row with a leg the FX-leg gate holds, whatever a boolean gate says.
+        or bool(row.fx_legs)
         or row.trade_match
         or row.trade_queued
         or row.clearing_destination is not None
@@ -514,6 +526,7 @@ def _comments(row: ReviewRow, offer: Offer, held: dict[str, object] | None) -> l
         notes.append(f"queued: {_shown(row.queue_reason)}")
     # deferred: #299 - interim, until the candidate line shows the entry.
     notes.extend([_IN_LEDGER] if row.in_ledger else [])
+    notes.extend([_MAY_BE_IN_LEDGER] if row.may_be_in_ledger else [])
     if row.clearing_destination is not None:
         notes.append("trade line: the clearing account is fixed")
     gate = "; ".join(
@@ -764,8 +777,12 @@ def write_review_file(review_id: str, rows: Sequence[ReviewRow]) -> Review:
 
 
 def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
-    """What staging holds of the row. It records no gate result, no candidates and no
+    """What staging holds of the row. It records no batch gate, no candidates and no
     number of currencies; what is not recorded stays unset, so the row is ``?``."""
+    legs = tuple(
+        FxLeg(":".join(account), currency, result)
+        for account, currency, result in staging.load_fx_gate(pending.fx_gate)
+    )
     method = cast("Method | None", pending.method)
     knn: tuple[tuple[str, float], ...] = ()
     if (
@@ -793,8 +810,15 @@ def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
         rule_id=pending.rule_id,
         knn=knn,
         queue_reason=pending.queue_reason,
-        gates=Gates(unqueued=None if queued is None else not queued),
+        gates=Gates(
+            fx_leg=None if pending.fx_gate is None else not legs,
+            unqueued=None if queued is None else not queued,
+        ),
+        fx_legs=legs,
         in_ledger=pending.matched_entry is not None,
+        # Any other reason of such a row is the search's or the gate's own, about the entry.
+        may_be_in_ledger=bool(pending.match_held)
+        and (bool(legs) or pending.queue_reason == correlator._NOT_CONFIGURED),
     )
 
 
