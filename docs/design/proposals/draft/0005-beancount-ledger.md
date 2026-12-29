@@ -3042,6 +3042,19 @@ d81a07.1  >                   212,40 EUR   Ausgaben:Zinsen
 d81a07.2  >                   787,60 EUR   Passiva:Darlehen:Haus
 ```
 
+An FX-gated row is here one of two: a row that is `out_of_scope`, with create
+barred (§7); or a row that takes `m` only because of a candidate's own ground
+(§8.2, "Where §7 offers a candidate only because of the candidate itself").
+Any other row the FX-leg gate only queued, as a "possible FX leg" or with
+"destination currency unknown", is not one, and the user may write a split on
+it: the proposed account may be wrong, §7 already lets the user type over it,
+and the gate runs on the parts as saved. A row with "destination currency
+unknown" that takes `m` only because of a candidate's own ground is the second
+kind, so it is FX-gated. Where it takes `m` on another ground too, as a row the
+trade screens queued does (§8.2), it is not. A "possible FX leg" is never the
+second kind, since it is a ground of the row itself. What follows from the
+saved parts, §7 says.
+
 - **The source posting is the bank's.** `.0` must be present and equal staging
   exactly: account, amount, currency. Date, amount and currency of the row
   stay as staged. Any difference aborts the parse (exit 5).
