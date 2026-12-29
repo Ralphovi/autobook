@@ -753,6 +753,11 @@ def test_a_search_match_alone_on_its_line_is_pre_marked_a() -> None:
     line = _matched("pending", "search").candidates[0]
     unmatched = _row("AAAAA1", candidates=(line,))
     assert not review_file.may_premark(unmatched)
+    # Nor is an `a` that `decide` refuses: the entry has a copy, or another row claims it.
+    row = _matched("pending", "search")
+    held = frozenset((entry.identity, entry.fingerprint) for entry in line.entries)
+    assert not review_file.may_premark(dataclasses.replace(row, copied=held))
+    assert not review_file.may_premark(dataclasses.replace(row, claimed=held))
 
 
 def test_a_search_match_on_a_line_section_7_offers_stays_for_m() -> None:
@@ -824,6 +829,8 @@ def test_a_judged_line_of_shown_settlement_evidence_keeps_its_u() -> None:
     ]
     assert _status(review, "AAAAA1") == "?"
     assert _block(review, "AAAAA1")[-1].split()[1] == "u"
+    # It moves the row's own account, so it is not the row's other side.
+    assert "other side" not in review.text
     # Not judged: written `-`.
     unjudged = _row(
         "AAAAA1",
@@ -831,6 +838,137 @@ def test_a_judged_line_of_shown_settlement_evidence_keeps_its_u() -> None:
         screens=row.screens,
     )
     assert _block(_render(unjudged), "AAAAA1")[-1].split()[1] == "-"
+
+
+def _offered_match(**fields: Any) -> Any:
+    """A row whose match section 7 only offers, and under it a judged line, as in the spec's
+    C239. No command writes a `u` before the trade screens (#127)."""
+    review_file = _module()
+    fee = review_file.Entry("the fee", _fp("e1"))
+    judged = review_file.Candidate(
+        kind="e",
+        date=_day(13),
+        entries=(fee,),
+        amount=-150,
+        currency="EUR",
+        account="Ausgaben:Gebuehren",
+        unrelated=True,
+    )
+    offered = review_file.Candidate(
+        kind="m",
+        date=_day(14),
+        entries=(review_file.Entry("the entry", _fp("d0")),),
+        amount=-4290,
+        currency="EUR",
+        account=POUNDS,
+        fx_offered=True,
+    )
+    return _row(
+        "AAAAA1",
+        match=review_file.Match("the entry", "search"),
+        candidates=(judged, offered),
+        screens=(review_file.Screen("settlement", GIRO, (fee,)),),
+        **fields,
+    )
+
+
+CLEAR_U = "clear every u under this row first; then "
+
+
+@pytest.mark.parametrize(
+    ("match", "says"),
+    [
+        (
+            "offered",
+            f"an entry already in the ledger may be this line: {CLEAR_U}m on {{line}} confirms"
+            " it; a books the line again",
+        ),
+        (
+            "with a copy",
+            f"the entry this row was matched to ({{line}}) cannot be confirmed now: {CLEAR_U}"
+            "remove its copy from the ledger and review again; a needs another account first,"
+            " and then books the line again or at most queues this row",
+        ),
+        (
+            "with a copy, and a split",
+            f"the entry this row was matched to ({{line}}) cannot be confirmed now: {CLEAR_U}"
+            "remove its copy from the ledger and review again; a needs another account first,"
+            " and then books the line again or at most queues this row",
+        ),
+        (
+            "beside another",
+            f"{CLEAR_U}a confirms {{line}}, the entry this row was matched to",
+        ),
+    ],
+)
+def test_the_comment_of_a_match_asks_to_clear_every_u_first(match: str, says: str) -> None:
+    # Beside a `u` neither the `a` nor the `m` it names would be taken (R5, R1).
+    parts = [("Ausgaben:Lebensmittel", 4000), ("Ausgaben:Haushalt", 290)]
+    split = tuple(_module().Posting(account, cents, "EUR") for account, cents in parts)
+    row = _offered_match(**({"destination": None, "splits": split} if "split" in match else {}))
+    judged, line = row.candidates
+    if match != "offered":
+        line = dataclasses.replace(line, fx_offered=False)
+    lines = [line]
+    if "with a copy" in match:
+        row = dataclasses.replace(row, copied=frozenset({("the entry", _fp("d0"))}))
+    if match == "beside another":
+        another = _module().Entry("another", _fp("d1"))
+        lines.append(dataclasses.replace(line, entries=(another,)))
+
+    review = _render(dataclasses.replace(row, candidates=(judged, *lines)))
+
+    says = f"#   {says}".format(line=f"{review.row_ids[_pid('AAAAA1')]}.md00000000000")
+    block = _block(review, "AAAAA1")
+    assert says in block
+    assert "u" in [each.split()[1] for each in block]
+    cleared = dataclasses.replace(judged, unrelated=False)
+    review = _render(dataclasses.replace(row, candidates=(cleared, *lines)))
+    assert says.replace(CLEAR_U, "") in _block(review, "AAAAA1")
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"status": "skipped"}, {"status": "unverified"}, {"out_of_scope": True}],
+    ids=["skipped", "unverified", "no create"],
+)
+def test_only_a_row_that_takes_a_is_told_of_an_offered_match(fields: dict[str, Any]) -> None:
+    """R4: on a `pending` or `approved` row whose offer takes `a`."""
+    told = "may be this line"
+    for status in ("pending", "approved"):
+        assert told in _render(_offered_match(status=status)).text
+    assert told not in _render(_offered_match(**fields)).text
+
+
+def test_only_a_row_that_takes_a_is_told_that_it_books_an_entry_again() -> None:
+    review_file = _module()
+    mine, other = (review_file.Entry(name, _fp(name)) for name in ("aa", "bb"))
+    line = review_file.Candidate(
+        kind="m",
+        date=_day(14),
+        entries=(mine,),
+        amount=-4290,
+        currency="EUR",
+        account="Ausgaben:Lebensmittel",
+    )
+    side = dataclasses.replace(line, kind="e", entries=(other,), amount=-4300)
+    screens = tuple(
+        review_file.Screen(screen, GIRO, (entry,))
+        for screen, entry in (("exact", mine), ("transfer", other))
+    )
+    unclaimed = frozenset({(mine.identity, mine.fingerprint)})
+
+    for creates in (True, False):
+        row = _row(
+            "AAAAA1",
+            candidates=(line, side),
+            screens=screens,
+            unclaimed=unclaimed,
+            out_of_scope=not creates,
+        )
+        text = _render(row).text
+        for told in ("may be this line", "may be the other side of this line"):
+            assert (told in text) == creates
 
 
 def test_a_match_no_line_stands_for_is_not_marked() -> None:
@@ -962,8 +1100,25 @@ def descriptor_1_restored() -> Iterator[None]:
 
 @pytest.fixture
 def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """An empty staging store in ``tmp_path``, where the command finds it."""
+    """An empty staging store in ``tmp_path``, where the command finds it, with a
+    configuration and a ledger where it finds those too."""
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    config = tmp_path / "xdg-config" / "autobook"
+    config.mkdir(parents=True)
+    roots = {"assets": "Aktiva", "liabilities": "Passiva", "equity": "Eigenkapital"}
+    roots |= {"income": "Einnahmen", "expenses": "Ausgaben"}
+    ledger = "".join(f'option "name_{key}" "{name}"\n' for key, name in roots.items())
+    (config / "ledger.beancount").write_text(
+        f"{ledger}2020-01-01 open {GIRO} EUR\n", encoding="utf-8"
+    )
+    (config / "config.toml").write_text(
+        '[ledger]\nmain = "ledger.beancount"\nowned = "autobook.beancount"\n'
+        '[[sources]]\naccount = ["Aktiva", "Bank", "Girokonto"]\nkind = "bank"\n'
+        'bankid = "111000"\nacctid = "ACCT-0001"\naccttype = "CHECKING"\n'
+        'ids = "bank"\ncurrencies = ["EUR"]\n',
+        encoding="utf-8",
+    )
     staging = importlib.import_module("autobook.staging")
     staging.open_store().close()
     return tmp_path / "autobook" / "staging.sqlite3"
@@ -1075,7 +1230,10 @@ def test_the_command_writes_the_pending_queue_and_records_the_review(
     assert all(pid.endswith(revisions[pid]["row_id"]) for pid in listed)
     assert [cells[1] for cells in _rows_of(out)] == ["?"] * 5
     assert json.loads(review["gate_results"]) == {pid: [] for pid in listed}
-    assert json.loads(review["baselines"]) == {}
+    # Each row's screens ran and found nothing (R3): the ledger holds no entry.
+    baselines = json.loads(review["baselines"])
+    assert sorted(baselines) == sorted(listed)
+    assert all((b["lines"], b["approved"]) == ([], None) for b in baselines.values())
     accounts = [cells[5] for cells in _rows_of(out)]
     assert accounts == [
         "(none)",
@@ -1106,7 +1264,10 @@ def test_the_review_is_recorded_in_the_transaction_that_read_the_rows(
     assert _run(capsys)[0] == 0
     words = [s.split()[0] for s in statements if not s.startswith("PRAGMA")]
     begun = words.index("BEGIN")
-    assert words[begun:] == ["BEGIN", "SELECT", "INSERT", "COMMIT"]
+    # One transaction: the reads, then the one write.
+    assert words[begun] == "BEGIN"
+    assert words[-2:] == ["INSERT", "COMMIT"]
+    assert set(words[begun + 1 : -2]) <= {"SELECT", "WITH"}
     assert statements[[s.split()[0] for s in statements].index("BEGIN")] == "BEGIN IMMEDIATE"
     assert not any("FROM proposals" in s for s in statements[:begun])
 
@@ -1280,5 +1441,9 @@ def test_no_row_is_shown_by_repr_with_its_name() -> None:
     row = _row("AAAAA1", description="GEHEIMNAME", candidates=(line,))
     review = _render(row)
     assert "GEHEIMNAME" in review.text
-    for shown in (repr(row), repr(line), repr(review)):
+    # Nor what the ledger is asked for and answers.
+    correlator = importlib.import_module("autobook.pipeline.correlator")
+    found = correlator.Found("x", _fp("aa"), "GEHEIMMEMO")
+    books = review_file.Books(None, "GEHEIMPFAD", {})
+    for shown in map(repr, (row, line, review, found, books)):
         assert "GEHEIM" not in shown
