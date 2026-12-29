@@ -1625,10 +1625,7 @@ def test_an_account_typed_over_that_is_searched_is_kept_over_a_lost_match(
 
 
 @pytest.mark.parametrize("source", [A, M], ids=["search", "chosen"])
-@pytest.mark.parametrize(("mark", "status"), [("s", "skipped"), ("x", "rejected")])
-def test_giving_a_lost_match_up_outdates_every_older_review(
-    world: Books, source: str, mark: str, status: str
-) -> None:
+def test_giving_a_lost_match_up_outdates_every_older_review(world: Books, source: str) -> None:
     number = world.paid("by hand", source)
     world.spent("SHOP ONE", source=source)
     text = world.review()
@@ -1637,9 +1634,9 @@ def test_giving_a_lost_match_up_outdates_every_older_review(
     revision = world.row("SHOP ONE")["revision"]
     world.delete(number)
 
-    world.accepted(world.mark(text, "SHOP ONE", mark))
+    world.accepted(world.mark(text, "SHOP ONE", "s"))
 
-    assert world.row("SHOP ONE")["status"] == status
+    assert world.row("SHOP ONE")["status"] == "skipped"
     assert world.row("SHOP ONE")["revision"] == revision + 1
     assert world.approvals("SHOP ONE") == {}
     world.refused(world.mark(text, "SHOP ONE", "a", FUN), "", code=3)
@@ -2200,7 +2197,7 @@ def test_an_expense_typed_over_is_an_approved_create(world: Books) -> None:
 # --- 11. one approval at most ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("mark", ["?", "s", "x"])
+@pytest.mark.parametrize("mark", ["?", "s"])
 def test_at_most_one_review_holds_an_approval(world: Books, mark: str) -> None:
     world.paid("by hand")
     world.spent("SHOP ONE")

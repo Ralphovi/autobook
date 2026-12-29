@@ -738,8 +738,9 @@ def version(world: World) -> int:
     return int(row["user_version"])
 
 
-def assert_version_6(world: World) -> None:
-    assert version(world) == 6
+def assert_version_7(world: World) -> None:
+    """Version 7 changes rows only, so the tables and columns are version 6's."""
+    assert version(world) == 7
     for table, names in COLUMNS.items():
         assert columns(world, table) == set(names.split()), table
     for table in NOT_YET_WRITTEN:
@@ -763,10 +764,10 @@ INSERT_PROPOSAL = (
 )
 
 
-def test_a_fresh_store_has_every_table_and_column_of_version_6(world: World) -> None:
+def test_a_fresh_store_has_every_table_and_column_of_version_7(world: World) -> None:
     admit(world, MARCH)
     assert world.store == world.root / "autobook" / "staging.sqlite3"
-    assert_version_6(world)
+    assert_version_7(world)
 
 
 def test_a_line_is_staged_once_by_the_primary_key(world: World) -> None:
@@ -856,7 +857,7 @@ def test_a_version_1_store_is_upgraded_in_place_with_every_row_kept(world: World
     result = world.propose(world.put(again))
     assert result.code == 0, result.err
 
-    assert_version_6(world)
+    assert_version_7(world)
     assert world.store.stat().st_ino == inode
     for table in VERSION_1_TABLES:
         assert set(before[table]) <= set(rows(world, table, names[table])), table
@@ -881,7 +882,7 @@ def test_a_failed_upgrade_leaves_the_version_1_store_as_it_was(world: World) -> 
     assert world.query("SELECT type, name, sql FROM sqlite_master ORDER BY name") == before
 
 
-@pytest.mark.parametrize("unknown", [7, 99])
+@pytest.mark.parametrize("unknown", [8, 99])
 def test_an_unknown_version_is_refused(world: World, unknown: int) -> None:
     admit(world, MARCH)
     write(world, f"PRAGMA user_version = {unknown}")
