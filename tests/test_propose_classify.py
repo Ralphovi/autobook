@@ -252,6 +252,18 @@ class World:
         result = self.propose(*files)
         assert result.code == 0, result.err
 
+    def again(self) -> None:
+        """Another ``autobook propose``. It takes a file, so the first one is handed over
+        once more, which stages nothing."""
+        self.proposed(str(self.root / "statement-1.ofx"))
+
+    def before_searches(self, text: str) -> str:
+        """The review ``text`` as one written before ``review-file`` recorded its
+        searches: it holds no record of a row, so ``decide`` approves an account typed
+        over that it would now keep as an edit. For a review with no candidate line."""
+        self.sql("UPDATE reviews SET baselines = '{}' WHERE review_id = ?", text.split()[2])
+        return text
+
     # -- staging, with plain SQL --
 
     def sql(self, statement: str, *args: object) -> list[dict[str, Any]]:
@@ -295,7 +307,7 @@ class World:
     # -- the review loop --
 
     def review(self) -> str:
-        result = self.run("review-file")
+        result = self.run("review-file", "--config", str(self.config))
         assert result.code == 0, result.err
         return result.out
 

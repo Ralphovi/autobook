@@ -5,8 +5,9 @@ Built so far: ``autobook export``, which prints the reader's ``coa`` and
 statements into the staging store (:mod:`autobook.pipeline.admission`), returns the
 skipped rows to pending, then searches the ledger for the pending rows, classifies them,
 pairs their transfers and screens their creates (:mod:`autobook.pipeline.disposition`),
-``autobook review-file``, which writes the review file of the pending queue and records the
-review in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which checks that
+``autobook review-file``, which writes the review file of the pending queue, under each row
+the ledger's entries that match it or hold it back, and records the review in staging
+(:mod:`autobook.pipeline.review_file`), ``autobook decide``, which checks that
 a saved review file is private (:mod:`autobook.pipeline.handback`), parses it and records
 its decisions to staging (:mod:`autobook.pipeline.decide`),
 ``autobook trial backtest``, the rolling-origin backtest of an exported corpus
@@ -14,9 +15,10 @@ its decisions to staging (:mod:`autobook.pipeline.decide`),
 file, ``autobook trial mine``, which writes the candidate file of the rules mined from
 such a corpus, and ``autobook rules accept``, which takes that file back, appends the
 accepted rules to the user's rules file and records the decisions in staging
-(:mod:`autobook.pipeline.rule_accept`). ``export``, ``propose`` and ``decide`` reach the
-ledger only through :mod:`autobook.book.reader` and :mod:`autobook.contracts`, and only
-read it; ``review-file``, ``trial`` and ``rules`` open no ledger.
+(:mod:`autobook.pipeline.rule_accept`). ``export``, ``propose``, ``review-file`` and
+``decide`` reach the ledger only through :mod:`autobook.book.reader` and
+:mod:`autobook.contracts`, and only read it; ``trial`` and ``rules`` open no ledger.
+``review-file`` loads it only where a row is pending.
 
 Standard output carries what was asked for, ``export``'s contracts, ``propose``'s report
 or the review file, or nothing: every one is built before any is written; whatever else
@@ -41,7 +43,7 @@ import sqlite3
 import sys
 import textwrap
 import traceback
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Final, TextIO
 
@@ -135,10 +137,18 @@ _LOCATION: Final = re.compile(r'File ".*", line \d+')
 _REVIEW_FILE_HELP: Final = """\
 Write the review file of the pending rows to standard output.
 
-The file holds counterparty names, so it must be private to you: mode 0600 and
-no access control list (ACL). `autobook decide --from FILE` refuses one that
-group or others have access to. Under the usual umask 022 a plain `> FILE`
-makes it 0644. This command makes it 0600:
+Under each row stand the entries of your ledger that may be its line. The
+ledger is loaded for that, and its plugins run. `a` confirms an entry only
+where Autobook has matched the row to it: the row then shows `(none)` for an
+account, and no comment above it says otherwise. On a row that shows an
+account, or where you type one, `a` creates a new entry beside those shown.
+`m` on the line of an entry chooses that entry, where the comment above the
+row offers it.
+
+The file holds counterparty names and entries of your ledger, so it must be
+private to you: mode 0600 and no access control list (ACL). `autobook decide
+--from FILE` refuses one that group or others have access to. Under the usual
+umask 022 a plain `> FILE` makes it 0644. This command makes it 0600:
 
   (umask 077 && autobook review-file > FILE)
 
@@ -222,7 +232,7 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
         "--json", action="store_true", help="print one JSON document: each file's result"
     )
     propose.add_argument("files", nargs="+", metavar="FILE", help="an OFX statement")
-    commands.add_parser(
+    review_command = commands.add_parser(
         "review-file",
         help=(
             "write the review file of the pending rows (keep it private: see its --help);"
@@ -230,6 +240,11 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
         ),
         description=_REVIEW_FILE_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    review_command.add_argument(
+        "--config",
+        type=Path,
+        help="the configuration file (default: $XDG_CONFIG_HOME/autobook)",
     )
     decide_command = commands.add_parser(
         "decide",
@@ -515,7 +530,7 @@ def _propose(args: argparse.Namespace) -> int:
                 sys.stderr,
             )
         if may_be_booked:
-            # Until the user can confirm the entry (#299), it may also be another line's.
+            # No review lists such a line to confirm the entry: it may be another line's.
             _say(
                 f"note: {may_be_booked} bank line(s) Autobook cannot book may be in the"
                 " ledger already; check before you book them by hand\n",
@@ -586,7 +601,7 @@ def _report(
 # --- review-file ----------------------------------------------------------------------
 
 
-def _review_file() -> int:
+def _review_file(args: argparse.Namespace) -> int:
     try:
         store = staging.open_store()
     except staging.StoreError as exc:
@@ -595,11 +610,8 @@ def _review_file() -> int:
     # output behaves the same.
     with _stdout_kept() as stdout:
         try:
-            # `propose`'s stopgap until the writer lock of #38: BEGIN IMMEDIATE before
-            # the first staging read, one commit at the end.
-            with store.transaction():
-                text = review_file.review_pending(store)
-        except staging.StoreError as exc:
+            text = _reviewed(store, args.config)
+        except (configuration.ConfigError, _Refused, staging.StoreError) as exc:
             return _fail(str(exc))
         except sqlite3.Error:
             return _fail("the staging store failed; nothing was recorded")
@@ -617,6 +629,27 @@ def _review_file() -> int:
             return _EXIT_NOTHING
         # The review is committed. One whose file cannot be written is never used.
         return _write(text, stdout)
+
+
+def _reviewed(store: staging.Store, config_path: Path | None) -> str | None:
+    """The review file of the pending queue, its review recorded, or None where no row is
+    pending. Writes nothing but the review record."""
+    # `propose`'s stopgap until the writer lock of #38: BEGIN IMMEDIATE before the first
+    # staging read, one commit at the end.
+    with store.transaction():
+        # With no pending row there is nothing to read the configuration or ledger for.
+        if not staging.pending_queue(store):
+            return None
+        config = configuration.load(config_path)
+        store.check_owned_file(config.owned)  # never binds: only `propose` does
+        sources = [source.account for source in config.sources]
+        coa, _, reading = _read_ledger(config.main, sources)
+        books = review_file.Books(
+            coa,
+            functools.partial(_existing, reading),
+            {":".join(s.account): s.currencies for s in config.sources},
+        )
+        return review_file.review_pending(store, books)
 
 
 # --- decide ---------------------------------------------------------------------------
@@ -645,7 +678,9 @@ def _decide_handed(  # noqa: PLR0911 - one per refusal
     # Loading runs the ledger's plugins; `decide` writes nothing to standard output.
     with _stdout_kept():
         try:
-            coa, _, _ = _read_ledger(config.main, [source.account for source in config.sources])
+            coa, _, reading = _read_ledger(
+                config.main, [source.account for source in config.sources]
+            )
         except _Refused as exc:
             return _fail(str(exc))
         try:
@@ -654,7 +689,10 @@ def _decide_handed(  # noqa: PLR0911 - one per refusal
         except handback.RefusedError as exc:
             return _fail(str(exc), _EXIT_REVIEW_FILE)
         try:
-            notices = _decided(data, coa, config, check=args.check)
+            existing = functools.partial(_existing, reading)
+            notices = _decided(data, coa, config, existing, check=args.check)
+        except _Refused as exc:
+            return _fail(str(exc))
         except review_parser.StaleReviewError as exc:
             return _fail(str(exc), _EXIT_GATE)
         except review_parser.ReviewFileError as exc:
@@ -674,7 +712,12 @@ def _decide_handed(  # noqa: PLR0911 - one per refusal
 
 
 def _decided(
-    data: bytes, coa: CoaContract, config: configuration.Config, *, check: bool
+    data: bytes,
+    coa: CoaContract,
+    config: configuration.Config,
+    existing: Callable[[ExistingRequest], ExistingContract],
+    *,
+    check: bool,
 ) -> list[str]:
     """Record the decisions of the saved file ``data``, in the store of the configured
     owned file; what to tell the user."""
@@ -692,7 +735,7 @@ def _decided(
         with store.transaction():
             store.check_owned_file(config.owned)  # never binds: only `propose` does
             configured = {":".join(s.account): s.currencies for s in config.sources}
-            return decide.decide(store, data, coa, configured, check=check)
+            return decide.decide(store, data, coa, configured, existing, check=check)
     finally:
         store.close()
 
@@ -1027,7 +1070,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 - one per c
         if args.command == "propose":
             return _propose(args)
         if args.command == "review-file":
-            return _review_file()
+            return _review_file(args)
         if args.command == "decide":
             return _decide(args)
         if args.command == "rules":

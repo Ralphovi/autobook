@@ -59,8 +59,7 @@ binds the two by the store's UUID, and it has limits:
   and its target count as two owned files, and pointing the link elsewhere is not noticed
   (#110).
 * ``decide`` on an unbound store cannot check anything.
-* ``review-file`` reads no configuration: it lists the rows of whichever store
-  ``XDG_DATA_HOME`` selects.
+* ``review-file`` with no pending row reads no configuration and checks nothing.
 
 :func:`pending_queue` and :func:`status_counts` leave out rows dispositioned
 ``out_of_scope`` (proposal 0005 section 8).
@@ -406,6 +405,7 @@ class PendingProposal:
     matched_entry: str | None = None
     fx_gate: str | None = None
     match_held: bool = False  # an entry waits for the user to confirm it as the row's
+    match_source: str | None = None  # how `matched_entry` was found
     typed: bool = False  # the user has typed over the classifier's (`holds_typed`)
 
 
@@ -1389,6 +1389,26 @@ class Store:
             (hold_id, kind, joined, identity, checksum, _now()),
         )
 
+    def record_approvals(
+        self, review_id: str, approvals: Mapping[str, Mapping[str, Any] | None]
+    ) -> None:
+        """Record what a file of the review ``review_id`` approved (the review-file
+        specification, R3): each proposal's ``approved`` in that review's baseline, where it
+        has one, and ``null`` in every other review's, so that at most one record holds an
+        approval of a row. None ends the approval in all of them."""
+        reviews = self._db.execute("SELECT review_id, baselines FROM reviews").fetchall()
+        for found, text in reviews:
+            baselines = json.loads(text or "{}")
+            decided = approvals.keys() & baselines.keys()
+            for proposal_id in decided:
+                approval = approvals[proposal_id] if found == review_id else None
+                baselines[proposal_id]["approved"] = approval
+            if decided:
+                self._db.execute(
+                    "UPDATE reviews SET baselines = ? WHERE review_id = ?",
+                    (json.dumps(baselines), found),
+                )
+
     def decide_row(self, proposal_id: str, columns: DecisionColumns) -> None:
         """Record a decision on a proposal; no other column is written."""
         self._db.execute(
@@ -1616,7 +1636,7 @@ def pending_queue(store: Store) -> list[PendingProposal]:
         "SELECT source_account, line_key, proposal_id, post_date, amount, currency, name,"
         " raw_memo, disposition, queue_reason, revision, proposed_account,"
         " proposed_splits, method, confidence, rule_id, matched_entry, fx_gate,"
-        " coalesce(match_held, 0), human_correction FROM proposals"
+        " coalesce(match_held, 0), match_source, human_correction FROM proposals"
         # IS NOT, not !=: a row not yet dispositioned (NULL) is pending too.
         " WHERE status = 'pending' AND disposition IS NOT 'out_of_scope'"
         " ORDER BY post_date, proposal_id"
