@@ -22,8 +22,10 @@ writes ``reviews``, and ``decide`` writes a proposal's decision columns
 (:class:`DecisionColumns`) and, in the same transaction, counts each correction against a
 rule. A ``pending`` row whose ``human_correction`` saves a destination has a **kept edit**,
 an account or a split the user typed (:func:`load_saved`): ``propose`` proposes the row with
-it, and takes out of the record what no kept edit needs any more. The correlator's
-pairing pass, which ``propose`` runs, rewrites ``transfers_pending`` whole
+it, and takes out of the record what no kept edit needs any more. Before that, ``propose``
+makes every ``skipped`` proposal ``pending`` again (:meth:`Store.return_skipped`), so that a
+skipped row returns with the account typed over it. The correlator's pairing pass, which
+``propose`` runs, rewrites ``transfers_pending`` whole
 (:meth:`Store.replace_reservations`). ``clearing_accounts``, ``operations`` and
 ``preimages`` are created empty and nothing writes them yet. An older store is upgraded in
 place: columns and tables are added, and no row is dropped or changed. :func:`open_store`
@@ -1395,6 +1397,31 @@ class Store:
             " match_source = ?, applied_entry = ? WHERE proposal_id = ?",
             (*astuple(columns), proposal_id),
         )
+
+    def return_skipped(self) -> None:
+        """Make every ``skipped`` proposal ``pending`` again, whatever its ``disposition``,
+        for the disposition step that follows in the same transaction: a row marked ``s``
+        is one for a later review (proposal 0005 section 7).
+
+        The row gets a new revision, so that no review written before can decide it. Its
+        match goes, whatever its source: the row claimed nothing while it was skipped, and
+        the search finds it a match anew or none. An edit the user typed stays: where
+        ``human_correction`` holds ``saved``, a ``kept_edit`` beside it goes, and ``saved``
+        is the kept edit again (:func:`load_saved`)."""
+        skipped = self._db.execute(
+            "SELECT proposal_id, human_correction FROM proposals WHERE status = 'skipped'"
+        ).fetchall()
+        for proposal_id, correction in skipped:
+            record = load_correction(correction)
+            drop = "kept_edit" in record and load_saved(correction) is not None
+            if drop:
+                del record["kept_edit"]
+            self._db.execute(
+                "UPDATE proposals SET status = 'pending', revision = revision + 1,"
+                " matched_entry = NULL, match_source = NULL, human_correction = ?"
+                " WHERE proposal_id = ?",
+                (json.dumps(record) if drop else correction, proposal_id),
+            )
 
     def classify_row(self, proposal_id: str, columns: ProposalColumns) -> None:
         """Record what the disposition step found for a proposal. Of the columns a decision
