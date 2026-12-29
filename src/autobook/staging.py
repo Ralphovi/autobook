@@ -16,14 +16,16 @@ rules: ``rule_acceptances`` and
 and ``rule_corrections`` with the two columns version 4 adds to ``rule_acceptances``: how
 many corrections review recorded against each rule, and how many each acceptance saw
 (proposal 0004 section 4, "Rules go stale"). ``propose`` writes ``statements``,
-``statement_lines``, ``proposals`` and ``correction_holds``, and classifies the pending
-proposals (:class:`ProposalColumns`), ``review-file`` writes
-``reviews``, and ``decide`` writes a proposal's decision columns (:class:`DecisionColumns`)
-and, in the same transaction, counts each correction against a rule. The correlator's
-pairing pass rewrites ``transfers_pending`` whole (:meth:`Store.replace_reservations`); no
-command calls it yet. ``clearing_accounts``, ``operations`` and ``preimages`` are created
-empty and nothing writes them yet. An older store is upgraded in place: columns and tables
-are added, and no row is dropped or changed. :func:`open_store` upgrades as it opens.
+``statement_lines``, ``proposals`` and ``correction_holds``, and writes what it proposes
+for the pending proposals, matches included (:class:`ProposalColumns`), ``review-file``
+writes ``reviews``, and ``decide`` writes a proposal's decision columns
+(:class:`DecisionColumns`) and, in the same transaction, counts each correction against a
+rule. The correlator's
+pairing pass, which ``propose`` runs, rewrites ``transfers_pending`` whole
+(:meth:`Store.replace_reservations`). ``clearing_accounts``, ``operations`` and
+``preimages`` are created empty and nothing writes them yet. An older store is upgraded in
+place: columns and tables are added, and no row is dropped or changed. :func:`open_store`
+upgrades as it opens.
 ``rules accept`` opens with :func:`open_as_is` and upgrades inside its own transaction
 (:meth:`Store.upgrade`), so that a call that records nothing leaves the store at the
 version it had. ``decide`` and ``trial mine`` open with :func:`open_current`, which creates
@@ -381,12 +383,13 @@ class PendingProposal:
     method: str | None
     confidence: float | None
     rule_id: str | None
+    matched_entry: str | None = None
 
 
 @dataclass(frozen=True)
 class ProposalColumns:
-    """The columns of a proposal that classification writes (proposal 0005 sections 6, 8
-    and 11), as stored: accounts colon-form, ``proposed_splits`` JSON
+    """The columns of a proposal that the disposition step writes (proposal 0005 sections
+    6, 7, 8 and 11), as stored: accounts colon-form, ``proposed_splits`` JSON
     (:func:`dump_splits`). None is NULL."""
 
     disposition: str | None = None
@@ -398,6 +401,8 @@ class ProposalColumns:
     confidence: float | None = None
     classifier_version: str | None = None
     normaliser_version: str | None = None
+    matched_entry: str | None = None
+    match_source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -833,7 +838,8 @@ class Store:
         rows = self._db.execute(
             "SELECT proposal_id, source_account, post_date, amount, currency, raw_memo,"
             " disposition, queue_reason, proposed_account, proposed_splits, method,"
-            " rule_id, confidence, classifier_version, normaliser_version FROM proposals"
+            " rule_id, confidence, classifier_version, normaliser_version, matched_entry,"
+            " match_source FROM proposals"
             " WHERE status = 'pending'"
             " AND (match_source IS NULL OR match_source NOT IN ('chosen', 'rebound'))"
             " ORDER BY post_date, proposal_id"
@@ -917,6 +923,15 @@ class Store:
 
     def proposal_ids(self) -> set[str]:
         return {r[0] for r in self._db.execute("SELECT proposal_id FROM proposals")}
+
+    def ids_with_status(self, *statuses: str) -> list[str]:
+        """The proposal IDs of the rows of these statuses, oldest line first."""
+        marks = ", ".join("?" * len(statuses))
+        query = (
+            f"SELECT proposal_id FROM proposals WHERE status IN ({marks})"  # noqa: S608
+            " ORDER BY post_date, proposal_id"
+        )
+        return [r[0] for r in self._db.execute(query, statuses)]
 
     def claims(self) -> list[tuple[str, str, str, str]]:
         """The claims in force: source account, currency, entry and proposal ID, at most
@@ -1253,14 +1268,17 @@ class Store:
         )
 
     def classify_row(self, proposal_id: str, columns: ProposalColumns) -> None:
-        """Record what classification found for a proposal; no decision column is written
-        (:meth:`decide_row` writes those).
+        """Record what the disposition step found for a proposal. Of the columns a decision
+        writes (:meth:`decide_row`), only ``matched_entry`` and ``match_source`` are
+        written, so the caller passes only rows whose match the search owns
+        (:meth:`open_proposals`).
 
         ``revision`` goes up by one where ``disposition``, ``queue_reason``,
-        ``proposed_account``, ``proposed_splits``, ``method`` or ``rule_id`` differs from
-        what is stored, NULL included: an approval binds to those. ``confidence``, which a
-        review shows too, and the two versions are written without it: a review that shows
-        an older confidence can still approve the row."""
+        ``proposed_account``, ``proposed_splits``, ``method``, ``rule_id``,
+        ``matched_entry`` or ``match_source`` differs from what is stored, NULL included:
+        an approval binds to those. ``confidence``, which a review shows too, and the two
+        versions are written without it: a review that shows an older confidence can still
+        approve the row."""
         bound = (
             columns.disposition,
             columns.queue_reason,
@@ -1268,14 +1286,18 @@ class Store:
             columns.proposed_splits,
             columns.method,
             columns.rule_id,
+            columns.matched_entry,
+            columns.match_source,
         )
         self._db.execute(
             # Each expression of an UPDATE reads the row as it was before.
             "UPDATE proposals SET revision = revision + (disposition IS NOT ?"
             "  OR queue_reason IS NOT ? OR proposed_account IS NOT ?"
-            "  OR proposed_splits IS NOT ? OR method IS NOT ? OR rule_id IS NOT ?),"
+            "  OR proposed_splits IS NOT ? OR method IS NOT ? OR rule_id IS NOT ?"
+            "  OR matched_entry IS NOT ? OR match_source IS NOT ?),"
             " disposition = ?, queue_reason = ?, proposed_account = ?,"
-            " proposed_splits = ?, method = ?, rule_id = ?, confidence = ?,"
+            " proposed_splits = ?, method = ?, rule_id = ?, matched_entry = ?,"
+            " match_source = ?, confidence = ?,"
             " classifier_version = ?, normaliser_version = ? WHERE proposal_id = ?",
             (
                 *bound,
@@ -1424,7 +1446,7 @@ def pending_queue(store: Store) -> list[PendingProposal]:
     rows = store._db.execute(
         "SELECT source_account, line_key, proposal_id, post_date, amount, currency, name,"
         " raw_memo, disposition, queue_reason, revision, proposed_account,"
-        " proposed_splits, method, confidence, rule_id FROM proposals"
+        " proposed_splits, method, confidence, rule_id, matched_entry FROM proposals"
         # IS NOT, not !=: a row not yet dispositioned (NULL) is pending too.
         " WHERE status = 'pending' AND disposition IS NOT 'out_of_scope'"
         " ORDER BY post_date, proposal_id"
