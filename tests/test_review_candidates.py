@@ -53,6 +53,7 @@ CANNOT_MATCH = "this candidate cannot be the match"
 IDENTICAL = "identical entries share this line"
 TWO_M = "two `m` on one entry in one account and currency"
 UNSHOWN = "a create over a match the review did not show as proposed"
+REGULAR = "an entry the review showed as only offered is now a regular match"
 NO_FIT = "the matched entry no longer fits the line"
 TO_CONFIRM = "the entry in the ledger has to be confirmed first"
 NOT_CONFIRMED = "`a` does not confirm the entry this row is matched to; see the comment above"
@@ -2106,7 +2107,7 @@ def test_the_exception_does_not_judge_an_entry_changed_since(world: Books) -> No
 
 
 def test_the_exception_ends_once_section_7_no_longer_only_offers(world: Books) -> None:
-    """G3's third condition (C238): the entry is as shown, its ground is gone."""
+    """G5 (C238): the entry is as shown, its ground is gone."""
     world.write("by hand", f"{A}  -10.00 EUR", f"{DEPOSIT}  10.00 EUR")
     world.spent("SHOP ONE")
     world.set("SHOP ONE", proposed_account=FOOD)
@@ -2116,7 +2117,7 @@ def test_the_exception_ends_once_section_7_no_longer_only_offers(world: Books) -
     saved = world.mark(text, "SHOP ONE", "a")
     world.reopen(DEPOSIT, "EUR")
 
-    world.refused(saved, UNSHOWN)
+    world.refused(saved, REGULAR)
 
     world.reopen(DEPOSIT, "EUR,GBP")
     world.accepted(saved)

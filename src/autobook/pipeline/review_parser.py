@@ -36,6 +36,7 @@ from autobook.pipeline.review_file import (
     _UNSHOWABLE,
     MAX_FILE_BYTES,
     MAX_LINE_BYTES,
+    _account_shown,
     _column,
     _components,
     _money,
@@ -467,7 +468,16 @@ def _parsed(column: str) -> Account:
 
 
 def _shown_account(account: Account | None) -> str:
-    return _NONE if account is None else _column(":".join(account))
+    return _account_shown(None if account is None else ":".join(account))
+
+
+def _left_as_shown(column: str, account: Account | None) -> bool:
+    """Whether the column is as a review showed the staged account. A review written before
+    a name that reads as a placeholder was shown as ``(none)`` shows the name itself, and it
+    can still be saved (the spec, R11)."""
+    if column == _shown_account(account):
+        return True
+    return account is not None and column == _column(":".join(account))
 
 
 def _typed(
@@ -477,7 +487,7 @@ def _typed(
     left as the renderer showed it is the staged account, never the shown text read back,
     which escaping may have changed. An account typed in must be one the ledger has, byte
     for byte."""
-    if column == _shown_account(proposed):
+    if _left_as_shown(column, proposed):
         return proposed, False
     if column == _NONE:
         return None, True
@@ -508,7 +518,10 @@ def _destinations(
     if line.money != _money(row.amount, row.currency):
         raise ReviewFileError("the amount or currency differs from staging", line.number)
     orphan = offer == "orphan"
-    split = (bool(row.splits) or line.account == _SPLIT) and not orphan
+    proposed = row.clearing_destination or row.destination
+    # An older review shows `(split)` for a staged account of that name, with no posting line.
+    named = not block.postings and _left_as_shown(line.account, proposed)
+    split = (bool(row.splits) or (line.account == _SPLIT and not named)) and not orphan
     if block.postings and not split:
         first = min(posting.number for posting in block.postings.values())
         raise ReviewFileError("a posting line on a row that has none", first)
@@ -522,7 +535,6 @@ def _destinations(
             return None, saved, edited, False
         return None, _written_split(chart, row, block, line, offer), True, True
 
-    proposed = row.clearing_destination or row.destination
     if row.clearing_destination is not None and line.account != _shown_account(proposed):
         raise ReviewFileError("a trade line's clearing account is fixed", line.number)
     account, typed_over = _typed(chart, line.account, proposed, line.number)
@@ -567,13 +579,28 @@ def _part(posting: _Text, row: StagedRow) -> int:
     )
 
 
+def _untouched_parts(row: StagedRow) -> dict[tuple[int, str], Account]:
+    """The staged account of each part of the proposed split, by its posting number and the
+    account column the review showed for it. A part shown as another part of the proposal
+    with another account is left out: the file does not say which of them such a column
+    means."""
+    parts = [(_shown_account(p.account), p.account) for p in row.splits]
+    accounts = Counter(column for column, _ in set(parts))
+    return {
+        (number, column): account
+        for number, (column, account) in enumerate(parts, 1)
+        if accounts[column] == 1
+    }
+
+
 def _written_split(
     chart: _Chart, row: StagedRow, block: _Block, line: _Text, offer: str
 ) -> tuple[SplitPosting, ...]:
     """A split the user writes (proposal 0005 section 12): the source posting as staged,
     then two parts or more, numbered without gaps, summing exactly to minus the source
     posting in integer cents, each to an account of the chart that is neither the source
-    account nor under the Equity root."""
+    account nor under the Equity root. A part of the proposed split whose account column is
+    left as shown is to its staged account; any other account is read as typed."""
     if row.clearing_destination is not None:
         raise ReviewFileError("a trade line's clearing account is fixed", line.number)
     if offer not in _WRITABLE:
@@ -585,11 +612,12 @@ def _written_split(
     _source_posting(row, block, line)
     if count < 3:  # noqa: PLR2004 - the source posting and two parts
         raise ReviewFileError("a split needs two parts or more", line.number)
+    untouched = _untouched_parts(row)
     saved: list[SplitPosting] = []
     for number in range(1, count):
         posting = block.postings[number]
         amount = _part(posting, row)
-        account = _parsed(posting.account)
+        account = untouched.get((number, posting.account)) or _parsed(posting.account)
         entry = chart.accounts.get(account)
         if entry is None:
             raise ReviewFileError("no such account in the ledger", posting.number)

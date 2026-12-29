@@ -112,6 +112,10 @@ _SPLIT: Final = "(split)"
 _ORPHANED: Final = "(orphaned match)"
 _PLACEHOLDERS: Final = frozenset({_NO_ACCOUNT, _SPLIT, _ORPHANED})
 
+# The posting lines a row or candidate line can have: their numbers are 0 to 9999 (the
+# spec, R9), and `review_parser` reads no longer one.
+_MAX_POSTING_LINES: Final = 10_000
+
 # The offers that take `a`, which then creates.
 _TAKES_CREATE: Final = ("full", "fx_confirmation", "no_chosen_match")
 
@@ -604,6 +608,16 @@ def _column(text: str) -> str:
     return "".join(_SUBSTITUTE if c.isspace() else c for c in _shown(text))
 
 
+def _account_shown(account: str | None) -> str:
+    """The account column of a staged account, of a row or of a part of its split: ``(none)``
+    where there is none, or where its name reads as a placeholder of the column, which no
+    Beancount ledger opens (proposal 0005 section 8.1). `review_parser` compares a column
+    with this."""
+    if not account or account in _PLACEHOLDERS:
+        return _NO_ACCOUNT
+    return _column(account)
+
+
 def _components(account: str) -> list[str]:
     return _column(account).split(":")
 
@@ -636,7 +650,7 @@ def _of_the_match(row: ReviewRow, row_id: str, offer: Offer) -> str | None:
     what `a` does.
 
     `a` confirms no match that section 7 only offers (the spec, R4, *An offered match*), one
-    whose every such line is offered, by the first two conditions of G3's exception: `m` does.
+    whose every such line is offered, by the two conditions of G3's exception: `m` does.
     And neither confirms an entry that `decide` would not take as things stand (G2): one that
     another row claims, or of which the ledger holds a copy, on the same line (R2), on another
     or on none."""
@@ -668,7 +682,7 @@ def _of_the_match(row: ReviewRow, row_id: str, offer: Offer) -> str | None:
     )
     first = _CLEAR_U if any(line.unrelated for line in row.candidates) else ""
     does = _creates(row, row_id)
-    if not offered and facts.creatable and (row.destination or row.splits):
+    if not offered and facts.creatable and _NO_ACCOUNT not in _accounts_shown(row):
         does = _ELSEWHERE  # over the account shown, `a` is refused (G2, G3)
     if offered and not claimed:
         way = _to_confirm(named) if copied else _m_on(named)
@@ -682,6 +696,28 @@ def _of_the_match(row: ReviewRow, row_id: str, offer: Offer) -> str | None:
     return f"{_THE_MATCHED} ({named}) cannot be confirmed now: {first}{way}; {does}"
 
 
+def _accounts_shown(row: ReviewRow) -> list[str]:
+    """The account columns of what is proposed: of each part of a split, else of the row."""
+    if row.splits:
+        return [_account_shown(part.account) for part in row.splits]
+    return [_account_shown(row.destination)]
+
+
+def _needed(row: ReviewRow, row_id: str) -> str:
+    """The accounts `a` needs first, and on which parts of a split: one at all where the
+    column shows ``(none)``, whatever is staged, and another where it shows an account."""
+    needed = [
+        "an account" if shown == _NO_ACCOUNT else "another account"
+        for shown in _accounts_shown(row)
+    ]
+    if not row.confirming.change_parts:  # no split: the row's own account
+        return needed[0]
+    where: dict[str, list[str]] = {}
+    for part in row.confirming.change_parts:
+        where.setdefault(needed[part - 1], []).append(f"on {row_id}.{part}")
+    return " and ".join(f"{what} {' and '.join(on)}" for what, on in where.items())
+
+
 def _creates(row: ReviewRow, row_id: str) -> str:
     """What `a` does on a row whose match it does not confirm."""
     facts = row.confirming
@@ -691,12 +727,7 @@ def _creates(row: ReviewRow, row_id: str) -> str:
         if facts.stale:
             return "a leaves the row as it is until `autobook propose` has run again"
         return _BOOKS_AGAIN
-    none = not (row.destination or row.splits)
-    needed = "an account" if none else "another account"
-    where = "".join(
-        f"{' and' if n else ''} on {row_id}.{part}" for n, part in enumerate(facts.change_parts)
-    )
-    text = f"a needs {needed}{where} first"
+    text = f"a needs {_needed(row, row_id)} first"
     if facts.own:
         return f"{text} and then {_AT_MOST_QUEUES}"
     if facts.multi:
@@ -866,8 +897,7 @@ def _account_column(row: ReviewRow) -> str:
         return _ORPHANED
     if row.splits:
         return _SPLIT
-    destination = row.clearing_destination or row.destination
-    return _column(destination) if destination else _NO_ACCOUNT
+    return _account_shown(row.clearing_destination or row.destination)
 
 
 def _row_lines(row: ReviewRow, row_id: str, offer: Offer) -> list[str | _Line]:
@@ -885,7 +915,7 @@ def _row_lines(row: ReviewRow, row_id: str, offer: Offer) -> list[str | _Line]:
     )
     if row.splits and not row.orphaned:
         source = Posting(row.source_account, row.amount, row.currency)
-        lines.extend(_posting_lines(row_id, (source, *row.splits)))
+        lines.extend(_posting_lines(row, row_id, (source, *row.splits)))
 
     marked = None
     if row.match is not None and row.match.source != "search":
@@ -921,13 +951,25 @@ def _row_lines(row: ReviewRow, row_id: str, offer: Offer) -> list[str | _Line]:
                 _shown(line.narration),
             )
         )
-        lines.extend(_posting_lines(line_id, line.postings))
+        lines.extend(_posting_lines(row, line_id, line.postings, entry=True))
     return lines
 
 
-def _posting_lines(line_id: str, postings: Sequence[Posting]) -> list[_Line]:
+def _posting_lines(
+    row: ReviewRow, line_id: str, postings: Sequence[Posting], *, entry: bool = False
+) -> list[_Line]:
+    """The posting lines of the split proposed for ``row`` or, with ``entry``, of a candidate
+    line under it. A candidate's accounts are the loaded ledger's, which opens none that
+    reads as a placeholder.
+
+    :raises UnshowableRowError: they are more than R9 can number.
+    """
+    if len(postings) > _MAX_POSTING_LINES:
+        raise UnshowableRowError(row.proposal_id, entry=entry)
     return [
-        _Line(f"{line_id}.{n}", ">", "", _money(p.amount, p.currency), _column(p.account))
+        _Line(
+            f"{line_id}.{n}", ">", "", _money(p.amount, p.currency), _account_shown(p.account)
+        )
         for n, p in enumerate(postings)
     ]
 
@@ -1045,6 +1087,8 @@ def write_review_file(review_id: str, rows: Sequence[ReviewRow]) -> Review:
     """The review file of ``rows``, oldest line first, under the header of ``review_id``,
     and the review record that goes with it.
 
+    :raises UnshowableRowError: a row or candidate line would need more posting lines than
+        the parser reads.
     :raises ReviewTooLargeError: the file would be over a limit the parser refuses.
     """
     if not _REVIEW_ID.fullmatch(review_id):
