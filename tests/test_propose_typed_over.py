@@ -706,7 +706,8 @@ def test_what_is_wrong_with_the_entry_that_fits_tells_of_it(
 ) -> None:
     """A row of B claims the entry, and nobody has verified that: the row wrote it, or was
     matched to it before the entry had an ID. Or the entry names a price in a currency that
-    no source has, so it may be a security's."""
+    no source has, so it may be a security's. The row of B was skipped there: it returns,
+    is queued for the same entry, and so the counterpart of X cannot be booked."""
     side, moved = "FROMCHECK ONE", ((A, -1000), (B, 1000))
     world.start()
     world.proposed(world.lines(B, (side, 1000, 10)))
@@ -727,7 +728,7 @@ def test_what_is_wrong_with_the_entry_that_fits_tells_of_it(
 
     world.again()
 
-    wrong = UNVERIFIED if claimed else "the entry is trade evidence"
+    wrong = UNVERIFIED if claimed else f"the entry is trade evidence; {NOT_BOOKABLE}"
     assert world.proposal_of() == ("queue", wrong, B)
 
 
