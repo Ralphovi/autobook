@@ -9,9 +9,9 @@ package's writer records there what it applied and what undo may remove (proposa
 section 10; designed only). **Standard library only, and never `beancount`.**
 
 What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
-(``~/.local/share/…`` without it), ``PRAGMA user_version = 5``, with every table and
-column of section 11, the owned file the store belongs to, and the records of the mined
-rules: ``rule_acceptances`` and
+(``~/.local/share/…`` without it), ``PRAGMA user_version = 6``, with every table and
+column of section 11, the FX-leg gate's two columns of ``proposals``, the owned file the
+store belongs to, and the records of the mined rules: ``rule_acceptances`` and
 ``rule_rejections`` (version 3), which ``rules accept`` writes and ``trial mine`` reads,
 and ``rule_corrections`` with the two columns version 4 adds to ``rule_acceptances``: how
 many corrections review recorded against each rule, and how many each acceptance saw
@@ -97,18 +97,21 @@ __all__ = [
     "StoreError",
     "UnclassifiedProposal",
     "default_path",
+    "dump_fx_gate",
     "dump_splits",
+    "load_fx_gate",
     "load_splits",
     "new_proposal_id",
     "new_ulid",
     "open_as_is",
     "open_current",
     "open_store",
+    "out_of_scope_count",
     "pending_queue",
     "status_counts",
 ]
 
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 
 # Version 1. A new store is made as version 1 and then upgraded, so a new store and an
 # upgraded one have the same schema.
@@ -283,6 +286,15 @@ CREATE TABLE owned_file (
 );
 """
 
+# Version 6: what the FX-leg gate found of a proposal (proposal 0005 section 7). `fx_gate` is
+# the legs it holds, a JSON list: `[]` where it ran and held none, NULL where it never ran.
+# `match_held` is 1 where an entry in the ledger may be the row's line and only the user can
+# say so, so that no create may stand beside it. Additive only: an older row has neither.
+_SCHEMA_6: Final = """
+ALTER TABLE proposals ADD COLUMN fx_gate TEXT;
+ALTER TABLE proposals ADD COLUMN match_held INTEGER CHECK (match_held IN (0, 1));
+"""
+
 _SELECT: Final = (
     "SELECT checksum, source_account, status, reason, period_start, period_end,"
     " coverage_start, closing_balance, balance_currency, closing_balance_date,"
@@ -301,6 +313,7 @@ _REVIEW_VERSION: Final = 2  # the first version that holds a review
 _RULE_RECORDS_VERSION: Final = 3  # the version that added the two tables
 _RULE_CORRECTIONS_VERSION: Final = 4  # the version that counts corrections against a rule
 _OWNED_FILE_VERSION: Final = 5  # the version that records the owned file
+_FX_GATE_VERSION: Final = 6  # the version that records the FX-leg gate's results
 
 # Both ways out, and no path: a `StoreError`'s text holds none.
 _OTHER_OWNED_FILE: Final = (
@@ -384,6 +397,8 @@ class PendingProposal:
     confidence: float | None
     rule_id: str | None
     matched_entry: str | None = None
+    fx_gate: str | None = None
+    match_held: bool = False  # an entry waits for the user to confirm it as the row's
 
 
 @dataclass(frozen=True)
@@ -403,6 +418,8 @@ class ProposalColumns:
     normaliser_version: str | None = None
     matched_entry: str | None = None
     match_source: str | None = None
+    fx_gate: str | None = None  # the legs the FX-leg gate holds (:func:`dump_fx_gate`)
+    match_held: bool | None = None  # an entry waits for the user to confirm it as the row's
 
 
 @dataclass(frozen=True)
@@ -449,6 +466,8 @@ class ProposalRecord:
     proposed_splits: str | None
     columns: DecisionColumns
     rule_id: str | None = None  # the rule that proposed it, where its method is `rule`
+    match_held: bool = False  # no create may stand beside the entry that waits
+    queue_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -467,11 +486,12 @@ class RuleRecord:
 
 @dataclass(frozen=True)
 class ReviewRecord:
-    """A row of ``reviews``: each listed proposal's row ID and revision, and the
-    baselines shown (the review-file specification, R3)."""
+    """A row of ``reviews``: each listed proposal's row ID and revision, the baselines
+    shown (the review-file specification, R3) and the FX-leg gate's results shown."""
 
     row_revisions: dict[str, dict[str, Any]]
     baselines: dict[str, dict[str, Any]]
+    gate_results: dict[str, list[dict[str, Any]]]
 
 
 @dataclass(frozen=True)
@@ -517,6 +537,40 @@ def dump_splits(postings: Iterable[tuple[tuple[str, ...], int]]) -> str:
     return json.dumps(
         [{"account": list(account), "amount_cents": amount} for account, amount in postings]
     )
+
+
+def dump_fx_gate(legs: Iterable[tuple[tuple[str, ...], str, str]]) -> str:
+    """The stored form of ``fx_gate``, which :func:`load_fx_gate` reads: each leg's account
+    path, currency and result. The same legs in the same order give the same text."""
+    return json.dumps(
+        [
+            {"account": list(account), "currency": currency, "result": result}
+            for account, currency, result in legs
+        ]
+    )
+
+
+def load_fx_gate(text: str | None) -> tuple[tuple[tuple[str, ...], str, str], ...]:
+    """The legs of ``fx_gate``; empty for NULL.
+
+    :raises ValueError: the value is not the form :func:`dump_fx_gate` writes. Where
+        :func:`load_splits` reads such a value as no posting, this does not read it as "no
+        leg is held".
+    """
+    try:
+        stored = json.loads(text or "[]")
+        legs = [(leg["account"], leg["currency"], leg["result"]) for leg in stored]
+    except (ValueError, TypeError, KeyError):
+        raise ValueError("fx_gate is not a list of legs") from None
+    sound = type(stored) is list and all(
+        type(account) is list
+        and account
+        and all(type(part) is str for part in (*account, *more))
+        for account, *more in legs
+    )
+    if not sound:
+        raise ValueError("fx_gate is not a list of legs")
+    return tuple((tuple(account), currency, result) for account, currency, result in legs)
 
 
 def default_path() -> Path:
@@ -683,7 +737,9 @@ def _upgrade(connection: sqlite3.Connection) -> None:
         _run(connection, _SCHEMA_3)
     if version < _RULE_CORRECTIONS_VERSION:
         _run(connection, _SCHEMA_4)
-    _run(connection, _SCHEMA_5)
+    if version < _OWNED_FILE_VERSION:
+        _run(connection, _SCHEMA_5)
+    _run(connection, _SCHEMA_6)
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -839,7 +895,7 @@ class Store:
             "SELECT proposal_id, source_account, post_date, amount, currency, raw_memo,"
             " disposition, queue_reason, proposed_account, proposed_splits, method,"
             " rule_id, confidence, classifier_version, normaliser_version, matched_entry,"
-            " match_source FROM proposals"
+            " match_source, fx_gate, match_held FROM proposals"
             " WHERE status = 'pending'"
             " AND (match_source IS NULL OR match_source NOT IN ('chosen', 'rebound'))"
             " ORDER BY post_date, proposal_id"
@@ -889,24 +945,29 @@ class Store:
     def review(self, review_id: str) -> ReviewRecord | None:
         """The review a file's header names, or None."""
         row = self._db.execute(
-            "SELECT row_revisions, baselines FROM reviews WHERE review_id = ?", (review_id,)
+            "SELECT row_revisions, baselines, gate_results FROM reviews WHERE review_id = ?",
+            (review_id,),
         ).fetchone()
         if row is None:
             return None
-        return ReviewRecord(json.loads(row[0]), json.loads(row[1] or "{}"))
+        return ReviewRecord(
+            json.loads(row[0]), json.loads(row[1] or "{}"), json.loads(row[2] or "{}")
+        )
 
     def proposals(self, proposal_ids: Iterable[str]) -> dict[str, ProposalRecord]:
         """Those of ``proposal_ids`` that staging holds."""
         found: dict[str, ProposalRecord] = {}
+        # `decide` reads an older store as it is, which has no such column.
+        held = "match_held" if _schema(self._db)[0] >= _FX_GATE_VERSION else "NULL"
+        query = (
+            "SELECT source_account, post_date, amount, currency, proposed_account,"  # noqa: S608
+            " proposed_splits, status, revision, approved_account, approved_splits,"
+            " human_correction, matched_entry, match_source, applied_entry,"
+            f" CASE WHEN method = 'rule' THEN rule_id END, {held}, queue_reason"
+            " FROM proposals WHERE proposal_id = ?"
+        )
         for proposal_id in proposal_ids:
-            r = self._db.execute(
-                "SELECT source_account, post_date, amount, currency, proposed_account,"
-                " proposed_splits, status, revision, approved_account, approved_splits,"
-                " human_correction, matched_entry, match_source, applied_entry,"
-                " CASE WHEN method = 'rule' THEN rule_id END"
-                " FROM proposals WHERE proposal_id = ?",
-                (proposal_id,),
-            ).fetchone()
+            r = self._db.execute(query, (proposal_id,)).fetchone()
             if r is not None:
                 found[proposal_id] = ProposalRecord(
                     proposal_id,
@@ -918,6 +979,8 @@ class Store:
                     r[5],
                     DecisionColumns(*r[6:14]),
                     rule_id=r[14],
+                    match_held=bool(r[15]),
+                    queue_reason=r[16],
                 )
         return found
 
@@ -932,6 +995,19 @@ class Store:
             " ORDER BY post_date, proposal_id"
         )
         return [r[0] for r in self._db.execute(query, statuses)]
+
+    def ids_between(
+        self, source_account: str, first: datetime.date, last: datetime.date
+    ) -> list[str]:
+        """The proposal IDs of an account's lines of these days, of every status, oldest
+        line first."""
+        rows = self._db.execute(
+            "SELECT proposal_id FROM proposals"
+            " WHERE source_account = ? AND post_date BETWEEN ? AND ?"
+            " ORDER BY post_date, proposal_id",
+            (source_account, first.isoformat(), last.isoformat()),
+        )
+        return [r[0] for r in rows]
 
     def claims(self) -> list[tuple[str, str, str, str]]:
         """The claims in force: source account, currency, entry and proposal ID, at most
@@ -1275,10 +1351,13 @@ class Store:
 
         ``revision`` goes up by one where ``disposition``, ``queue_reason``,
         ``proposed_account``, ``proposed_splits``, ``method``, ``rule_id``,
-        ``matched_entry`` or ``match_source`` differs from what is stored, NULL included:
-        an approval binds to those. ``confidence``, which a review shows too, and the two
-        versions are written without it: a review that shows an older confidence can still
-        approve the row."""
+        ``matched_entry`` or ``match_source`` differs from what is stored, NULL included,
+        or ``fx_gate`` or ``match_held`` does: an approval binds to those. For these two a
+        NULL is the same as ``[]`` and as 0, so that a row first gated after an upgrade,
+        with nothing held, stays as it was. For the same reason ``match_held`` does not count
+        on a row the gate never saw: ``decide`` reads it from the row, whatever the review
+        showed. ``confidence``, which a review shows too, and the two versions are written
+        without it: a review that shows an older confidence can still approve the row."""
         bound = (
             columns.disposition,
             columns.queue_reason,
@@ -1294,14 +1373,21 @@ class Store:
             "UPDATE proposals SET revision = revision + (disposition IS NOT ?"
             "  OR queue_reason IS NOT ? OR proposed_account IS NOT ?"
             "  OR proposed_splits IS NOT ? OR method IS NOT ? OR rule_id IS NOT ?"
-            "  OR matched_entry IS NOT ? OR match_source IS NOT ?),"
+            "  OR matched_entry IS NOT ? OR match_source IS NOT ?"
+            "  OR coalesce(fx_gate, '[]') IS NOT coalesce(?, '[]')"
+            "  OR (fx_gate IS NOT NULL"
+            "   AND coalesce(match_held, 0) IS NOT coalesce(?, 0))),"
             " disposition = ?, queue_reason = ?, proposed_account = ?,"
             " proposed_splits = ?, method = ?, rule_id = ?, matched_entry = ?,"
-            " match_source = ?, confidence = ?,"
+            " match_source = ?, fx_gate = ?, match_held = ?, confidence = ?,"
             " classifier_version = ?, normaliser_version = ? WHERE proposal_id = ?",
             (
                 *bound,
+                columns.fx_gate,
+                columns.match_held,
                 *bound,
+                columns.fx_gate,
+                columns.match_held,
                 columns.confidence,
                 columns.classifier_version,
                 columns.normaliser_version,
@@ -1446,7 +1532,8 @@ def pending_queue(store: Store) -> list[PendingProposal]:
     rows = store._db.execute(
         "SELECT source_account, line_key, proposal_id, post_date, amount, currency, name,"
         " raw_memo, disposition, queue_reason, revision, proposed_account,"
-        " proposed_splits, method, confidence, rule_id, matched_entry FROM proposals"
+        " proposed_splits, method, confidence, rule_id, matched_entry, fx_gate,"
+        " coalesce(match_held, 0) FROM proposals"
         # IS NOT, not !=: a row not yet dispositioned (NULL) is pending too.
         " WHERE status = 'pending' AND disposition IS NOT 'out_of_scope'"
         " ORDER BY post_date, proposal_id"
@@ -1455,6 +1542,17 @@ def pending_queue(store: Store) -> list[PendingProposal]:
         PendingProposal(r[0], r[1], r[2], datetime.date.fromisoformat(r[3]), *r[4:])
         for r in rows
     ]
+
+
+def out_of_scope_count(store: Store) -> tuple[int, int]:
+    """The numbers of pending rows dispositioned ``out_of_scope``, the bank lines Autobook
+    cannot book, which no review lists: those the ledger holds no entry for, and those an
+    entry in it may already be (``match_held``)."""
+    waiting, total = store._db.execute(
+        "SELECT coalesce(sum(coalesce(match_held, 0)), 0), count(*) FROM proposals"
+        " WHERE status = 'pending' AND disposition = 'out_of_scope'"
+    ).fetchone()
+    return total - waiting, waiting
 
 
 def status_counts(store: Store) -> dict[str, int]:

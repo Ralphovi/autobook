@@ -74,7 +74,11 @@ def version(world: World) -> int:
 
 def older(world: World, to: int) -> None:
     """The store as version ``to`` (2 to 4) left it: unbound, its rows kept."""
-    statements = ["DROP TABLE IF EXISTS owned_file"]
+    statements = [
+        "DROP TABLE IF EXISTS owned_file",
+        "ALTER TABLE proposals DROP COLUMN fx_gate",
+        "ALTER TABLE proposals DROP COLUMN match_held",
+    ]
     if to == 3:
         statements += [
             "DROP TABLE rule_corrections",
@@ -282,10 +286,12 @@ def test_a_version_4_store_keeps_its_rows_and_is_bound_by_the_first_propose(
 
     a.admit(base.FEB)
 
-    assert version(a) == 5
+    assert version(a) == 6
     after = rows(a)
     for table, held in before.items():
-        assert set(held) <= set(after[table]), table
+        # Version 6 adds columns at the end: the ones the row had are compared.
+        kept = {row[: len(held[0])] for row in after[table]} if held else set()
+        assert set(held) <= kept, table
     refused(b, base.JAN)
 
 
