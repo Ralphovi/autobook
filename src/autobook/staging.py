@@ -9,7 +9,7 @@ package's writer records there what it applied and what undo may remove (proposa
 section 10; designed only). **Standard library only, and never `beancount`.**
 
 What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
-(``~/.local/share/…`` without it), ``PRAGMA user_version = 6``, with every table and
+(``~/.local/share/…`` without it), ``PRAGMA user_version = 7``, with every table and
 column of section 11, the FX-leg gate's two columns of ``proposals``, the owned file the
 store belongs to, and the records of the mined rules: ``rule_acceptances`` and
 ``rule_rejections`` (version 3), which ``rules accept`` writes and ``trial mine`` reads,
@@ -28,8 +28,10 @@ skipped row returns with the account typed over it. The correlator's pairing pas
 ``propose`` runs, rewrites ``transfers_pending`` whole
 (:meth:`Store.replace_reservations`). ``clearing_accounts``, ``operations`` and
 ``preimages`` are created empty and nothing writes them yet. An older store is upgraded in
-place: columns and tables are added, and no row is dropped or changed. :func:`open_store`
-upgrades as it opens.
+place: columns and tables are added, and no row is dropped or changed, but by one step.
+Version 7 makes every ``rejected`` proposal ``skipped``, once: only ``decide``'s ``x`` had
+written ``rejected``, and no bank line is rejected there any more (proposal 0005 section
+11.2). :func:`open_store` upgrades as it opens.
 ``rules accept`` opens with :func:`open_as_is` and upgrades inside its own transaction
 (:meth:`Store.upgrade`), so that a call that records nothing leaves the store at the
 version it had. ``decide`` and ``trial mine`` open with :func:`open_current`, which creates
@@ -117,7 +119,7 @@ __all__ = [
     "status_counts",
 ]
 
-SCHEMA_VERSION: Final = 6
+SCHEMA_VERSION: Final = 7
 
 # Version 1. A new store is made as version 1 and then upgraded, so a new store and an
 # upgraded one have the same schema.
@@ -299,6 +301,19 @@ CREATE TABLE owned_file (
 _SCHEMA_6: Final = """
 ALTER TABLE proposals ADD COLUMN fx_gate TEXT;
 ALTER TABLE proposals ADD COLUMN match_held INTEGER CHECK (match_held IN (0, 1));
+"""
+
+# Version 7: no column and no table; the one step that changes rows. Until it, only
+# `decide`, on an `x` in a review file, wrote `rejected` on a proposal. A bank line ends in
+# the ledger, so such a row becomes `skipped`, which the next `propose` returns to the review.
+# A `chosen` match goes, as `s` clears it on an `approved` row; every other column stays.
+# `rejected` written afterwards is `autobook resolve --reject`'s, and stays: a later version
+# must not run this step on a store that has had it.
+_SCHEMA_7: Final = """
+UPDATE proposals SET status = 'skipped',
+    matched_entry = CASE WHEN match_source IS 'chosen' THEN NULL ELSE matched_entry END,
+    match_source = CASE WHEN match_source IS 'chosen' THEN NULL ELSE match_source END
+    WHERE status = 'rejected';
 """
 
 _SELECT: Final = (
@@ -783,7 +798,9 @@ def _upgrade(connection: sqlite3.Connection) -> None:
         _run(connection, _SCHEMA_4)
     if version < _OWNED_FILE_VERSION:
         _run(connection, _SCHEMA_5)
-    _run(connection, _SCHEMA_6)
+    if version < _FX_GATE_VERSION:
+        _run(connection, _SCHEMA_6)
+    _run(connection, _SCHEMA_7)
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
