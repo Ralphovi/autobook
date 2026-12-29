@@ -40,12 +40,12 @@ never read from the proposal. Once such a row is decided and the result is no ke
 ``kept_edit`` holds the edit it had, in the form of ``saved``, and later decisions carry it
 along. A withdrawal makes it the ``saved`` one again, but for that of a rebind which leaves
 the row ``applied``. A match the user confirms or chooses, and a rebind, save no
-destination. A row marked ``s`` or ``x`` with nothing typed over keeps the edit as
-``saved``, whatever it shows. A row that never had a kept edit has no ``kept_edit``.
+destination. A row marked ``s`` with nothing typed over keeps the edit as ``saved``,
+whatever it shows. A row that never had a kept edit has no ``kept_edit``.
 
 **An edit is over** once the user has typed back what the classifier had proposed. Only
-``?`` on that very approval brings it back. ``s`` and ``x`` leave the record as it is, with
-no ``saved``; a match that was confirmed leaves none either, but ends no edit. Any other
+``?`` on that very approval brings it back. ``s`` leaves the record as it is, with no
+``saved``; a match that was confirmed leaves none either, but ends no edit. Any other
 destination typed over, and a match, make ``kept_edit`` null: no edit is left for a
 withdrawal to bring back, but ``proposed`` still counts. Until ``propose`` has run, the row
 shows what the user had typed, and ``a`` on that, unedited, makes it the edit again.
@@ -53,11 +53,11 @@ shows what the user had typed, and ``a`` on that, unedited, makes it the edit ag
 **Corrections against a rule** (proposal 0004 section 4, "Rules go stale"). Both count,
 in the transaction that writes them, each correction a decision records on a row a rule
 proposed (``method = 'rule'``): an account or split the file types over whose ``saved``
-record is not the one the row held, as :func:`load_facts` read it. A rebind, a reject that
-only replaces a match, an edit approved as shown, a withdrawal and a correction saved again
-unchanged are none; a correction withdrawn and made again is one more. A store older than
-version 4 cannot count one, so a decision that would record one there is refused, ``check``
-or not (:class:`staging.StoreError`).
+record is not the one the row held, as :func:`load_facts` read it. A rebind, an edit
+approved as shown, a withdrawal and a correction saved again unchanged are none; a
+correction withdrawn and made again is one more. A store older than version 4 cannot count
+one, so a decision that would record one there is refused, ``check`` or not
+(:class:`staging.StoreError`).
 
 **The FX-leg gate** (:mod:`autobook.pipeline.fx_gate`) runs in the parser over the saved
 postings of every row marked ``a`` that is not ``applied``, with the chart as loaded now,
@@ -70,9 +70,12 @@ did not show; one nobody typed over, whose result is no longer the one shown, is
 it is. Only an approval of other postings than the file saves is withdrawn there: the user
 has replaced it. All of this is reported and the rest is recorded.
 
+No decision rejects a row: the parser refuses ``x``, for a bank line ends in the ledger
+(proposal 0005 section 11.2). ``rejected`` is ``autobook resolve --reject``'s alone (not
+built; #38), and a row in it is decided like a ``skipped`` one.
+
 Not built: the version gate (no ``version_tuple`` is recorded while there is none),
-whether a claim is orphaned, the rows an ``unverified`` rejection takes with it, and R5's
-judgement ``u``, which :func:`decide` refuses.
+whether a claim is orphaned, and R5's judgement ``u``, which :func:`decide` refuses.
 
 Pipeline module: must never import `gnucash`.
 """
@@ -129,7 +132,7 @@ _CLAIMS = frozenset(
 _RECORDS_NOTHING = frozenset({"noop", "kept_orphan", "left_out"})
 
 # The outcomes that record the destination the file gives the row (`_correction`).
-_SAVES = frozenset({"create", "queued", "typed_over", "skip", "reject"})
+_SAVES = frozenset({"create", "queued", "typed_over", "skip"})
 
 # The outcomes that record an approval (R3), and those that end one.
 _APPROVES = frozenset(
@@ -150,8 +153,6 @@ _ENDS_APPROVAL = frozenset(
         "queued",
         "typed_over",
         "skip",
-        "reject",
-        "reject_unverified",
         "withdraw",
         "withdraw_repair",
     }
@@ -433,7 +434,7 @@ class _Table:
     def only_orphan_decisions(self) -> None:
         """K1."""
         if self.orphan_offer and self.decision.kind in ("create", "confirm", "skip"):
-            raise self.refuse("an orphaned row takes only `x` or `m`")
+            raise self.refuse("an orphaned row takes only `m`")
 
     def outcome(self) -> str:
         if self.decision.gate_changed:
@@ -461,8 +462,6 @@ class _Table:
             if row.status != "approved":
                 return "noop"
             return "kept_orphan" if row.orphaned and chosen else "withdraw"
-        if kind == "reject":
-            return "noop" if row.status == "rejected" else "reject"
         same = row.status != "pending" and _entry(decision) == row.matched_entry
         if row.orphaned:
             if not self.orphan_offer:
@@ -500,10 +499,8 @@ class _Table:
 
     def unverified(self) -> str:
         row, decision, kind = self.row, self.decision, self.decision.kind
-        if kind == "reject":
-            return "reject_unverified"
         if decision.typed_over:
-            raise self.refuse("only `x` goes with an edit on an unverified row")
+            raise self.refuse("an unverified row takes no edit")
         if kind in ("keep", "omitted"):
             return "noop"
         self.only_orphan_decisions()
@@ -537,7 +534,7 @@ class _Table:
             if not self.row.orphaned:
                 raise self.refuse(needs_undo)
             self.shown_orphan()
-            return "rebind" if kind == "match" else "reject"
+            return "rebind"
         if kind in ("create", "confirm", "match") and _as_recorded(self.row, self.decision):
             return "noop"
         raise self.refuse(needs_undo)
@@ -557,9 +554,6 @@ class _Table:
         self.only_orphan_decisions()
         if row.orphaned and not self.orphan_offer:
             raise self.refuse(unseen)
-        if kind == "reject":
-            self.shown_orphan()
-            return "reject"
         if kind != "match":
             raise self.refuse("this would clear a rebind and restore an orphaned claim")
         same = _entry(decision) == row.matched_entry
@@ -621,11 +615,10 @@ def _carried(
         return {**changes, "human_correction": {"proposed": proposed, member: edit}}
     if outcome in _SAVES:
         saved = _plain(decision.destination, decision.splits)
-        if outcome in ("skip", "reject") and not decision.typed_over:
+        if outcome == "skip" and not decision.typed_over:
             # It approves nothing, so whatever the row shows, nobody has taken the edit back.
             saved = proposed if over else edit
-        record = _rebind(row) if outcome == "reject" else {}
-        record["proposed"] = proposed
+        record = {"proposed": proposed}
         if saved != proposed:
             record["saved"] = saved
             if over:  # what the row shows is the user's own, and nobody typed over it
@@ -640,7 +633,7 @@ def _carried(
     return {**changes, "human_correction": record}
 
 
-def _changes(  # noqa: PLR0912, PLR0915 - one case per outcome
+def _changes(  # noqa: PLR0912 - one case per outcome
     outcome: str, row: StagedRow, decision: Decision
 ) -> dict[str, Any]:
     """The columns ``outcome`` sets, as typed values."""
@@ -718,17 +711,6 @@ def _changes(  # noqa: PLR0912, PLR0915 - one case per outcome
             }
             if row.status == "approved" and source == "chosen":
                 changes.update(unmatched)
-        case "reject":
-            # A rebind the row carries stays on record beside what was saved.
-            correction = {**kept, **(_correction(row, decision) or {})}
-            changes = {
-                "status": "rejected",
-                **unapproved,
-                "human_correction": correction or None,
-            }
-        case "reject_unverified":
-            # A new revision: no saved review can turn it back into a write approval.
-            changes = {"status": "rejected", "revision": row.revision + 1, **unapproved}
         case "reapprove":
             changes = dict(saved) if decision.kind == "create" else {}
         case "reapprove_match":
@@ -915,7 +897,7 @@ def _plan(
             if value != _current(row, column)
         }
         given_up = "matched_entry" in changes and changes["matched_entry"] is None
-        if lost and (decision.kind in ("skip", "reject") or given_up):
+        if lost and (decision.kind == "skip" or given_up):
             # No review written before can approve the row over what was given up (G4).
             changes["revision"] = row.revision + 1
         if changes:

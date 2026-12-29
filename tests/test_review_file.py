@@ -462,14 +462,6 @@ def _special_rows() -> list[Any]:
     held_entry = one("3b", entries=(entry(_fp("3b"), _fp("3b"), count=2),))
     searched = one("5e")
     return [
-        # evidence_only: rejected, FX-held before, shown for its evidence.
-        _row(
-            "EVXXX1",
-            status="rejected",
-            out_of_scope=True,
-            candidates=(one("a1"),),
-            screens=(exact(GIRO, one("a1")),),
-        ),
         # orphan
         _row(
             "RPHAN2",
@@ -552,7 +544,6 @@ def test_each_offer_and_what_the_review_records_for_it() -> None:
     review = _render(*_special_rows())
     offers = {pid[-6:]: offer for pid, offer in review.offers.items()}
     assert offers == {
-        "EVXXX1": "evidence_only",
         "RPHAN2": "orphan",
         "FXHED3": "no_create",
         "MANY04": "no_create_multi",
@@ -617,9 +608,8 @@ def test_each_offer_and_what_the_review_records_for_it() -> None:
         "count": 2,
     }
     assert held["RPHAN2"] is None
-    assert held["EVXXX1"] is None
     assert records["RPHAN2"]["orphaned_claim"] == "the old entry"
-    assert [r["orphaned_claim"] for t, r in records.items() if t != "RPHAN2"] == [None] * 7
+    assert [r["orphaned_claim"] for t, r in records.items() if t != "RPHAN2"] == [None] * 6
 
     legs = review.gate_results[_pid("FXHED3")]
     assert legs == [
@@ -642,12 +632,6 @@ def test_candidate_lines_and_comments_of_the_special_rows() -> None:
     review = _render(*_special_rows())
     assert not [t for t in review.row_ids.values() if _status(review, t) == "a"]
 
-    assert _block(review, "EVXXX1") == [
-        "#   rule lebensmittel",
-        "#   rejected; shown for its evidence only",
-        "EVXXX1 ? 2026-07-14 -42,90 EUR Ausgaben:Lebensmittel REWE SAGT DANKE",
-        "EVXXX1.ma10000000000 - 2026-07-13 -42,90 EUR Ausgaben:Lebensmittel Mustermarkt",
-    ]
     assert _block(review, "RPHAN2") == [
         "#   rule lebensmittel",
         "RPHAN2 ? 2026-07-14 -42,90 EUR (orphaned match) REWE SAGT DANKE",
@@ -664,8 +648,8 @@ def test_candidate_lines_and_comments_of_the_special_rows() -> None:
     # A held match: no `m`, the two comments, the no-create one directly above.
     assert _block(review, "MANY04") == [
         "#   rule lebensmittel",
-        "#   match kept, not marked: an identical entry shares its line; x rejects the "
-        "row; to withdraw the match, remove the copy and review again",
+        "#   match kept, not marked: an identical entry shares its line; to withdraw the "
+        "match, remove the copy and review again",
         "#   out of scope: no create",
         "MANY04 ? 2026-07-14 -42,90 EUR Ausgaben:Lebensmittel REWE SAGT DANKE",
         "#   2 identical entries",
