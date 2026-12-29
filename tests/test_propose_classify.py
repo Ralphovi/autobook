@@ -320,6 +320,22 @@ _ROW_LINE = re.compile(
 )
 
 
+def legs(row: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """The legs the FX-leg gate stored for a row: account, currency and result."""
+    staging = importlib.import_module("autobook.staging")
+    return [
+        (":".join(account), currency, result)
+        for account, currency, result in staging.load_fx_gate(row["fx_gate"])
+    ]
+
+
+def postings(row: dict[str, Any]) -> tuple[tuple[tuple[str, ...], int], ...]:
+    """The destination postings stored for a row as a split."""
+    staging = importlib.import_module("autobook.staging")
+    found: tuple[tuple[tuple[str, ...], int], ...] = staging.load_splits(row["proposed_splits"])
+    return found
+
+
 def shown(text: str) -> dict[str, tuple[str, str]]:
     """Each row line of a review file: its status and account column, by row ID."""
     found = {}
@@ -662,10 +678,11 @@ def test_every_classified_row_has_both_versions_whatever_was_decided(world: Worl
         "ZQXV KWJH": ("no-match", None),
         "TWICE RULED": ("rules-disagree: one, two", None),
         "SECURITIES ORDER": ("no-clearing-account: broker", None),
-        "OVER THERE": ("account has another currency", "rule"),
+        "OVER THERE": (None, "rule"),
         "GROCER ABROAD": (MULTI_REASON, "rule"),
         "GROCER GONE": ("the source account is not configured", "rule"),
     }
+    assert rows["OVER THERE"]["disposition"] == "out_of_scope"
     ((classifier, normaliser),) = {
         (r["classifier_version"], r["normaliser_version"]) for r in rows.values()
     }
@@ -1014,7 +1031,7 @@ def test_a_narrowed_currency_list_hides_no_currency_staging_holds(world: World) 
     assert (abroad["disposition"], abroad["queue_reason"]) == ("queue", MULTI_REASON)
     assert abroad["proposed_account"] == "Expenses:Food"
     into = world.row("OVER THERE")
-    assert into["queue_reason"] == "account has more than one currency"
+    assert (into["disposition"], into["queue_reason"]) == ("out_of_scope", None)
 
 
 @pytest.mark.parametrize(
@@ -1038,10 +1055,7 @@ def test_each_currency_an_admitted_statement_holds_counts(
     )
     assert world.row("GROCER ABROAD")["queue_reason"] == MULTI_REASON
     into = world.row("OVER THERE")
-    assert (into["disposition"], into["queue_reason"]) == (
-        "queue",
-        "account has more than one currency",
-    )
+    assert (into["disposition"], into["queue_reason"]) == ("out_of_scope", None)
 
 
 def test_a_rejected_statement_adds_no_currency(world: World) -> None:
@@ -1064,7 +1078,7 @@ def test_a_rejected_statement_adds_no_currency(world: World) -> None:
         assert (row["disposition"], row["queue_reason"]) == ("create", None)
 
 
-def test_a_posting_into_a_source_known_only_from_staging_is_queued(world: World) -> None:
+def test_a_posting_into_a_source_known_only_from_staging_is_held(world: World) -> None:
     world.rules(RULES + rule("over", "OVER", "Assets:Multi"))
     world.proposed(
         world.statement(("GROCER ABROAD", "-1.00"), source="Assets:Multi", currency="USD")
@@ -1072,22 +1086,18 @@ def test_a_posting_into_a_source_known_only_from_staging_is_queued(world: World)
     world.configure("Assets:Checking")
     world.proposed(world.statement(("OVER THERE", "-20.00")))
     row = world.row("OVER THERE")
-    assert (row["disposition"], row["queue_reason"]) == (
-        "queue",
-        "account has another currency",
-    )
-    assert row["proposed_account"] == "Assets:Multi"
+    assert (row["disposition"], row["queue_reason"]) == ("out_of_scope", None)
+    # Every posting of a row out of scope is kept as a split is, a single one too.
+    assert legs(row) == [("Assets:Multi", "EUR", "FX leg")]
+    assert postings(row) == ((("Assets", "Multi"), 2000),)
 
 
 @pytest.mark.parametrize(
-    ("target", "reason"),
-    [
-        ("Assets:Multi", "account has more than one currency"),
-        ("Assets:Pound", "account has another currency"),
-    ],
+    ("target", "result"),
+    [("Assets:Multi", "two currencies"), ("Assets:Pound", "FX leg")],
 )
-def test_a_posting_into_a_source_of_other_currencies_is_queued(
-    world: World, target: str, reason: str
+def test_a_posting_into_a_source_of_other_currencies_is_out_of_scope(
+    world: World, target: str, result: str
 ) -> None:
     world.rules(
         rule("over", "OVER", target) + split_rule("part", "PART", "Expenses:Fees", target)
@@ -1095,24 +1105,23 @@ def test_a_posting_into_a_source_of_other_currencies_is_queued(
     world.proposed(world.statement(("OVER THERE", "-20.00"), ("PART THERE", "-20.00")))
     for memo in ("OVER THERE", "PART THERE"):
         row = world.row(memo)
-        assert (row["disposition"], row["queue_reason"]) == ("queue", reason)
+        assert (row["disposition"], row["queue_reason"]) == ("out_of_scope", None)
         assert row["method"] == "rule"
-    assert world.row("OVER THERE")["proposed_account"] == target
+        assert legs(row) == [(target, "EUR", result)]
+    assert world.row("OVER THERE")["proposed_account"] is None
 
 
 def test_a_source_of_another_currency_that_knn_proposes_is_held_too(world: World) -> None:
-    """The user booked three transfers to Assets:Pound in the review; kNN learns it."""
+    """Three transfers to Assets:Pound were approved before the FX-leg gate, which refuses
+    that now; kNN learns them. A guess is queued, not out of scope."""
     world.configure(knn=KNN)
     world.proposed(world.statement(*[("KAPPA SEND", f"-{n}.00") for n in (5, 6, 7)]))
-    world.approve("Assets:Pound")
+    world.sql("UPDATE proposals SET status = 'approved', approved_account = 'Assets:Pound'")
 
     world.proposed(world.statement(("KAPPA SEND", "-8.00"), month=2))
     row = world.sql("SELECT * FROM proposals WHERE amount = -800")[0]
     assert (row["method"], row["proposed_account"]) == ("knn", "Assets:Pound")
-    assert (row["disposition"], row["queue_reason"]) == (
-        "queue",
-        "account has another currency",
-    )
+    assert (row["disposition"], row["queue_reason"]) == ("queue", "possible FX leg")
     assert row["confidence"] == pytest.approx(1.0)
 
 
@@ -1120,16 +1129,17 @@ def test_a_source_of_another_currency_that_knn_proposes_is_held_too(world: World
     ("first", "rest"),
     [("Assets:Pound", "Assets:Multi"), ("Assets:Multi", "Assets:Pound")],
 )
-def test_of_two_such_sources_the_one_of_several_currencies_is_told(
+def test_of_two_such_sources_each_has_its_own_result(
     world: World, first: str, rest: str
 ) -> None:
     world.rules(split_rule("part", "PART", first, rest))
     world.proposed(world.statement(("PART THERE", "-20.00")))
     row = world.row("PART THERE")
-    assert (row["disposition"], row["queue_reason"]) == (
-        "queue",
-        "account has more than one currency",
-    )
+    assert (row["disposition"], row["queue_reason"]) == ("out_of_scope", None)
+    assert legs(row) == [
+        ("Assets:Multi", "EUR", "two currencies"),
+        ("Assets:Pound", "EUR", "FX leg"),
+    ]
 
 
 @pytest.mark.parametrize("configured", [True, False], ids=["configured", "removed"])
@@ -1327,7 +1337,9 @@ def test_a_faulty_input_does_not_upgrade_an_older_store(
 ) -> None:
     files = world.statement(("GROCER ONE", "-10.00"))
     world.proposed(files)
-    # The store as version 4 left it: version 5 only adds this table.
+    # The store as version 4 left it: version 5 adds this table, version 6 two columns.
+    world.sql("ALTER TABLE proposals DROP COLUMN fx_gate")
+    world.sql("ALTER TABLE proposals DROP COLUMN match_held")
     world.sql("DROP TABLE owned_file")
     world.sql("PRAGMA user_version = 4")
     before = world.store.read_bytes()
@@ -1351,7 +1363,8 @@ def test_a_faulty_input_makes_no_store(world: World, spoil: Any, named: str) -> 
 
 
 def test_the_review_file_lists_every_row_with_its_proposal_marked_open(world: World) -> None:
-    world.rules(RULES + rule("over", "OVER", "Assets:Pound"))
+    # A guess into an account of another currency: queued, so it is listed.
+    world.rules(RULES + rule("over", "OVER", "Assets:Pound") + "auto = false\n")
     world.proposed(
         world.statement(
             ("GROCER ONE", "-10.00"),
