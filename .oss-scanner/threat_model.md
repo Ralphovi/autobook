@@ -56,9 +56,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     4). Of the section 11 tables only `statements`, `statement_lines`, `proposals` and
     `correction_holds` are written, by admission (a proposal is staged `pending`, with the
     line's facts and an `AB-` ULID); a pending proposal's classification columns,
-    `matched_entry` and `match_source`, and `transfers_pending`, by `propose`
-    (*Classification*, below); `reviews`, by `review-file`; and the decision
-    columns of `proposals` (`status`, `approved_account`, `approved_splits`,
+    `matched_entry` and `match_source`, and `transfers_pending`, by `propose`, which also
+    trims `human_correction` (*Classification*, below); `reviews`, by `review-file`; and
+    the decision columns of `proposals` (`status`, `approved_account`, `approved_splits`,
     `human_correction`, `revision`, `matched_entry`, `match_source`, `applied_entry`), by
     `decide` (#194, *Review file*, below); the others are empty. An older store (version 1
     to 5) is upgraded in place, additively, in one transaction when `propose` or
@@ -613,8 +613,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     match, `disposition` (`create`, `create_split`, `queue` or `out_of_scope`),
     `queue_reason`, `proposed_account`, `proposed_splits`, `method`, `rule_id`,
     `confidence`, the two versions and the FX-leg gate's `fx_gate` and `match_held`, in the
-    transaction of the admission. It writes no decision column, no other
-    row and nothing to the ledger. A change of `disposition`, `queue_reason`,
+    transaction of the admission. Of the decision columns it writes only
+    `human_correction`, to take out what a row without a kept edit no longer needs; it
+    writes no other row and nothing to the ledger. A change of `disposition`, `queue_reason`,
     `proposed_account`, `proposed_splits`, `method`, `rule_id`, `fx_gate` or `match_held`
     raises the row's `revision`, so a review written before it cannot approve the row (but
     for the first `match_held` after an upgrade, which `decide` reads from the row). A
@@ -626,6 +627,19 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     call with exit 2 and the store untouched (an older one is not upgraded, a missing one
     is not made); a refused profile is not quoted. The index holds the `corpus` of the loaded
     ledger and the rows of staging that review corrected.
+  - A `pending` row for which the user typed an account or split that `decide` kept (#317)
+    is proposed with it, in place of what the rules and kNN say; only the trade rules are
+    asked. It goes through the same gate, holds, pairing and screen, and is never
+    `out_of_scope`. One entry in the source account that fits is matched only where it
+    moves every account typed, net; else the row is queued and the entry is left to other
+    lines. There is no `match_held` then, so `decide` does not refuse `a`, and such a row can
+    be booked a second time where the entry was the same payment. Until #299 the queue
+    reason is the only warning, and apply has to search again (#38). So that reason names
+    everything known that could make `a` a second booking, and none of it hides another: the
+    entries that fit, also those that another line of the run takes, and what the pairing
+    and the screen say of the row, or would say of one that they do not decide. A row
+    without a typed account is told less: a reason of the search can hide a pending transfer
+    there.
   - It queues, whatever was decided, a row of a source account that is not configured or
     has more than one currency.
   - The **FX-leg gate** (`pipeline/fx_gate`, #128) keeps a line's amount out of an account
@@ -666,10 +680,11 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   - Limits: a match is only proposed. No candidate line shows its entry and nothing
     confirms it (#299), so the row stays `pending`; a comment says the line is already in
     the ledger, and `a` with an account typed over it is still approved as a create, which
-    apply has to search again (#38). An account typed over in the review is not searched in
-    the ledger (#317). A new line with an earlier date can take a match nobody has
-    confirmed. The other side of a transfer can still be proposed as
-    a `create` where the first side matched an entry that the other side's search does not
+    apply has to search again (#38). An account typed over in the review is searched in
+    the ledger only by the next `propose`, and only where `decide` keeps the edit. A new
+    line with an earlier date can take a match nobody has confirmed. The other side of a
+    transfer can still be proposed as a `create` where the first side matched an entry
+    that the other side's search does not
     find (one the user booked as an expense, or dated more than five days from the other
     side's line), or where the first side, approved to an expense account, is `applied`:
     only an `approved` row holds it. The screen runs for pending rows only, and its
@@ -736,9 +751,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   checked before staging is opened; the rest, and every decision, run in one `BEGIN
   IMMEDIATE` transaction begun before the first staging read, so the file is recorded
   whole or not at all, and `--check` records nothing. A correction a decision records on
-  a row a rule proposed (a saved account other than the one the row held) is counted
-  against that rule in the same transaction; a count only grows, and a store too old to
-  hold one refuses the decision. No message quotes the file.
+  a row a rule proposed (an account typed over whose saved record is not the one the row
+  held) is counted against that rule in the same transaction; a count only grows, and a
+  store too old to hold one refuses the decision. No message quotes the file.
   `decide` runs the FX-leg gate on the saved postings of every row marked `a` that is not
   `applied`, with the chart as loaded now and the currencies of the configuration and
   staging, against the results the review recorded: a typed account with an excluded leg,
