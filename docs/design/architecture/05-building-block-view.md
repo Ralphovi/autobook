@@ -1623,9 +1623,13 @@ take out what a row without a kept edit no longer needs (*A kept edit*, below).
   rule put it there and no review lists it: it stays so while the gate excludes it, and
   otherwise is queued with what the rules say now. (2) The
   source account has more than one currency: "the source account has more than one
-  currency", a trade line included. (3) A trade line is queued by the engine,
+  currency", a trade line included. (3) The ledger, as loaded now, does not open the source
+  account on the line's date, or its `open` does not declare the line's currency: "the source
+  account is not open on the line's date", "the source account does not declare the line's
+  currency". Admission checked both, but it does not run again for an admitted statement.
+  (4) A trade line is queued by the engine,
   `no-clearing-account`, as no clearing account can be configured before #127. The first
-  two go before `out_of_scope` as well. What a row with a kept edit is told stands beside
+  three go before `out_of_scope` as well. What a row with a kept edit is told stands beside
   the hold (below).
 - **A kept edit** (proposal 0005 §7, *A user's edit survives*) is a `pending` row whose
   `human_correction` holds `saved`: the user typed that account or split, and has not
