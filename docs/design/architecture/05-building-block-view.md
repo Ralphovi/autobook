@@ -893,8 +893,12 @@ which leaves the line to classification.
 - The claims are the staging store's: per source account and currency, the entry a
   row matched, or the entry it created, by its proposal ID. Lines are searched by
   post date, then proposal ID, and a match claims its entry for the lines after
-  it. So does that of a skipped or rejected row, which is proposed again with the
-  match (proposal 0005 §11.2).
+  it. So does that of a skipped row, which `propose` first makes `pending` again
+  (*Disposition*). `propose` does not search for a `rejected` row yet and leaves it
+  as it is. Proposal 0005 §11.2 has every later `propose` search for its entry, and bars
+  both a create of its line and an undo of the entry left to the user, also once the row is
+  back in the review. The search, and the record of the rejection that both bars need, come
+  with `autobook resolve --reject` (#38), which alone gives the status.
 - Several candidates are an ambiguous match. So are identical entries where a content
   hash, in another row's claim or in the bookmark's list, leaves open which of them it
   names.
@@ -1494,7 +1498,7 @@ out_of_scope | queue`. Out-of-scope rows (lines a phase of proposal 0005 §18
 would book before its build step lands, and investment-statement events that S2
 leaves to an applied cash line; S1 settlement lines are ordinary lines) are recorded and visible but excluded from the queue and
 from coverage and drift metrics — except a row on a multi-currency source
-account, which stays in the review (`m`, `s`, `x`; no create) while still
+account, which stays in the review (`m`, `s`; no create) while still
 excluded from the metrics (proposal 0005 §7), and a row the FX-leg gate
 holds back on any source, which is shown with `m` when it has a candidate
 and for an evidence-only decision on its exact candidates and settlement
@@ -1556,8 +1560,10 @@ take out what a row without a kept edit no longer needs (*A kept edit*, below).
   search (post date, then proposal ID) decides between it and another line. It returns with
   the account or split typed over it: where `human_correction` holds `saved`, a `kept_edit`
   beside it is taken out, and it is a row with a kept edit. `rejected` rows are left as
-  they are (#303), and so are `approved`, `applied` and `unverified` ones. Every row is
-  shown as `?`, since nothing is pre-marked yet (#46).
+  they are: only `autobook resolve --reject` gives that status (proposal 0005 section
+  10.4; #303), and it is not built, nor is the search section 11.2 asks for on such a
+  row (#38). So are `approved`, `applied` and `unverified` ones. Every row is shown
+  as `?`, since nothing is pre-marked yet (#46).
 
 - **The order** (proposal 0005 §7). (1) *Search* (*Correlator*): the rows above, without
   trade lines, each for its account, currency and amount within ±5 days, cut to the
@@ -1848,7 +1854,7 @@ link, that changes or is replaced between the check and the read, or whose check
 cannot be made (proposal 0005 §12). How a user who runs the commands by hand
 creates such a file is in [6.1](06-runtime-view.md#61-an-interactive-booking-run).
 Each row has a status: `a` accept, `?`
-needs a decision, `s` skip, `x` reject (recorded as a negative example), and
+needs a decision, `s` skip, and
 `m` on a listed candidate line for a chosen match: a row the
 trade screens queued, a §7 FX confirmation, or any line of a multi-currency
 source account (proposal 0005 §7, §8.2). A row may be booked as a **split
@@ -1897,8 +1903,8 @@ comment, which names each account, currency and result, and `may_premark` refuse
 such a leg whatever the other gates say. A matched row is `(none)`; a row dispositioned
 `out_of_scope` is not listed, although the review-file specification shows one for `m`, since
 `a` on it is no create and staging records no kind of no-create row. The renderer covers
-candidate lines, no-create, orphaned, rejected, trade and split rows; of these the command
-feeds it candidate lines and split rows.
+candidate lines, no-create, orphaned, trade and split rows, and refuses a `rejected` row;
+of these the command feeds it candidate lines and split rows.
 
 **Entries under a row** (#299). `correlator.find_shown` reads, through the reader's
 `existing` contract, what the ledger holds of every listed row, also of one `propose`
@@ -2060,7 +2066,7 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
   each listed row, or the first error. It reads every row kind of proposal 0005 section 12
   and the specification: split posting lines, candidate lines and `m`, trade lines,
   `unverified` rows and `u`.
-- `pipeline/decide.py` applies the specification's decide table (R4, with `s`, `x`, `a`
+- `pipeline/decide.py` applies the specification's decide table (R4, with `s`, `a`
   and `?` on `unverified` rows) and writes `status`, `approved_account`,
   `approved_splits`, `human_correction`, `revision`, `matched_entry`, `match_source`,
   for a rebind `applied_entry`, and `approved` in `reviews.baselines`. A row the file omits,
@@ -2098,7 +2104,7 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
   | nothing typed; another result than shown | leaves the row as it was, an approved one approved, says so and how to go on, and records the rest; the currency check of `a` comes after this. An approval of other postings than the file saves is withdrawn instead (`pending`), since the file replaces it, and that is said |
   | `match_held`, typed over or not | refuses the file (exit 5): the entry has to be confirmed first |
 
-  `?`, `s` and `x` are accepted. The second case does not depend on the review holding
+  `?` and `s` are accepted. The second case does not depend on the review holding
   `shown` (R3). The refusal of an unchanged "possible FX leg" follows proposal 0005 §12;
   the specification's L1 does not name it (#219). A row staged before version 6 has no
   `match_held` until the next `propose`. There `decide` takes the search's queue reason
@@ -2118,7 +2124,7 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
   - `proposed` is carried over from the record, never read from the proposal.
   - `saved` is the destination the file gives the row, typed over or, for `a`, shown
     unedited, and is left out where that is `proposed`: there is no correction, but
-    `proposed` stays. `s` and `x` approve nothing, so where nothing is typed over, `saved`
+    `proposed` stays. `s` approves nothing, so where nothing is typed over, `saved`
     is the edit the row has, whatever the row shows: none where it is matched, and the
     classifier's account where `propose` has not yet proposed it with the edit. Typing the
     edit again is then no second correction.
@@ -2128,7 +2134,7 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
   - A withdrawal leaves the row `pending`: it makes `kept_edit` the `saved` one again and
     removes the member. A row without it is cleared.
   - **An edit typed back is over.** Once the user has typed back what the classifier had
-    proposed, the record has `kept_edit` and no `saved`, and `s` and `x` leave it so. (That
+    proposed, the record has `kept_edit` and no `saved`, and `s` leaves it so. (That
     of a confirmed match has no `saved` either, but such a match ends no edit.) Only `?`
     directly on that approval brings the edit back, since it takes back that very decision.
     Another account typed over, and a match, make `kept_edit` `null`: the row has had an
@@ -2179,10 +2185,9 @@ row.
   the trade screens need (#127). `decide.record` takes typed decisions, without a ledger,
   and records a rebind.
 - No version gate (#46): `version_tuple` is NULL and nothing is compared.
-- Some checks against the ledger are not made: no claim is found orphaned, and rejecting an
-  `unverified` row takes no other row with it (G1). The rejection of an S2 trade group's
-  unresolved rows together (proposal 0005 section 10.3) is the extension the S2 step must
-  add.
+- Some checks against the ledger are not made: no claim is found orphaned.
+- No mark in a review file rejects a row. `autobook resolve --reject`, which rejects the
+  rows `resolve` decides together (proposal 0005 section 10.4), is not built (#38).
 - R3's *A destination typed over* applies where the review record holds `shown` for the
   row, as every review now does for a row whose offer takes `a`. So a destination typed over
   that is searched, an asset or liability account other than the source, is not approved:
@@ -2316,7 +2321,7 @@ a refusal exits 2 with no `--out`.
   stale"). `decide` counts each correction review records against a rule, in the
   transaction that records it: on a row the rule proposed (`method = 'rule'`), an account
   or split the file types over whose `saved` record is not the one the row held before. A
-  rebind, a reject that only replaces a match, a kept edit approved as shown, a withdrawal
+  rebind, a kept edit approved as shown, a withdrawal
   and a correction saved again unchanged are none; a correction withdrawn and made again is
   one more, and withdrawing never lowers the count. A rule of the rules file is **stale**
   where its count is above the count its latest acceptance recorded (the baseline), where
@@ -2810,7 +2815,7 @@ Amounts are integer cents. Document fields are IDs and counts, never content.
 
 **As built (#160, #31, #128).** `staging.py` creates or opens SQLite at
 `$XDG_DATA_HOME/autobook/staging.sqlite3` (`~/.local/share/…` without it) with `PRAGMA
-user_version = 6`, and holds every table and column of the block above except the three
+user_version = 7`, and holds every table and column of the block above except the three
 document columns (`doc_id`, `doc_match`, `doc_candidates`), which come with proposal 0002's
 linking. `proposals` has the primary key `(source_account, line_key)`, so a line cannot be
 staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the line facts,
@@ -2842,19 +2847,24 @@ completion, the bookmark directive and the removal of completed statements — a
 dropping of `released_entry` and of `match_source = rebound`, which the built store
 still has.
 
-**Upgrade.** An older store (version 1, the four tables `propose` wrote first, or version
-2 to 5) is upgraded in place: columns and tables are added in one transaction, and no row
-is dropped or changed. `propose` and `review-file` upgrade it as they open it, and that
-upgrade is committed before the call judges any file, so it stands even if the call then
-fails. `rules accept` upgrades it in the transaction that records, so a call that records
-nothing leaves its version as it was. `decide` and `trial mine` read a version 2 to 5
-store as it is; `decide` refuses on a version 2 or 3 one, with exit 2 and the store
-unchanged (`--check` too), a decision that would record a correction against a rule, which
-it could not count, and decides any other as before. A new store has the same schema as an
-upgraded one. An upgrade adds `owned_file` empty: the store stays unbound until a
-`propose` commits. It adds `fx_gate` and `match_held` NULL; the first `propose` fills
-them, and a row the gate holds nothing of keeps its revision. Until then `decide` tells an
-entry that waits to be confirmed by the row's queue reason (*Review file*).
+**Upgrade.** An older store (version 1, the four tables `propose` wrote first, or version 2
+to 6) is upgraded in place, in one transaction: columns and tables are added, and no row is
+dropped or changed, but by one step. Version 7 adds nothing and makes every `rejected`
+proposal `skipped`, once, with `matched_entry` and `match_source` cleared where the match
+was a `chosen` one and every other column as it was: only `decide`, on an `x` in a review
+file, had written `rejected`, and no bank line is rejected there (#303). `propose` and
+`review-file` upgrade it as they open it, and that upgrade is committed before the call
+judges any file, so it stands even if the call then fails. `rules accept` upgrades it in the
+transaction that records, so a call that records nothing leaves its version as it was.
+`decide` and `trial mine` read a version 2 to 6 store as it is, where `decide` treats a
+`rejected` row like a `skipped` one and refuses `x`; `decide` refuses on a version 2 or 3
+one, with exit 2 and the store unchanged (`--check` too), a decision that would record a
+correction against a rule, which it could not count, and decides any other as before. A new
+store has the same schema as an upgraded one. An upgrade adds `owned_file` empty: the store
+stays unbound until a `propose` commits. It adds `fx_gate` and `match_held` NULL; the first
+`propose` fills them, and a row the gate holds nothing of keeps its revision. Until then
+`decide` tells an entry that waits to be confirmed by the row's queue reason (*Review
+file*).
 
 **One store per owned file** (proposal 0005 §11.1; interim until `autobook init` (#38)
 binds the two by the store's UUID). The default store is one per user, whatever ledger the

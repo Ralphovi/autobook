@@ -80,7 +80,6 @@ Offer = Literal[
     "orphan",
     "no_create",
     "no_create_multi",
-    "evidence_only",
 ]
 
 _PROPOSAL_ID: Final = re.compile(r"AB-[0-9A-HJKMNP-TV-Z]{26}")
@@ -324,7 +323,7 @@ class ReviewRow:
     queue_reason: str | None = None
     gates: Gates = Gates()
     multi_currency: bool | None = None  # the source account's statements (section 7)
-    out_of_scope: bool = False  # a no-create row, or a rejected one that was
+    out_of_scope: bool = False  # a no-create row
     orphaned: bool = False  # its claim is orphaned
     paused: bool = False  # matching is paused in its source account
     trade_queued: bool = False  # the trade screens of section 18.1 queued it
@@ -487,9 +486,13 @@ def _has_evidence(row: ReviewRow) -> bool:
 
 
 def _offer(row: ReviewRow) -> Offer:
-    """The first of the spec's offers that applies (*Conventions*, *Offer*)."""
+    """The first of the spec's offers that applies (*Conventions*, *Offer*).
+
+    :raises ValueError: a ``rejected`` row, which is in no review: ``autobook resolve
+        --reject`` left its line to the user, and no offer of this file is for it.
+    """
     if row.status == "rejected":
-        return "evidence_only"
+        raise ValueError("a rejected row is in no review")
     if row.orphaned:
         return "orphan"
     if row.out_of_scope:
@@ -510,7 +513,7 @@ def _offer(row: ReviewRow) -> Offer:
 def _held_match(row: ReviewRow) -> tuple[dict[str, object] | None, Candidate | None]:
     """``held_match`` (the spec, R3), and the candidate line it names, if it names one."""
     match = row.match
-    if match is None or row.orphaned or row.status == "rejected":
+    if match is None or row.orphaned:
         return None, None
     # A `chosen` or `rebound` match is written again only on a re-review of an
     # `approved` or `unverified` row (R4).
@@ -561,7 +564,7 @@ def _allows_u(row: ReviewRow, line: Candidate, offer: Offer, named: Candidate | 
     }
     if any((e.identity, e.fingerprint) in evidence for e in line.entries):
         return True
-    return line.kind == "m" and offer in ("no_create", "no_create_multi", "evidence_only")
+    return line.kind == "m" and offer in ("no_create", "no_create_multi")
 
 
 def _check_shown(row: ReviewRow) -> None:
@@ -845,16 +848,16 @@ def _comments(
     if row.paused and not row.orphaned and not own_rebind:
         notes.append("matching is paused in this account: a matched entry changed")
     if held is not None and held["line"] is None:
-        reject = "" if offer == "no_create" else "x rejects the row; "
-        notes.append(
-            "match kept, not marked: an identical entry shares its line; "
-            f"{reject}to withdraw the match, remove the copy and review again"
+        # A review withdraws the match of an `approved` row, never an `unverified` one's (R4).
+        way = (
+            "no mark in a review gives the match up, only `autobook resolve --reject` does"
+            if row.status == "unverified"
+            else "to withdraw the match, remove the copy and review again"
         )
+        notes.append(f"match kept, not marked: an identical entry shares its line; {way}")
     notes.extend(filter(None, [_of_the_match(row, row_id, offer)]))
     if no_create:
         notes.append(f"out of scope ({gate}): no create" if gate else "out of scope: no create")
-    elif offer == "evidence_only":
-        notes.append("rejected; shown for its evidence only")
     return [f"#   {note}" for note in notes]
 
 

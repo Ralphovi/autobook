@@ -835,14 +835,13 @@ def test_decide_creates_no_store(world: World, monkeypatch: pytest.MonkeyPatch) 
 # --- A4: what is recorded ------------------------------------------------------------------
 
 
-def test_a_s_and_x_record_the_decision_and_the_correction(world: World) -> None:
+def test_a_and_s_record_the_decision_and_the_correction(world: World) -> None:
     confirmed = world.stage(proposed_account=FOOD)
     corrected = world.stage(post_date="2026-07-15", proposed_account=FOOD)
     typed = world.stage(post_date="2026-07-16")  # nothing proposed
     split = _stage_split(world, post_date="2026-07-17")
     edited = _stage_split(world, post_date="2026-07-18")
     skipped = world.stage(post_date="2026-07-19", proposed_account=FOOD)
-    rejected = world.stage(post_date="2026-07-20", proposed_account=FOOD)
     text = world.review()
     saved = text
     for proposal, status in (
@@ -852,7 +851,6 @@ def test_a_s_and_x_record_the_decision_and_the_correction(world: World) -> None:
         (split, "a"),
         (edited, "a"),
         (skipped, "s"),
-        (rejected, "x"),
     ):
         saved = _edit(saved, _id(text, proposal), status=status)
     saved = _edit(saved, _id(text, corrected), account=FUN)
@@ -880,18 +878,17 @@ def test_a_s_and_x_record_the_decision_and_the_correction(world: World) -> None:
     assert [p["account"] for p in saved_splits] == [LIABILITY.split(":"), FUN.split(":")]
     assert json.loads(rows[edited]["human_correction"])["saved"] == saved_splits
     assert rows[edited]["proposed_splits"] == SPLITS
-    for proposal, status in ((skipped, "skipped"), (rejected, "rejected")):
-        row = world.row(proposal)
-        assert (row["status"], row["approved_account"]) == (status, None)
-        assert row["human_correction"] is None
+    row = world.row(skipped)
+    assert (row["status"], row["approved_account"]) == ("skipped", None)
+    assert row["human_correction"] is None
     assert {r["revision"] for r in world.sql("SELECT revision FROM proposals")} == {0}
 
     # A later save of the same review replaces the decision.
     again = _edit(saved, _id(text, corrected), account=FOOD)
-    again = _edit(again, _id(text, skipped), status="x")
+    again = _edit(again, _id(text, skipped), status="a")
     assert world.decide(again) == (0, "")
     assert world.row(corrected)["human_correction"] is None
-    assert world.row(skipped)["status"] == "rejected"
+    assert world.row(skipped)["status"] == "approved"
 
 
 def test_check_validates_and_records_nothing(world: World) -> None:
@@ -1019,7 +1016,7 @@ def test_an_m_on_an_orphaned_row_rebinds_it(world: World) -> None:
             _parse(world, _edit(text, _id(text, proposal), status=status), facts)
 
 
-@pytest.mark.parametrize("mark", ["a", "x", "s", "?", "omitted"])
+@pytest.mark.parametrize("mark", ["a", "s", "?", "omitted"])
 def test_a_decision_on_an_unverified_row_is_staging_only(world: World, mark: str) -> None:
     proposal = world.stage(proposed_account=FOOD)
     world.stage(post_date="2026-07-15")
@@ -1034,10 +1031,6 @@ def test_a_decision_on_an_unverified_row_is_staging_only(world: World, mark: str
     row = world.row(proposal)
     if mark == "a":
         assert row == {**before, "approved_account": FOOD}
-    elif mark == "x":
-        assert row == {**before, "status": "rejected", "revision": 1}
-        # The same file cannot turn it back into an approval: the row moved on.
-        world.refused(_edit(text, row_id, status="a"), code=3)
     else:
         assert row == before
 
@@ -1064,8 +1057,8 @@ def test_an_applied_row_takes_no_other_decision(world: World) -> None:
     assert world.decide(_edit(text, row_id, status="a")) == (0, "")
     assert world.decide(_without(text, row_id)) == (0, "")
     assert world.digest() == before
-    for status in ("s", "x"):
-        assert "autobook undo" in world.refused(_edit(text, row_id, status=status))
+    assert "autobook undo" in world.refused(_edit(text, row_id, status="s"))
+    assert "no decision on a bank line" in world.refused(_edit(text, row_id, status="x"))
 
 
 def test_corrections_become_corrected_index_rows_never_corpus_rows(
@@ -1073,11 +1066,11 @@ def test_corrections_become_corrected_index_rows_never_corpus_rows(
 ) -> None:
     confirmed = world.stage(proposed_account=FOOD)
     corrected = world.stage(post_date="2026-07-15", amount=1500, proposed_account=FOOD)
-    rejected = world.stage(post_date="2026-07-16", proposed_account=FOOD)
+    skipped = world.stage(post_date="2026-07-16", proposed_account=FOOD)
     text = world.review()
     saved = _edit(text, _id(text, confirmed), status="a")
     saved = _edit(saved, _id(text, corrected), status="a", account=FUN)
-    saved = _edit(saved, _id(text, rejected), status="x", account=FUN)
+    saved = _edit(saved, _id(text, skipped), status="s", account=FUN)
     assert world.decide(saved) == (0, "")
 
     decide = importlib.import_module("autobook.pipeline.decide")
@@ -1166,12 +1159,16 @@ def test_identical_entries_take_no_m(world: World) -> None:
         _parse(world, _edit(text, _line_id(_id(text, proposal), twice), status="m"))
 
 
-def test_the_evidence_only_unrelated_decision_parses(world: World) -> None:
+def test_a_review_recorded_with_the_evidence_only_offer_still_parses(world: World) -> None:
+    """No renderer writes the offer any more, and no decision leaves a row ``rejected``;
+    a review recorded before, over a store not yet upgraded, holds both."""
     proposal = world.stage()
-    world.update(proposal, status="rejected")
     line = _candidate("cc")
-    text = world.record(
-        _typed_row(proposal, status="rejected", candidates=(line,), screens=(_screen(line),))
+    text = world.record(_typed_row(proposal, candidates=(line,), screens=(_screen(line),)))
+    world.update(proposal, status="rejected")
+    world.sql(
+        "UPDATE reviews SET baselines = json_set(baselines, ?, 'evidence_only')",
+        f'$."{proposal}".offer',
     )
     line_id = _line_id(_id(text, proposal), line)
     saved = _edit(text, line_id, status="u")
@@ -1327,7 +1324,6 @@ def test_an_unedited_file_of_every_row_kind_parses(world: World) -> None:
     ids = [world.stage(post_date=f"2026-07-{day}") for day in range(10, 18)]
     for proposal in ids:
         world.update(proposal, post_date="2026-07-14")
-    world.update(ids[2], status="rejected")
     world.update(ids[3], status="approved", matched_entry=_fp("22"), match_source="chosen")
     # What the typed rows below show as proposed, staging holds too.
     world.sql(
@@ -1361,7 +1357,7 @@ def test_an_unedited_file_of_every_row_kind_parses(world: World) -> None:
     text = world.record(
         _typed_row(ids[0], orphaned=True, match=rf.Match(_fp("11"), "search")),
         _typed_row(ids[1], out_of_scope=True, candidates=(_candidate("55"),)),
-        _typed_row(ids[2], status="rejected", candidates=(_candidate("66", unrelated=True),)),
+        _typed_row(ids[2], candidates=(_candidate("66", unrelated=True),)),
         _typed_row(
             ids[3],
             status="approved",
