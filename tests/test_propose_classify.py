@@ -927,10 +927,12 @@ def test_decided_rows_and_chosen_matches_are_left_as_they_are(world: World) -> N
     after = world.rows()
     for memo in memos[:7]:
         assert after[memo] == before[memo], memo
-    # The other pending rows are classified, also one with a match the search found, and no
-    # column of a match or a decision is written.
+    # The other pending rows are classified, also one with a match the search found, which
+    # is searched again: the ledger holds no such entry, so the match goes. No column of a
+    # decision is written.
     written = {"proposed_account", "revision", "classifier_version"}
-    for memo, more in ((memos[7], {"disposition"}), (memos[8], set())):
+    dropped = {"disposition", "matched_entry", "match_source"}
+    for memo, more in ((memos[7], dropped), (memos[8], set())):
         changed = {c for c in after[memo] if after[memo][c] != before[memo][c]}
         assert changed == written | more, memo
         assert after[memo]["proposed_account"] == "Expenses:Fun"

@@ -3,14 +3,31 @@
 Design: `docs/design/architecture/05-building-block-view.md` (*Disposition*), proposal
 0005 sections 6, 7 and 8, and proposal 0004 section 4.
 
-What is built: the classification of pending rows, which ``autobook propose`` runs after
+What is built: the disposition of pending rows, which ``autobook propose`` runs after
 admission. :func:`load_inputs` reads the rules file and the normaliser profiles, before
 the staging store is opened and the ledger loads; :func:`disposition_rows` decides each
-row it is given through the rules file and then kNN
-(:func:`autobook.pipeline.rules.classify`) and returns what to stage, without writing it
-(:meth:`autobook.staging.Store.classify_row` does). A decided row is ``create`` or
-``create_split``; any other is ``queue``, with the engine's code and the rule IDs as its
-reason.
+row it is given and returns what to stage, without writing it
+(:meth:`autobook.staging.Store.classify_row` does). In order (proposal 0005 section 7):
+
+1. **Search.** Each row but a trade line and a row of a source account that is not
+   configured is searched in the ledger
+   (:func:`autobook.pipeline.correlator.match_existing`); an earlier match the search
+   found, of any row given, is dropped first and found again or not. One candidate is
+   ``match_existing``, with no proposal; a row the search queues is classified all the
+   same, to show a proposal, and keeps the search's reason.
+2. **Classify** every row that is not matched through the rules file and then kNN
+   (:func:`autobook.pipeline.rules.classify`). A decided row is ``create`` or
+   ``create_split``; any other is ``queue``, with the engine's code and the rule IDs as
+   its reason.
+3. **Pair** the transfers between the user's own accounts over every ``pending`` and
+   ``approved`` row (:func:`autobook.pipeline.correlator.correlate_transfers`), which
+   replaces ``transfers_pending``, the one thing this module writes. An approved row is
+   the user's decision: its reservations stand whatever the pairing says of it, and a
+   pending row that would book the same movement is queued.
+4. **Screen** the creates that remain against the entries Autobook has booked
+   (:func:`autobook.pipeline.correlator.screen_creates`).
+
+No column of an approved row is changed.
 
 **Holds** replace the disposition and the reason and keep the proposal. The first that
 applies counts:
@@ -29,15 +46,15 @@ The currencies of an account are those the configuration lists for it together w
 currency staging holds for it from admitted statements, so a list narrowed later hides
 none. These holds are not the FX-leg gate, which makes such rows ``out_of_scope`` (#128).
 
-Not built: the ledger search, the transfer pairing and the screen (#232), the LLM tail
-(#45), ``out_of_scope`` (#128), payment providers (#233) and pre-marking (#46).
+Not built: the LLM tail (#45), ``out_of_scope`` (#128), the trade screens (#127), payment
+providers (#233) and pre-marking (#46).
 
 The rules file and the profiles are personal data (ch.8 section 8.5): no reason or error
 here holds a memo, a name, an account or an amount of a row.
 
-Pipeline module: must never import `beancount`; the ledger reaches it as the ``coa``
-and ``corpus`` contracts. It imports numpy and scikit-learn, so ``autobook.cli`` imports
-it only inside the command that needs it.
+Pipeline module: must never import `beancount`; the ledger reaches it as the ``coa``,
+``corpus`` and ``existing`` contracts. It imports numpy and scikit-learn, so
+``autobook.cli`` imports it only inside the command that needs it.
 """
 
 from __future__ import annotations
@@ -45,20 +62,35 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Iterable, Mapping, Set
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
-from autobook import staging
+from autobook import contracts, staging
 from autobook.config import Config, KnnThresholds
-from autobook.contracts import CoaContract, CorpusContract, Sign
+from autobook.contracts import (
+    CoaContract,
+    CorpusContract,
+    ExistingContract,
+    ExistingRequest,
+    ExistingSearch,
+    ScreenWindow,
+    Sign,
+)
 from autobook.pipeline import correlator, decide, normaliser, rule_staleness, rules
 from autobook.pipeline.classifier import HALF_LIFE_DAYS, KnnIndex, KnnResult, index_rows
-from autobook.staging import ProposalColumns, Store, UnclassifiedProposal
+from autobook.staging import (
+    ProposalColumns,
+    ProposalRecord,
+    Reservation,
+    Store,
+    UnclassifiedProposal,
+)
 
 __all__ = [
     "CLASSIFIER_VERSION",
+    "Existing",
     "InputError",
     "Inputs",
     "disposition_rows",
@@ -66,7 +98,11 @@ __all__ = [
 ]
 
 # Raise it when the code changes what is decided for a row.
-CLASSIFIER_VERSION: Final = 1
+CLASSIFIER_VERSION: Final = 2
+
+# Answers one request of the `existing` contract, on the load of the ``coa`` and the
+# ``corpus``.
+Existing = Callable[[ExistingRequest], ExistingContract]
 
 _DIGEST_DIGITS: Final = 12
 _NO_RULES: Final = b"version = 1\n"  # a rules file that holds no rule
@@ -148,9 +184,13 @@ def disposition_rows(
     coa: CoaContract,
     corpus: CorpusContract,
     inputs: Inputs,
+    existing: Existing,
 ) -> dict[str, ProposalColumns]:
-    """What to stage for each of ``rows``, by proposal ID. Reads staging, writes nothing;
-    the caller holds the store's transaction.
+    """What to stage for each of ``rows``, by proposal ID, in the steps of the module
+    docstring. ``rows`` are :meth:`~autobook.staging.Store.open_proposals`; ``existing``
+    can be asked more than once, and what it raises is passed on. Replaces
+    ``transfers_pending`` and writes nothing else; the caller holds the store's
+    transaction.
 
     The kNN index, built only where the configuration sets its thresholds, holds the
     ``corpus`` and the rows of staging the user corrected, under one normaliser version.
@@ -159,6 +199,7 @@ def disposition_rows(
     the ledger is read for the configured sources only, so their history is not there to
     propose it again.
     """
+    rows = list(rows)
     profiles = inputs.normaliser
     not_auto = rule_staleness.stale_from(
         inputs.rules, store.rule_records(), store.rule_corrections()
@@ -170,50 +211,396 @@ def disposition_rows(
             max_distance=config.knn.max_distance,
             min_margin=config.knn.min_margin,
         )
-    configured = {":".join(source.account) for source in config.sources}
+    configured = [":".join(source.account) for source in config.sources]
     currencies = store.held_currencies()
     for source in config.sources:
         currencies.setdefault(":".join(source.account), set()).update(source.currencies)
 
+    lines = {row.proposal_id: _line(row, profiles) for row in rows}
+    # Whether a trade rule matches hangs on the trade rules alone, so nothing else is
+    # classified before the search.
+    trades = replace(
+        inputs.rules, rules=tuple(r for r in inputs.rules.rules if r.tier == "trade")
+    )
+    trade_lines = {
+        proposal_id
+        for proposal_id, line in lines.items()
+        if trades.rules and rules.classify(line, trades, coa).trade_line
+    }
+    searched = [
+        row
+        for row in rows
+        if row.source_account in configured and row.proposal_id not in trade_lines
+    ]
+    found = _search(searched, rows, store, currencies, existing)
+
     results: dict[str, ProposalColumns] = {}
     for row in rows:
+        proposal_id = row.proposal_id
+        match = found.get(proposal_id, correlator.MatchResult())
         unmapped = row.source_account not in configured
-        if unmapped and row.stored.method is not None:
-            results[row.proposal_id] = replace(
-                row.stored, disposition="queue", queue_reason=_NOT_CONFIGURED
-            )
-            continue
-        sign: Sign = "out" if row.amount < 0 else "in"
-        line = rules.row_from_memo(
-            row.raw_memo,
-            profiles,
-            source_account=tuple(row.source_account.split(":")),
-            sign=sign,
-            date=row.post_date,
-            amount_cents=abs(row.amount),
-            currency=row.currency,
-        )
-        knn = None
-        if index is not None:
-            knn = index.query(
-                line.token,
-                line.source_account,
-                line.sign,
-                as_of=line.date,
+        if match.disposition == "match_existing":
+            results[proposal_id] = ProposalColumns(
+                disposition="match_existing",
+                matched_entry=match.claim_key,
+                match_source="search",
+                classifier_version=inputs.classifier_version,
                 normaliser_version=profiles.version,
             )
-        # No clearing account can be configured before #127, so a trade line is queued.
-        result = rules.classify(line, inputs.rules, coa, knn=knn, not_auto=not_auto)
-        columns = _columns(result, knn)
-        reason = _NOT_CONFIGURED if unmapped else _hold(row, result, currencies, coa)
-        if reason is not None:
-            columns = replace(columns, disposition="queue", queue_reason=reason)
-        results[row.proposal_id] = replace(
-            columns,
-            classifier_version=inputs.classifier_version,
-            normaliser_version=profiles.version,
+        elif unmapped and row.stored.method is not None:
+            results[proposal_id] = replace(
+                row.stored,
+                disposition="queue",
+                queue_reason=_NOT_CONFIGURED,
+                matched_entry=None,
+                match_source=None,
+            )
+        else:
+            result, columns = _classify(lines[proposal_id], inputs, coa, index, not_auto)
+            reason = _NOT_CONFIGURED if unmapped else match.queue_reason
+            if reason is None:
+                reason = _hold(row, result, currencies, coa)
+            if reason is not None:
+                columns = replace(columns, disposition="queue", queue_reason=reason)
+            results[proposal_id] = columns
+
+    # The pairing may not replace why the engine queued a trade line or the search a row.
+    held = trade_lines | {pid for pid, match in found.items() if match.disposition == "queue"}
+    transfers = _transfer_rows(results, held, store, currencies)
+    paired = _pair(transfers, configured, currencies, store)
+    for proposal_id, pair in paired.items():
+        # An approved row is not in `results`: nothing of it is written.
+        if pair.outcome == "queue" and proposal_id in results:
+            results[proposal_id] = replace(
+                results[proposal_id], disposition="queue", queue_reason=pair.queue_reason
+            )
+
+    pending = [row for row in transfers if row.status == "pending"]
+    for proposal_id, reason in _screen(
+        pending, paired, store, coa, currencies, existing
+    ).items():
+        results[proposal_id] = replace(
+            results[proposal_id], disposition="queue", queue_reason=reason
         )
     return results
+
+
+def _line(row: UnclassifiedProposal, profiles: normaliser.Normaliser) -> rules.Row:
+    """The row as the engine reads it."""
+    sign: Sign = "out" if row.amount < 0 else "in"
+    return rules.row_from_memo(
+        row.raw_memo,
+        profiles,
+        source_account=tuple(row.source_account.split(":")),
+        sign=sign,
+        date=row.post_date,
+        amount_cents=abs(row.amount),
+        currency=row.currency,
+    )
+
+
+def _classify(
+    line: rules.Row,
+    inputs: Inputs,
+    coa: CoaContract,
+    index: KnnIndex | None,
+    not_auto: Set[str],
+) -> tuple[rules.Classification, ProposalColumns]:
+    """The engine's answer for the line, and that answer as staging stores it, no hold
+    applied."""
+    version = inputs.normaliser.version
+    knn = None
+    if index is not None:
+        knn = index.query(
+            line.token,
+            line.source_account,
+            line.sign,
+            as_of=line.date,
+            normaliser_version=version,
+        )
+    # No clearing account can be configured before #127, so a trade line is queued.
+    result = rules.classify(line, inputs.rules, coa, knn=knn, not_auto=not_auto)
+    columns = replace(
+        _columns(result, knn),
+        classifier_version=inputs.classifier_version,
+        normaliser_version=version,
+    )
+    return result, columns
+
+
+def _search(
+    searched: Sequence[UnclassifiedProposal],
+    open_rows: Iterable[UnclassifiedProposal],
+    store: Store,
+    currencies: Mapping[str, Set[str]],
+    existing: Existing,
+) -> dict[str, correlator.MatchResult]:
+    """The ledger search for the ``searched`` rows, by proposal ID (proposal 0005 section
+    8.2). The claims of all the ``open_rows`` are left out: their matches are found again
+    from nothing or dropped, so that the result does not depend on an earlier run."""
+    if not searched:
+        return {}
+    lines = [
+        correlator.Line(
+            row.proposal_id, row.source_account, row.post_date, row.amount, row.currency
+        )
+        for row in searched
+    ]
+    several = {account for account, held in currencies.items() if len(held) > 1}
+    searches = tuple(
+        dict.fromkeys(
+            ExistingSearch(
+                tuple(line.source_account.split(":")),
+                line.currency,
+                line.amount_cents,
+                *correlator._window(line.post_date),
+            )
+            for line in lines
+            if line.amount_cents != 0 and line.source_account not in several
+        )
+    )
+    dropped = {row.proposal_id for row in open_rows}
+    return correlator.match_existing(
+        lines,
+        existing(_request(currencies, searches=searches)),
+        [claim for claim in store.claims() if claim[3] not in dropped],
+        set(store.ids_with_status("unverified")),
+        several,
+    )
+
+
+def _transfer_rows(
+    results: Mapping[str, ProposalColumns],
+    held: Set[str],
+    store: Store,
+    currencies: Mapping[str, Set[str]],
+) -> list[correlator.TransferRow]:
+    """Every ``pending`` and ``approved`` row as the pairing reads it: a pending one with
+    what this run is about to stage for it (``results``), an approved one with what the
+    user approved. A row of ``held`` is not eligible, with a proposal or without."""
+    records = store.proposals(store.ids_with_status("pending", "approved"))
+    return [
+        _transfer_row(record, results.get(proposal_id), held, currencies)
+        for proposal_id, record in records.items()
+    ]
+
+
+def _transfer_row(
+    record: ProposalRecord,
+    staged: ProposalColumns | None,
+    held: Set[str],
+    currencies: Mapping[str, Set[str]],
+) -> correlator.TransferRow:
+    """``staged`` is None for an approved row, and for a pending one whose match the user
+    chose or rebound."""
+    decided = record.columns
+    account: str | None = None
+    splits: str | None = None
+    queued = False
+    if decided.status == "approved":
+        account, splits = decided.approved_account, decided.approved_splits
+        matched = decided.matched_entry is not None
+    elif staged is not None:
+        account, splits = staged.proposed_account, staged.proposed_splits
+        matched = staged.matched_entry is not None
+        queued = staged.disposition == "queue" and (account, splits) != (None, None)
+    else:
+        matched = True
+    if splits is not None:
+        postings = staging.load_splits(splits)
+    elif account is not None:
+        postings = ((tuple(account.split(":")), -record.amount),)
+    else:
+        postings = ()
+    touched = (record.source_account, *(":".join(path) for path, _ in postings))
+    one_currency = all(
+        currencies[name] == {record.currency} for name in touched if name in currencies
+    )
+    return correlator.TransferRow(
+        record.proposal_id,
+        record.source_account,
+        record.post_date,
+        record.amount,
+        record.currency,
+        decided.status,
+        postings,
+        eligible=not queued and one_currency and record.proposal_id not in held,
+        matched=matched,
+    )
+
+
+def _pair(
+    rows: Sequence[correlator.TransferRow],
+    configured: Sequence[str],
+    currencies: Mapping[str, Set[str]],
+    store: Store,
+) -> dict[str, correlator.PairResult]:
+    """The pairing of ``rows``, which replaces ``transfers_pending``.
+
+    The pairing gives a row's status no part, but an approved row is to be booked whatever
+    it says: no queue result can be written to it. So its reservations stand, and a
+    pending row that would book one movement with it, because either expects the other's
+    line, is queued. That row reserves nothing, so the others are paired without it."""
+    unmapped = currencies.keys() - set(configured)
+    paired = correlator.correlate_transfers(rows, configured, unmapped, store)
+    reserves = {row.proposal_id: _reservations(row, currencies.keys()) for row in rows}
+    decidable = {
+        row.proposal_id
+        for row in rows
+        if row.eligible and not row.matched and row.source_account not in unmapped
+    }
+    approved = {row.proposal_id for row in rows if row.status == "approved"}
+    standing = approved & decidable
+    behind = {
+        proposal_id
+        for proposal_id in _behind_approved(rows, reserves, standing, decidable - approved)
+        # A reason of the pairing itself, such as "ambiguous transfer", comes first.
+        if paired[proposal_id].queue_reason in (None, correlator._PENDING_TRANSFER)
+    }
+    # Without its other side, a side that moves less than the whole transfer would be kept.
+    behind |= {
+        row.proposal_id
+        for row in rows
+        if row.proposal_id in decidable - approved
+        and paired[row.proposal_id].queue_reason == correlator._PENDING_TRANSFER
+        and any(
+            _moves_less(row, other, reserves) for other in rows if other.proposal_id in behind
+        )
+    }
+    if behind:
+        rows = [replace(r, matched=True) if r.proposal_id in behind else r for r in rows]
+        paired = correlator.correlate_transfers(rows, configured, unmapped, store)
+    for proposal_id in behind:
+        paired[proposal_id] = correlator.PairResult("queue", correlator._PENDING_TRANSFER)
+    store.replace_reservations(
+        reservation
+        for proposal_id, reserved in sorted(reserves.items())
+        if proposal_id in standing or paired[proposal_id].outcome == "create"
+        for reservation in reserved
+    )
+    return paired
+
+
+def _moves_less(
+    row: correlator.TransferRow,
+    other: correlator.TransferRow,
+    reserves: Mapping[str, Sequence[Reservation]],
+) -> bool:
+    """Whether the two rows are the sides of one transfer, by the pairing's own rule, and
+    ``row`` does not move the other's account by the other's amount, so that only the other
+    can represent both movements."""
+
+    def moved(one: correlator.TransferRow, into: correlator.TransferRow) -> int | None:
+        """What ``one`` moves in the account of ``into``, if that is in its window."""
+        for each in reserves[one.proposal_id]:
+            if (each.counterpart_account, each.currency) == (
+                into.source_account,
+                into.currency,
+            ) and each.window_start <= into.post_date <= each.window_end:
+                return each.amount
+        return None
+
+    amount = moved(row, other)
+    return (
+        amount is not None
+        and amount != other.amount_cents
+        and moved(other, row) is not None
+        and row.amount_cents * other.amount_cents < 0
+    )
+
+
+def _reservations(row: correlator.TransferRow, accounts: Set[str]) -> list[Reservation]:
+    """What the row reserves where it is booked, as the pairing computes it."""
+    window = correlator._window(row.post_date)
+    return [
+        Reservation(account, cents, row.currency, *window, row.proposal_id)
+        for account, cents in correlator._movements(row, accounts).items()
+        if cents in correlator._LINE_CENTS
+    ]
+
+
+def _behind_approved(
+    rows: Iterable[correlator.TransferRow],
+    reserves: Mapping[str, Sequence[Reservation]],
+    standing: Set[str],
+    pending: Set[str],
+) -> set[str]:
+    """The ``pending`` rows whose line a ``standing`` approved row reserves, or that would
+    reserve the line of an approved row, standing or not and booked to any account: that
+    line is to be booked already."""
+    waiting: dict[tuple[str, str], list[correlator.TransferRow]] = {}
+    approved: dict[tuple[str, str], list[correlator.TransferRow]] = {}
+    for row in rows:
+        if row.proposal_id in pending:
+            waiting.setdefault((row.source_account, row.currency), []).append(row)
+        elif row.status == "approved" and not row.matched:
+            approved.setdefault((row.source_account, row.currency), []).append(row)
+    behind = {pid for pid in pending if correlator._expected(reserves[pid], approved)}
+    return behind.union(*(correlator._expected(reserves[pid], waiting) for pid in standing))
+
+
+def _screen(
+    rows: Sequence[correlator.TransferRow],
+    paired: Mapping[str, correlator.PairResult],
+    store: Store,
+    coa: CoaContract,
+    currencies: Mapping[str, Set[str]],
+    existing: Existing,
+) -> dict[str, str]:
+    """Why the screen queues each of the ``rows`` that it queues (proposal 0005 section 7,
+    *A booked side whose amount differs*). Only the rows ``paired`` leaves create-eligible
+    are screened."""
+    if not any(paired[row.proposal_id].outcome == "create" for row in rows):
+        return {}
+    own = {a.path for a in coa.accounts if a.root in ("assets", "liabilities")}
+    windows = correlator.screen_windows(rows, paired, own)
+    answered = existing(_request(currencies, windows=windows))
+    origins = {
+        proposal_id: record.source_account
+        for proposal_id, record in store.proposals(
+            [found.autobook_id for found in answered.ids]
+        ).items()
+    }
+    screened = correlator.screen_creates(
+        rows,
+        paired,
+        answered,
+        store.validated_claims(),
+        store.first_unapplied(),
+        origins,
+        store.claims(),
+        set(store.ids_with_status("unverified")),
+        own,
+    )
+    return {
+        proposal_id: result.queue_reason
+        for proposal_id, result in screened.items()
+        if result.queue_reason is not None
+    }
+
+
+def _request(
+    currencies: Mapping[str, Set[str]],
+    *,
+    searches: tuple[ExistingSearch, ...] = (),
+    windows: tuple[ScreenWindow, ...] = (),
+) -> ExistingRequest:
+    # The configuration takes spellings that are no currency name, such as "X.": no posting
+    # carries one, and the request refuses it.
+    known = sorted(
+        currency
+        for currency in set().union(*currencies.values())
+        if contracts._CURRENCY.fullmatch(currency)
+    )
+    # No clearing or settlement account can be configured before #127.
+    return ExistingRequest(
+        searches=searches,
+        screen_windows=windows,
+        clearing_accounts=(),
+        settlement_accounts=(),
+        known_currencies=tuple(known),
+        settlement_windows=(),
+    )
 
 
 def _columns(result: rules.Classification, knn: KnnResult | None) -> ProposalColumns:
