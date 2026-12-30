@@ -175,12 +175,13 @@ class Ledger(World):
     # -- staging --
 
     def decided(self) -> dict[str, dict[str, Any]]:
-        """The rows that are not pending, or whose match the user chose or rebound."""
+        """The rows that are not pending, or whose match the user chose or rebound, but
+        for the skipped ones: ``propose`` makes those pending again."""
         if not self.store.exists():
             return {}
         rows = self.sql(
-            "SELECT * FROM proposals WHERE status != 'pending'"
-            " OR match_source IN ('chosen', 'rebound')"
+            "SELECT * FROM proposals WHERE status != 'skipped'"
+            " AND (status != 'pending' OR match_source IN ('chosen', 'rebound'))"
         )
         return {row["proposal_id"]: row for row in rows}
 
@@ -580,7 +581,7 @@ def test_a_second_run_changes_nothing(world: Ledger) -> None:
         ("approved", "search", "create"),
         ("applied", "search", "create"),
         ("unverified", "search", "queue"),
-        ("skipped", "search", "match_existing"),
+        ("skipped", "search", "create"),  # it returns, and is the earlier line
         ("rejected", "search", "match_existing"),
     ],
 )
@@ -602,7 +603,11 @@ def test_a_second_payment_takes_the_first_one_s_entry_only_where_that_line_gave_
         world.assert_queued("GROCER TWO", UNVERIFIED)
     else:
         world.assert_matched("GROCER TWO", entry)
-    assert world.row("GROCER ONE") == first
+    if status == "skipped":
+        world.assert_matched("GROCER ONE", entry)
+        assert world.row("GROCER ONE")["status"] == "pending"
+    else:
+        assert world.row("GROCER ONE") == first
 
 
 def test_a_create_typed_over_a_match_is_approved_and_gives_the_entry_up(world: Ledger) -> None:

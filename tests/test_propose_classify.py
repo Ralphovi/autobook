@@ -942,8 +942,14 @@ def test_decided_rows_and_chosen_matches_are_left_as_they_are(world: World) -> N
     world.rules(rule("grocer", "GROCER", "Expenses:Fun"))
     world.proposed(files)
     after = world.rows()
+    skipped = memos[statuses.index("skipped")]  # it returns (test_propose_again)
+    assert (after[skipped]["status"], after[skipped]["proposed_account"]) == (
+        "pending",
+        "Expenses:Fun",
+    )
     for memo in memos[:7]:
-        assert after[memo] == before[memo], memo
+        if memo != skipped:
+            assert after[memo] == before[memo], memo
     # The other pending rows are classified, also one with a match the search found, which
     # is searched again: the ledger holds no such entry, so the match goes. No column of a
     # decision is written.
