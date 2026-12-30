@@ -1121,8 +1121,9 @@ def _fits(
     that fit it equally well together. From the best:
 
     0. the line leads back to the approved row's account, and one of the two moves the
-       other's amount: they are the two sides of one transfer, also where a fee is taken out
-       on the way. A line that the gate holds has to lead back with the row's whole amount;
+       other's amount, with opposite signs: they are the two sides of one transfer, also
+       where a fee is taken out on the way. A line that the gate holds has to lead back with
+       the row's whole amount;
     1. the line has the reserved amount, and nothing else books it;
     2. the same of a line that the gate holds.
 
@@ -1139,7 +1140,9 @@ def _fits(
             continue
         row = approved[each.proposal_id]
         sent, whole = back.get(row.source_account), each.amount == line.amount
-        if sent == row.amount_cents or (sent and whole and not held):
+        # Opposite signs: one account's money leaves and the other's arrives.
+        opposite = line.amount * row.amount_cents < 0
+        if opposite and (sent == row.amount_cents or (sent and whole and not held)):
             fit = _SIDES
         elif whole and rank is not None:
             fit = rank
@@ -1335,6 +1338,16 @@ def _pair(
         # A reason of the pairing itself, such as "ambiguous transfer", comes first.
         if paired[proposal_id].queue_reason in (None, correlator._PENDING_TRANSFER)
     }
+    # Without its other side, a side that moves less than the whole transfer would be kept.
+    behind |= {
+        row.proposal_id
+        for row in rows
+        if row.proposal_id in decidable - approved
+        and paired[row.proposal_id].queue_reason == correlator._PENDING_TRANSFER
+        and any(
+            _moves_less(row, other, reserves) for other in rows if other.proposal_id in behind
+        )
+    }
     if behind:
         rows = [replace(r, matched=True) if r.proposal_id in behind else r for r in rows]
         paired = correlator.correlate_transfers(rows, configured, unmapped, store)
@@ -1356,6 +1369,34 @@ def _pair(
                 own, queue_reason=_joined(own.queue_reason, *more)
             )
     return paired
+
+
+def _moves_less(
+    row: correlator.TransferRow,
+    other: correlator.TransferRow,
+    reserves: Mapping[str, Sequence[Reservation]],
+) -> bool:
+    """Whether the two rows are the sides of one transfer, by the pairing's own rule, and
+    ``row`` does not move the other's account by the other's amount, so that only the other
+    can represent both movements."""
+
+    def moved(one: correlator.TransferRow, into: correlator.TransferRow) -> int | None:
+        """What ``one`` moves in the account of ``into``, if that is in its window."""
+        for each in reserves[one.proposal_id]:
+            if (each.counterpart_account, each.currency) == (
+                into.source_account,
+                into.currency,
+            ) and each.window_start <= into.post_date <= each.window_end:
+                return each.amount
+        return None
+
+    amount = moved(row, other)
+    return (
+        amount is not None
+        and amount != other.amount_cents
+        and moved(other, row) is not None
+        and row.amount_cents * other.amount_cents < 0
+    )
 
 
 def _beside(
