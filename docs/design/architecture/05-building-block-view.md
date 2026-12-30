@@ -1599,8 +1599,12 @@ No other row's proposal or match is written, and no decision column (`approved_a
   statements for it: "the source account is not configured". A proposal such a row already
   has is left as it is, since the ledger is read for the configured sources only. (2) The
   source account has more than one currency: "the source account has more than one
-  currency", a trade line included. (3) A trade line is queued by the engine,
-  `no-clearing-account`, as no clearing account can be configured before #127. (4) A row
+  currency", a trade line included. (3) The ledger, as loaded now, does not open the source
+  account on the line's date, or its `open` does not allow the line's currency: "the source
+  account is not open on the line's date", "the source account does not allow the line's
+  currency". Admission checked both, but it does not run again for an admitted statement.
+  (4) A trade line is queued by the engine,
+  `no-clearing-account`, as no clearing account can be configured before #127. (5) A row
   the engine decided posts into another source account, configured or known from staging,
   whose currencies are not exactly the line's: "account has more than one currency", or,
   for one other currency, "account has another currency". An account's currencies are the

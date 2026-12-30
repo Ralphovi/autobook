@@ -34,9 +34,12 @@ applies counts:
 
 1. the source account is not configured;
 2. the source account has more than one currency;
-3. a trade line stays as the engine queued it (no clearing account can be configured
+3. the source account, as the ledger opens it now, cannot take the line: it is not open on
+   the line's date, or its ``open`` does not allow the line's currency. Admission checked
+   both, but the ledger may have changed since;
+4. a trade line stays as the engine queued it (no clearing account can be configured
    yet, #127);
-4. a row the engine decided posts into another source account whose currencies are not
+5. a row the engine decided posts into another source account whose currencies are not
    exactly the line's.
 
 The currencies of an account are those the configuration lists for it together with every
@@ -108,6 +111,8 @@ _NO_RULES: Final = b"version = 1\n"  # a rules file that holds no rule
 _NOT_CONFIGURED: Final = "the source account is not configured"
 _SEVERAL_CURRENCIES: Final = "account has more than one currency"
 _OTHER_CURRENCY: Final = "account has another currency"
+_SOURCE_NOT_OPEN: Final = "the source account is not open on the line's date"
+_SOURCE_CURRENCY: Final = "the source account does not allow the line's currency"
 
 
 class InputError(Exception):
@@ -254,7 +259,7 @@ def disposition_rows(
             result, columns = _classify(lines[proposal_id], inputs, coa, index, not_auto)
             reason = _NOT_CONFIGURED if unmapped else match.queue_reason
             if reason is None:
-                reason = _hold(row, result, currencies)
+                reason = _hold(row, result, currencies, coa)
             if reason is not None:
                 columns = replace(columns, disposition="queue", queue_reason=reason)
             results[proposal_id] = columns
@@ -591,12 +596,16 @@ def _hold(
     row: UnclassifiedProposal,
     result: rules.Classification,
     currencies: Mapping[str, Set[str]],
+    coa: CoaContract,
 ) -> str | None:
     """Why a row of a configured source is queued whatever the engine decided, or None.
     ``currencies`` holds every source account, configured or known from staging."""
     if len(currencies[row.source_account]) > 1:
         # The text `match_existing` gives such a row.
         return correlator._MULTI_CURRENCY_SOURCE
+    unusable = _source_unusable(row, coa)
+    if unusable is not None:
+        return unusable
     # Empty for a row the engine queued, a trade line among them, whose reason stays.
     accounts = [p.account for p in result.postings[1:]]
     if result.account is not None:
@@ -609,3 +618,20 @@ def _hold(
     if any(len(held) > 1 for held in others):
         return _SEVERAL_CURRENCIES
     return _OTHER_CURRENCY if others else None
+
+
+def _source_unusable(row: UnclassifiedProposal, coa: CoaContract) -> str | None:
+    """Why the row's source account, as the ledger opens it now, cannot take its line, or
+    None."""
+    path = tuple(row.source_account.split(":"))
+    held = next((account for account in coa.accounts if account.path == path), None)
+    # Beancount takes postings on both the open and the close date.
+    if (
+        held is None
+        or row.post_date < held.open
+        or (held.close is not None and row.post_date > held.close)
+    ):
+        return _SOURCE_NOT_OPEN
+    if held.currencies and row.currency not in held.currencies:
+        return _SOURCE_CURRENCY
+    return None
