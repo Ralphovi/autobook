@@ -1505,8 +1505,8 @@ decision column (`approved_account`, `approved_splits`, `human_correction`) is w
   has is left as it is, since the ledger is read for the configured sources only. (2) The
   source account has more than one currency: "the source account has more than one
   currency", a trade line included. (3) The ledger, as loaded now, does not open the source
-  account on the line's date, or its `open` does not allow the line's currency: "the source
-  account is not open on the line's date", "the source account does not allow the line's
+  account on the line's date, or its `open` does not declare the line's currency: "the source
+  account is not open on the line's date", "the source account does not declare the line's
   currency". Admission checked both, but it does not run again for an admitted statement.
   (4) A trade line is queued by the engine,
   `no-clearing-account`, as no clearing account can be configured before #127. (5) A row

@@ -1158,8 +1158,13 @@ def test_a_transfer_between_sources_of_one_currency_is_not_held(
         ),
         pytest.param(
             "2020-01-01 open Assets:Checking USD\n",
-            "the source account does not allow the line's currency",
-            id="currency",
+            "the source account does not declare the line's currency",
+            id="other-currency",
+        ),
+        pytest.param(
+            "2020-01-01 open Assets:Checking\n",
+            "the source account does not declare the line's currency",
+            id="no-currency",
         ),
     ],
 )

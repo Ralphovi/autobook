@@ -18,7 +18,7 @@ applies counts:
 1. the source account is not configured;
 2. the source account has more than one currency;
 3. the source account, as the ledger opens it now, cannot take the line: it is not open on
-   the line's date, or its ``open`` does not allow the line's currency. Admission checked
+   the line's date, or its ``open`` does not declare the line's currency. Admission checked
    both, but the ledger may have changed since;
 4. a trade line stays as the engine queued it (no clearing account can be configured
    yet, #127);
@@ -76,7 +76,7 @@ _NOT_CONFIGURED: Final = "the source account is not configured"
 _SEVERAL_CURRENCIES: Final = "account has more than one currency"
 _OTHER_CURRENCY: Final = "account has another currency"
 _SOURCE_NOT_OPEN: Final = "the source account is not open on the line's date"
-_SOURCE_CURRENCY: Final = "the source account does not allow the line's currency"
+_SOURCE_CURRENCY: Final = "the source account does not declare the line's currency"
 
 
 class InputError(Exception):
@@ -283,6 +283,7 @@ def _source_unusable(row: UnclassifiedProposal, coa: CoaContract) -> str | None:
         or (held.close is not None and row.post_date > held.close)
     ):
         return _SOURCE_NOT_OPEN
-    if held.currencies and row.currency not in held.currencies:
+    # As at admission: an `open` that names no currency does not declare the line's.
+    if row.currency not in held.currencies:
         return _SOURCE_CURRENCY
     return None
