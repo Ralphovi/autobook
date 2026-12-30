@@ -1106,6 +1106,24 @@ def test_only_the_row_behind_an_approved_line_is_held(
     assert world.reservations() == []
 
 
+def test_a_side_behind_an_approved_line_releases_no_side_that_moves_less(
+    world: Ledger,
+) -> None:
+    """Only B's split represents both movements, with 1.00 to Assets:Pound. An approved line
+    there holds it, and A's side, which would move B by 100.00 and not by 101.00, still
+    waits."""
+    world.configure(currencies={POUND: ("EUR",)})
+    world.rules(RULES + rule("to", "FROMB", B) + split_rule("parts", "PARTS", POUND, A))
+    world.proposed(world.lines(POUND, ("GROCER ONE", 100, 5), currency="EUR"))
+    world.approve_one("GROCER ONE")
+    world.proposed(
+        world.lines(B, ("PARTS ONE", -10100, 5)), world.lines(A, ("FROMB ONE", 10000, 5))
+    )
+    world.assert_queued("PARTS ONE", PENDING)
+    world.assert_queued("FROMB ONE", PENDING)
+    assert world.reservations() == []
+
+
 @pytest.mark.parametrize(
     ("later", "reason"),
     [
