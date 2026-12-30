@@ -85,10 +85,13 @@ kept edit is told stands beside the hold. The first that applies counts:
 
 1. the source account is not configured;
 2. the source account has more than one currency;
-3. a trade line stays as the engine queued it (no clearing account can be configured
+3. the source account, as the ledger opens it now, cannot take the line: it is not open on
+   the line's date, or its ``open`` does not declare the line's currency. Admission checked
+   both, but the ledger may have changed since;
+4. a trade line stays as the engine queued it (no clearing account can be configured
    yet, #127).
 
-The first two go before ``out_of_scope`` too: such a row stays ``queue``, and the gate's
+The first three go before ``out_of_scope`` too: such a row stays ``queue``, and the gate's
 result, which is stored all the same, bars a create in ``decide``. Only a row that was
 ``out_of_scope`` before its source account left the configuration stays so while the gate
 excludes it. Where neither of them applies, the gate's reason goes before the search's; it
@@ -164,6 +167,10 @@ Existing = Callable[[ExistingRequest], ExistingContract]
 
 _DIGEST_DIGITS: Final = 12
 _NO_RULES: Final = b"version = 1\n"  # a rules file that holds no rule
+
+# Queue reasons of a source account the ledger changed since admission: fixed text.
+_SOURCE_NOT_OPEN: Final = "the source account is not open on the line's date"
+_SOURCE_CURRENCY: Final = "the source account does not declare the line's currency"
 
 # What a row with a kept edit is told of an entry that moves what the user typed and is the
 # match of another line, which nobody has confirmed yet: fixed text. What it is told of an
@@ -451,7 +458,7 @@ def disposition_rows(
         store,
     )
     results = _results(
-        rows, searched, gated, inputs, configured, currencies, taken - edits.keys()
+        rows, searched, gated, inputs, configured, currencies, coa, taken - edits.keys()
     )
     told = edits.keys() - matched
     reasons = _transfer_reasons(
@@ -491,6 +498,7 @@ def _results(
     inputs: Inputs,
     configured: Sequence[str],
     currencies: Mapping[str, Set[str]],
+    coa: CoaContract,
     taken: Set[str],
 ) -> dict[str, ProposalColumns]:
     """What to stage for each row before the pairing and the screen. ``taken`` is
@@ -512,7 +520,7 @@ def _results(
             continue
         results[proposal_id] = _disposed(
             gated(proposal_id),
-            hold=_hold(row, configured, currencies),
+            hold=_hold(row, configured, currencies, coa),
             search_reason=match.queue_reason,
             unconfirmed=proposal_id in searched.unconfirmed,
             found=proposal_id in searched.found,
@@ -1101,8 +1109,9 @@ def _fits(
     that fit it equally well together. From the best:
 
     0. the line leads back to the approved row's account, and one of the two moves the
-       other's amount: they are the two sides of one transfer, also where a fee is taken out
-       on the way. A line that the gate holds has to lead back with the row's whole amount;
+       other's amount, with opposite signs: they are the two sides of one transfer, also
+       where a fee is taken out on the way. A line that the gate holds has to lead back with
+       the row's whole amount;
     1. the line has the reserved amount, and nothing else books it;
     2. the same of a line that the gate holds.
 
@@ -1119,7 +1128,9 @@ def _fits(
             continue
         row = approved[each.proposal_id]
         sent, whole = back.get(row.source_account), each.amount == line.amount
-        if sent == row.amount_cents or (sent and whole and not held):
+        # Opposite signs: one account's money leaves and the other's arrives.
+        opposite = line.amount * row.amount_cents < 0
+        if opposite and (sent == row.amount_cents or (sent and whole and not held)):
             fit = _SIDES
         elif whole and rank is not None:
             fit = rank
@@ -1315,6 +1326,16 @@ def _pair(
         # A reason of the pairing itself, such as "ambiguous transfer", comes first.
         if paired[proposal_id].queue_reason in (None, correlator._PENDING_TRANSFER)
     }
+    # Without its other side, a side that moves less than the whole transfer would be kept.
+    behind |= {
+        row.proposal_id
+        for row in rows
+        if row.proposal_id in decidable - approved
+        and paired[row.proposal_id].queue_reason == correlator._PENDING_TRANSFER
+        and any(
+            _moves_less(row, other, reserves) for other in rows if other.proposal_id in behind
+        )
+    }
     if behind:
         rows = [replace(r, matched=True) if r.proposal_id in behind else r for r in rows]
         paired = correlator.correlate_transfers(rows, configured, unmapped, store)
@@ -1336,6 +1357,34 @@ def _pair(
                 own, queue_reason=_joined(own.queue_reason, *more)
             )
     return paired
+
+
+def _moves_less(
+    row: correlator.TransferRow,
+    other: correlator.TransferRow,
+    reserves: Mapping[str, Sequence[Reservation]],
+) -> bool:
+    """Whether the two rows are the sides of one transfer, by the pairing's own rule, and
+    ``row`` does not move the other's account by the other's amount, so that only the other
+    can represent both movements."""
+
+    def moved(one: correlator.TransferRow, into: correlator.TransferRow) -> int | None:
+        """What ``one`` moves in the account of ``into``, if that is in its window."""
+        for each in reserves[one.proposal_id]:
+            if (each.counterpart_account, each.currency) == (
+                into.source_account,
+                into.currency,
+            ) and each.window_start <= into.post_date <= each.window_end:
+                return each.amount
+        return None
+
+    amount = moved(row, other)
+    return (
+        amount is not None
+        and amount != other.amount_cents
+        and moved(other, row) is not None
+        and row.amount_cents * other.amount_cents < 0
+    )
 
 
 def _beside(
@@ -1520,7 +1569,10 @@ def _columns(result: rules.Classification, knn: KnnResult | None) -> ProposalCol
 
 
 def _hold(
-    row: UnclassifiedProposal, configured: Sequence[str], currencies: Mapping[str, Set[str]]
+    row: UnclassifiedProposal,
+    configured: Sequence[str],
+    currencies: Mapping[str, Set[str]],
+    coa: CoaContract,
 ) -> str | None:
     """Why the row is queued whatever the engine decided, or None. ``currencies`` holds
     every source account, configured or known from staging."""
@@ -1529,4 +1581,16 @@ def _hold(
     if len(currencies[row.source_account]) > 1:
         # The text `match_existing` gives such a row.
         return correlator._MULTI_CURRENCY_SOURCE
+    path = tuple(row.source_account.split(":"))
+    held = next((account for account in coa.accounts if account.path == path), None)
+    # Beancount takes postings on both the open and the close date.
+    if (
+        held is None
+        or row.post_date < held.open
+        or (held.close is not None and row.post_date > held.close)
+    ):
+        return _SOURCE_NOT_OPEN
+    # As at admission: an `open` that names no currency does not declare the line's.
+    if row.currency not in held.currencies:
+        return _SOURCE_CURRENCY
     return None
