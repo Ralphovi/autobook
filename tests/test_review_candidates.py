@@ -206,22 +206,25 @@ class Books(Ledger):
         return result
 
     def accepted(self, text: str) -> str:
-        """``decide`` takes ``text``; what it says."""
+        """``decide`` takes ``text`` and writes nothing to the ledger; what it says."""
         checked = self.checked(text)
+        ledger = self.ledger.read_bytes()
         result = self.decide(text)
         assert result.code == 0, result.err
+        assert self.ledger.read_bytes() == ledger
         assert (checked.code, checked.err) == (0, result.err)
         return result.err
 
     def refused(self, text: str, why: str, code: int = 5) -> None:
-        """``decide`` refuses ``text`` for ``why``, and leaves every table as it was."""
+        """``decide`` refuses ``text`` for ``why``, and leaves every table and the ledger as
+        they were."""
         checked = self.checked(text)
-        before = self.snapshot()
+        before = self.snapshot(), self.ledger.read_bytes()
         result = self.decide(text)
         assert result.code == code, result.err
         assert why in result.err, result.err
         assert (checked.code, checked.err) == (code, result.err)
-        assert self.snapshot() == before
+        assert (self.snapshot(), self.ledger.read_bytes()) == before
 
     # -- the file --
 
@@ -783,7 +786,8 @@ def _ambiguous(world: Books) -> str:
 def test_an_ambiguous_line_takes_no_m(world: Books, narration: str) -> None:
     text = _ambiguous(world)
 
-    assert len(world.under(text, "GROCER ONE")) == 2
+    kinds = [line_id.partition(".")[2][0] for line_id in world.under(text, "GROCER ONE")]
+    assert kinds == ["m", "m"]
     assert world.baseline(text, "GROCER ONE")["offer"] == "no_chosen_match"
     world.refused(world.choose(text, "GROCER ONE", narration), NOT_OFFERED)
 
@@ -1022,6 +1026,12 @@ def test_a_match_whose_entry_no_longer_fits_has_a_comment(world: Books, change: 
     assert (record["offer"], record["held_match"]) == ("no_chosen_match", None)
     world.refused(world.mark(text, "SHOP ONE", "a"), NOT_CONFIRMED)
 
+    world.set("SHOP ONE", proposed_account=FOOD)
+    proposed = world.review()
+    assert shown(proposed)[world.row_id(proposed, "SHOP ONE")] == ("?", FOOD)
+    assert world.baseline(proposed, "SHOP ONE") == record
+    world.refused(world.mark(proposed, "SHOP ONE", "a"), UNSHOWN)
+
 
 # --- 4. what holds a row back without being its match --------------------------------------
 
@@ -1042,12 +1052,15 @@ def test_an_entry_of_another_amount_is_an_e_line_that_a_creates_over(world: Book
     assert cells[:4] == ["-", "2026-01-06", "10,00", "EUR"]
     record = world.baseline(text, "FROMCHECK ONE")
     assert _shown(record, "transfer")[B] == [_autobook_id("A")]
+    (own,) = [s for s in record["shown"]["transfer"] if s["account"] == B.split(":")]
+    assert [entry["count"] for entry in own["entries"]] == [1]
     world.refused(_mark(text, line_id, "m"), CANNOT_MATCH)
 
     world.accepted(world.mark(text, "FROMCHECK ONE", "a"))
 
     assert world.state("FROMCHECK ONE") == ("approved", None, None, A)
     assert world.approvals("FROMCHECK ONE") == {text.split()[2]: CREATE}
+    assert world.baseline(text, "FROMCHECK ONE") == {**record, "approved": CREATE}
 
 
 @pytest.mark.parametrize("claimed", [False, True], ids=["free", "claimed by a line of B"])
@@ -1350,7 +1363,7 @@ def test_an_edited_candidate_line_is_refused(
     line_id = world.line(text, "SHOP ONE", "by hand")
     (line,) = [found for found in text.splitlines() if found.startswith(f"{line_id} ")]
     if old is None:
-        edited = f"{line}\n{line}\n" if new else ""
+        edited = f"{line}\n{line.replace('  -  ', '  u  ')}\n" if new else ""
     else:
         edited = line.replace(old, new) + "\n"
 
@@ -1491,7 +1504,7 @@ def test_a_confirms_an_entry_beside_one_whose_claim_is_unclear(world: Books) -> 
 def test_two_m_on_one_entry_are_refused_and_a_released_claim_is_free(world: Books) -> None:
     world.paid("by hand", M)
     world.spent("SHOP ONE", "SHOP TWO", source=M)
-    text = world.review()
+    text, other = world.review(), world.review()
     one = world.choose(text, "SHOP ONE", "by hand")
     world.refused(world.choose(one, "SHOP TWO", "by hand"), TWO_M)
     world.accepted(one)
@@ -1506,6 +1519,12 @@ def test_two_m_on_one_entry_are_refused_and_a_released_claim_is_free(world: Book
         world.content_hash("by hand"),
         "chosen",
     )
+
+    # Another review from before the match, as written, withdraws it too (C245).
+    world.accepted(other)
+
+    assert world.state("SHOP TWO") == ("pending", None, None, None)
+    assert world.approvals("SHOP TWO") == {}
 
 
 def test_a_create_is_bound_to_what_was_shown_whatever_the_ledger_does_since(
@@ -1535,15 +1554,18 @@ def test_a_lost_match_is_given_up_before_the_row_is_approved(
     number = world.paid("first", M)
     world.paid("second", M)
     world.spent("SHOP ONE", source=M)
+    world.set("SHOP ONE", proposed_account=FUN)
     text = world.review()
     world.accepted(world.choose(text, "SHOP ONE", "first"))
     revision = world.row("SHOP ONE")["revision"]
     _edited(world, number, M)
 
+    world.refused(world.mark(text, "SHOP ONE", "a"), LOST)
     world.refused(world.choose(text, "SHOP ONE", "second"), LOST)
     world.accepted(_without_rows(text) if left_out else text)  # which books nothing
 
     assert world.state("SHOP ONE") == ("pending", None, None, None)
+    assert world.approvals("SHOP ONE") == {}
     assert world.row("SHOP ONE")["revision"] > revision
     world.refused(text, "", code=3)
 
@@ -1686,7 +1708,13 @@ def test_an_offered_match_is_shown_with_how_to_confirm_it(world: Books) -> None:
         f"{OFFERED}{confirms}; a needs an account {EITHER}"
     ]
     # Its posting lines show every movement.
-    assert f"{line_id}.3 " in text
+    lines = [line.split() for line in text.splitlines() if line.startswith(f"{line_id}.")]
+    assert lines == [
+        [f"{line_id}.0", ">", "-10,00", "EUR", A],
+        [f"{line_id}.1", ">", "10,00", "EUR", FOOD],
+        [f"{line_id}.2", ">", "1,00", "GBP", FUN],
+        [f"{line_id}.3", ">", "-1,00", "GBP", NEW],
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1956,8 +1984,10 @@ def test_an_offered_match_is_named_and_no_entry_beside_it(world: Books) -> None:
     confirms = world.m_on(text, "SHOP ONE", "by hand")
     assert world.comments(text, "SHOP ONE") == [f"{OFFERED}{confirms}; a books the line again"]
     world.refused(world.choose(text, "SHOP ONE", "beside"), NOT_OFFERED)
+    record = world.baseline(text, "SHOP ONE")
     world.accepted(world.mark(text, "SHOP ONE", "a"))
     assert world.state("SHOP ONE") == ("approved", None, None, FOOD)
+    assert world.baseline(text, "SHOP ONE") == {**record, "approved": CREATE}
 
 
 def test_postings_that_cancel_out_do_not_make_a_match_an_offered_one(world: Books) -> None:
@@ -2000,12 +2030,16 @@ def test_a_typed_account_creates_over_an_offered_match(world: Books) -> None:
 def test_a_creates_over_an_offered_match_it_did_not_show_as_proposed(world: Books) -> None:
     """G3's exception."""
     text = _offered(world, account=FOOD)
-    assert world.comments(text, "SHOP ONE")[-1].endswith("confirms it; a books the line again")
+    confirms = world.m_on(text, "SHOP ONE", "by hand")
+    assert world.comments(text, "SHOP ONE") == [f"{OFFERED}{confirms}; a books the line again"]
+
+    record = world.baseline(text, "SHOP ONE")
+    assert _shown(record, "exact") == {A: [_autobook_id("A")]}
 
     world.accepted(world.mark(text, "SHOP ONE", "a"))
 
     assert world.state("SHOP ONE") == ("approved", None, None, FOOD)
-    assert _shown(world.baseline(text, "SHOP ONE"), "exact") == {A: [_autobook_id("A")]}
+    assert world.baseline(text, "SHOP ONE") == {**record, "approved": CREATE}
 
 
 def test_a_is_refused_over_a_match_that_is_not_offered(world: Books) -> None:
@@ -2032,6 +2066,7 @@ def test_a_is_refused_over_a_match_that_is_not_offered(world: Books) -> None:
     world.reopen(A, "EUR")
     assert world.accepted(world.mark(text, "SHOP ONE", "a", FUN)) == ""
     assert world.state("SHOP ONE") == ("approved", None, None, FUN)
+    assert world.approvals("SHOP ONE") == {text.split()[2]: CREATE}
 
 
 @pytest.mark.parametrize("cents", ["10.00", "8.00"], ids=["m line", "e line"])
@@ -2128,16 +2163,19 @@ def test_m_confirms_the_entry_of_a_row_the_fx_gate_holds(world: Books) -> None:
     ``a`` is refused, and the comment sends the user to the entry's line."""
     world.rules(rule("shop", "SHOP", M) + "auto = false\n")
     world.spent("SHOP ONE")
-    assert world.row("SHOP ONE")["fx_gate"] != "[]"
+    assert world.row("SHOP ONE")["queue_reason"] == "possible FX leg"
     assert world.baseline(world.review(), "SHOP ONE")["offer"] == "no_chosen_match"
     world.paid("by hand")
     world.propose_again()
     entry = world.content_hash("by hand")
-    assert world.row("SHOP ONE")["match_held"] == 1
+    row = world.row("SHOP ONE")
+    assert (row["match_held"], row["queue_reason"]) == (1, "possible FX leg")
 
     text = world.review()
 
-    assert world.baseline(text, "SHOP ONE")["offer"] == "full"
+    record = world.baseline(text, "SHOP ONE")
+    assert record["offer"] == "full"
+    assert [line["fx_offered"] for line in record["lines"]] == [False]
     confirms = world.m_on(text, "SHOP ONE", "by hand")
     held = f"{HELD}: {confirms}; else mark it s, or leave it at ?"
     assert held in world.comments(text, "SHOP ONE")
@@ -2167,21 +2205,27 @@ def test_a_held_row_is_not_sent_to_m_where_the_entry_has_a_copy(world: Books) ->
 
 
 def test_an_account_that_was_not_searched_keeps_the_edit_and_says_so(world: Books) -> None:
-    world.spent("GROCER ONE", "GROCER TWO")
+    world.write("arrived", f"{B}  10.00 EUR", f"{INCOME}  -10.00 EUR")
+    world.spent("GROCER ONE", "GROCER TWO", "TOSAVE ONE")
     text = world.review()
-    saved = world.mark(world.mark(text, "GROCER ONE", "a", B), "GROCER TWO", "a")
+    assert world.line(text, "TOSAVE ONE", "arrived")  # it was searched in B, not in DEPOSIT
+    typed = {"GROCER ONE": B, "TOSAVE ONE": DEPOSIT}
+    saved = world.mark(text, "GROCER TWO", "a")
+    for memo, account in typed.items():
+        saved = world.mark(saved, memo, "a", account)
 
     said = world.accepted(saved)
 
-    row_id = world.row_id(text, "GROCER ONE")
-    assert said == (
-        f"note: row {row_id}: {KEPT}; the edit changes what is searched for the row, so run"
-        " `autobook propose` and review it again\n"
+    assert sorted(said.splitlines()) == sorted(
+        f"note: row {world.row_id(text, memo)}: {KEPT}; the edit changes what is searched for"
+        " the row, so run `autobook propose` and review it again"
+        for memo in typed
     )
-    row = world.row("GROCER ONE")
-    assert (row["status"], row["approved_account"]) == ("pending", None)
-    assert json.loads(row["human_correction"])["saved"] == B.split(":")
-    assert world.approvals("GROCER ONE") == {}
+    for memo, account in typed.items():
+        row = world.row(memo)
+        assert (row["status"], row["approved_account"]) == ("pending", None)
+        assert json.loads(row["human_correction"])["saved"] == account.split(":")
+        assert world.approvals(memo) == {}
     assert world.state("GROCER TWO") == ("approved", None, None, FOOD)
 
 
@@ -2297,7 +2341,7 @@ def _seen_again(world: Books, copies: int, *, beside: bool = False) -> str:
 @pytest.mark.parametrize("copies", [1, 2], ids=["pre-marked m", "held match"])
 def test_a_match_seen_again_keeps_it_while_the_ledger_fits(world: Books, copies: int) -> None:
     text = _seen_again(world, copies)
-    ((_, cells),) = world.under(text, "SHOP ONE").items()
+    ((line_id, cells),) = world.under(text, "SHOP ONE").items()
     assert cells[0] == ("m" if copies == 1 else "-")
     entry = world.row("SHOP ONE")["matched_entry"]
 
@@ -2305,6 +2349,10 @@ def test_a_match_seen_again_keeps_it_while_the_ledger_fits(world: Books, copies:
 
     assert world.state("SHOP ONE") == ("approved", entry, "chosen", None)
     assert world.approvals("SHOP ONE") == {text.split()[2]: _match(entry)}
+    if copies == 1:  # the `m` cleared gives the match up (C26)
+        world.accepted(_mark(text, line_id, "-"))
+        assert world.state("SHOP ONE") == ("pending", None, None, None)
+        assert world.approvals("SHOP ONE") == {}
 
 
 def test_a_held_match_stands_beside_a_like_entry_another_row_claims(world: Books) -> None:

@@ -2353,6 +2353,8 @@ def test_a_row_whose_result_changed_since_the_review_is_left_as_it_was(
     left = f"row {row_id}: left as it was, {CHANGED}; review it again after"
     assert f"{left} `autobook propose`\n" in result.err
     assert world.row("OVER ONE") == before
+    (review,) = world.sql("SELECT baselines FROM reviews")
+    assert json.loads(review["baselines"])[before["proposal_id"]]["approved"] is None
     assert world.row("GROCER TWO")["status"] == "approved"
 
 
