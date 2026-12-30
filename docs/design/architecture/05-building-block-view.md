@@ -1817,9 +1817,10 @@ add up to zero in one move nothing there.
   queued over one candidate, if that moves more than one currency, whatever its accounts
   (a conversion, a payment abroad), or the gate would hold it: it keeps the search's
   reason if its own postings pass. The entry of such a row stands under it (*Review file*),
-  to confirm with `m` where the row's offer allows that. A
-  row with several candidates is queued as "ambiguous match", which bars no `a`. Nor does
-  an entry that does not move what the user typed for the row (*A kept edit*).
+  to confirm with `m` where the row's offer allows that, as long as `review-file` still
+  finds it. A row with several candidates is queued as "ambiguous match", which bars no
+  `a`. Nor does an entry that does not move what the user typed for the row (*A kept
+  edit*).
 - **The reason of a held row** is the gate's, whatever the search found. Where
   `match_held` is set, the review file says in a comment that an entry may be the line.
   Several candidates set nothing, so their reason follows the gate's: "possible FX leg;
@@ -2018,11 +2019,12 @@ The format is proposal 0005 §12's; every rule of its bytes and lines is the
 header (R8), row IDs (R9), columns and layout (R10), echoed text (R11), the comment lines
 (R12) and errors (R13). The limits are `MAX_FILE_BYTES` and `MAX_LINE_BYTES` in
 `pipeline/review_file.py`, which the parser reads. Where the code differs from it, or does
-what it leaves undecided, its *Open questions* say so (38 to 43, 58), but for two things.
-The renderer takes numbers only for the document hint, and D3 (#41) brings it to the form
-that R12 gives. And the comments about an entry that the specification does not list
-(*Entries under a row*) are written after the `queued:` line's place, but for those of a
-matched entry that an `m` line shows, which take the place of an offered match's.
+what it leaves undecided, its *Open questions* say so (38 to 43, 58, 62 to 65), but for two
+things. The renderer takes numbers only for the document hint, and D3 (#41) brings it to the
+form that the document coming with it gives (R12). And the comments about an entry that the
+specification does not list (*Entries under a row*) are written after the `queued:` line's
+place, but for those of a matched entry that an `m` line shows, which take the place of an
+offered match's.
 
 - **`reviews.gate_results`** is keyed by proposal ID, one list per listed row with one
   object per FX leg the file shows: `{"account": […], "currency": "…", "result": "…"}`;
@@ -2091,9 +2093,11 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
 - A create marked `a` whose source account the ledger has since closed, or whose `open`
   no longer names the row's currency, is queued, not approved: the file cannot change the
   source account, so it refuses nothing.
-- The **FX-leg gate** (*Disposition*) runs on the saved postings of every row marked `a`
-  that is not `applied`, with the chart as loaded now, the configured currencies and those
-  staging holds, and compares with `reviews.gate_results` of the named review:
+- The **FX-leg gate** (*Disposition*) runs on the saved postings of every row that is not
+  `applied` and whose `a` is a create, the reapproval of an `unverified` create included; an
+  `a` that confirms a match books nothing, and the gate does not judge it. It runs with the
+  chart as loaded now, the configured currencies and those staging holds, and compares with
+  `reviews.gate_results` of the named review:
 
   | The row | `decide` |
   | --- | --- |
@@ -2183,8 +2187,14 @@ row.
 
 - It refuses (exit 5) a file that marks `u`: nothing keeps the judgement (R5) yet, which
   the trade screens need (#127). `decide.record` takes typed decisions, without a ledger,
-  and records a rebind.
-- No version gate (#46): `version_tuple` is NULL and nothing is compared.
+  and records a rebind. So the specification's L4, which refuses a `u` on an `unverified`
+  row only on some of its lines, decides no file yet (*Open questions*, question 62).
+- It compares a `create` on an `unverified` row with the destination staging holds, the
+  approved one or else the proposed one, not with the booked one that the specification
+  calls the stored destination (R4): staging holds no booked postings (#38; question 63).
+- No version gate (#46): `version_tuple` is NULL and nothing is compared. The place marked
+  for the gate is before the parse; the specification puts it after (R4, *Order of the
+  checks*; question 65).
 - Some checks against the ledger are not made: no claim is found orphaned.
 - No mark in a review file rejects a row. `autobook resolve --reject`, which rejects the
   rows `resolve` decides together (proposal 0005 section 10.4), is not built (#38).
@@ -2199,7 +2209,8 @@ row.
 - A split the user writes leaves `disposition` and `method` as `propose` wrote them;
   `create_split` and `user_split` (proposal 0005 section 12) need a staging migration,
   since `method` allows neither.
-- The refusal while a batch journal exists (exit 4) comes with the journal (#38).
+- No writer lock is taken, and the refusal while a batch journal exists (exit 4) comes with
+  the journal (#38; question 64).
 
 ### Trial tooling (scenario 1)
 
