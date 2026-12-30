@@ -1518,6 +1518,18 @@ def test_the_entry_of_a_matched_line_says_whether_it_is_the_other_side(
         assert (world.disposed("OVER ONE"), result.err) == (("queue", PENDING), "")
 
 
+def test_a_line_of_the_same_sign_is_not_the_other_side(world: Books) -> None:
+    """The entry of SAVE ONE moves B by the 10.00 of B's approved line, but money arrives in
+    both accounts, so it is no transfer between them, and OVER ONE is the other side."""
+    _approve_back(world, TO_POUND)
+    world.write(
+        "2026-01-02", "by hand", f"{A}  5.00 EUR", f"{B}  10.00 EUR", f"{FOOD}  -15.00 EUR"
+    )
+    result = world.propose(world.statement(("OVER ONE", "-10.00"), ("SAVE ONE", "5.00")))
+    assert world.row("SAVE ONE")["disposition"] == "match_existing"
+    assert (world.disposed("OVER ONE"), result.err) == (("queue", PENDING), "")
+
+
 @pytest.mark.parametrize(
     ("save", "amount", "by_hand", "approved"),
     [

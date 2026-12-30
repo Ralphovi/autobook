@@ -1173,6 +1173,61 @@ def test_a_transfer_between_sources_of_one_currency_is_not_held(
     assert (row["disposition"], row["queue_reason"]) == ("create", None)
 
 
+@pytest.mark.parametrize(
+    ("opened", "reason"),
+    [
+        pytest.param(
+            "2020-01-01 open Assets:Checking EUR\n2026-01-02 close Assets:Checking\n",
+            "the source account is not open on the line's date",
+            id="closed",
+        ),
+        pytest.param(
+            "2026-01-04 open Assets:Checking EUR\n",
+            "the source account is not open on the line's date",
+            id="opened-later",
+        ),
+        pytest.param(
+            "2020-01-01 open Assets:Checking USD\n",
+            "the source account does not declare the line's currency",
+            id="other-currency",
+        ),
+        pytest.param(
+            "2020-01-01 open Assets:Checking\n",
+            "the source account does not declare the line's currency",
+            id="no-currency",
+        ),
+    ],
+)
+def test_a_source_account_the_ledger_changed_since_admission_is_checked_again(
+    world: World, opened: str, reason: str
+) -> None:
+    """The statement is not admitted again, so only classification can see the change. A line
+    on the day the account closes is still good."""
+    files = world.statement(
+        ("GROCER ONE", "-10.00"),
+        ("GROCER TWO", "-11.00"),
+        ("BUNDLE COVER", "-30.00"),
+    )
+    world.proposed(files)
+    before = world.rows()
+    assert {row["queue_reason"] for row in before.values()} == {None}
+
+    line = "2020-01-01 open Assets:Checking EUR\n"
+    world.ledger.write_text(ACCOUNTS.replace(line, opened), encoding="utf-8")
+    world.proposed(files)
+    held = world.rows()
+    good = {"GROCER ONE", "GROCER TWO"} if "close" in opened else set()
+    for memo, row in held.items():
+        expected = ("create", None) if memo in good else ("queue", reason)
+        assert (row["disposition"], row["queue_reason"]) == expected
+        assert row["proposed_account"] == before[memo]["proposed_account"]
+        assert row["proposed_splits"] == before[memo]["proposed_splits"]
+
+    world.write_ledger()
+    world.proposed(files)
+    assert {row["queue_reason"] for row in world.rows().values()} == {None}
+
+
 # --- 10. a source that left the configuration ---------------------------------------------
 
 
