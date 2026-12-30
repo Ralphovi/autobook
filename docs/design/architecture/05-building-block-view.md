@@ -119,7 +119,7 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
   refused.
 - `existing` is `{"contract", "version", "root_names", "files", "errors", "ids",
   "candidates", "screen", "settlement", "bookmarks", "invalid_bookmarks"}`,
-  version 3. It answers a typed request
+  version 4. It answers a typed request
   the pipeline builds: **searches** `(account, currency, amount_cents, date_from,
   date_to)`, one per searched leg, **screen windows** `(account, currency, sign,
   date_from, date_to)`, the **clearing accounts** (active and retired), the
@@ -130,17 +130,19 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
   account's own movement, `"debit"` out of it (negative) or `"credit"` into it
   (positive). A request's currency is a currency name as a ledger file spells it,
   and its account components contain no `:`, since the reader joins them with
-  one. Version 1 had no `settlement` section and no trade-evidence flag, and
-  version 2 no bookmarks; both are refused.
+  one. Version 1 had no `settlement` section and no trade-evidence flag,
+  version 2 no bookmarks, and version 3 neither the content hash of an entry in
+  `ids`, nor the date of an occurrence, nor the `loaded_*` fields of a bookmark;
+  all are refused.
   - `ids`, `candidates`, `screen` and `settlement` list transactions only,
     whatever their flag, including those a user's plugin adds. The loader's
     padding transactions are in none: each has the file and line of a `pad`
     directive.
   - `ids` lists every transaction with a valid `autobook-id` (`autobook_id`,
-    `file`, `line`, the ledger-wide `count`, `entry`). `file` and `line` are
-    where the load puts the entry. One a plugin adds has the position the plugin
-    gave it, such as line `-1`, or `null` where it gave none; it is listed all
-    the same.
+    `file`, `line`, the ledger-wide `count`, its `content_hash`, `entry`). `file`
+    and `line` are where the load puts the entry. One a plugin adds has the
+    position the plugin gave it, such as line `-1`, or `null` where it gave none;
+    it is listed all the same.
   - `candidates` has one `{"search", "candidates"}` per search. A candidate is
     any transaction whose net movement in that account and currency equals the
     amount and that is dated in the window, claims not considered. It has
@@ -148,7 +150,7 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
     `review_fingerprint` (the same value), `entry`, `net_movements` (account,
     currency and amount for every account the entry has a posting in) and
     `trade_evidence`. Parsing refuses a claim key that is an ID unless `ids`
-    lists the candidate's entry under it.
+    lists the candidate's entry under it, with the same content hash.
   - `trade_evidence` is a boolean: a cash line may not take the entry (proposal
     0005 §18.1). It is true if any of these holds: the entry moves a clearing
     account; it has three or more postings that move something, and one of them
@@ -166,8 +168,11 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
     move the account.
   - `screen` has one `{"window", "occurrences"}` per screen window: each
     transaction with a valid `autobook-id` and a non-zero net movement of that
-    sign in the window, at any amount, as `autobook_id`, `review_fingerprint`
-    and `count`. A copied entry appears once per copy.
+    sign in the window, at any amount, as `autobook_id`, `review_fingerprint`,
+    `count` and `date`. A copied entry appears once per copy, with that copy's
+    date. Parsing refuses any list but the one that `ids` gives: each of its
+    entries that the window holds, once, in the order of `ids`, with that
+    entry's ID, content hash, count and date.
   - `bookmarks` and `invalid_bookmarks` come from the `custom
     "autobook-reconciled"` directives of every loaded file (proposal 0005
     §11.3), whatever the request asks. A directive is **valid** if its values
@@ -182,13 +187,42 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
     directive with the latest date: `account`, `currency`, `through_date` (the
     directive's date), `bank_balance_cents` and `ledger_balance_cents` (signed),
     `in_transit` (the identities as written, empty without the metadata),
-    `statement_sha256`, `file` and `line` (as in `ids`). Valid directives on one
+    `statement_sha256`, `file` and `line` (as in `ids`), and the two `loaded_*`
+    fields below. Valid directives on one
     date are the same if both balances, the set of identities and the checksum
     agree; position and other metadata are ignored. Copies are one bookmark, at
     the first `(file, line)`, with the file compared as its path string and a
     directive without one last. Two or more that differ are a tie: none of the
     directives on that date counts, and the next earlier date is judged the same
     way.
+  - A bookmark's `loaded_*` fields are what the load holds, not what the
+    directive says. The reconciled period is judged by them (*Correlator*,
+    section 5.2).
+    - `loaded_balance_cents` is the signed balance of the account and currency
+      at the end of `through_date`: every transaction up to that day, the
+      loader's padding included, posting to the account itself, not to one
+      below it.
+    - `loaded_in_transit` has one `{"identity", "count", "moved_cents"}` for
+      each identity of `in_transit`, each once, in its order. `count` is how
+      many transactions carry the identity, as their `autobook-id` or as their
+      content hash, which an entry keeps when it gains an ID; the padding
+      transactions carry none. An entry that cannot be hashed, as one with an
+      unbooked cost, carries no content hash. `moved_cents` is what those
+      entries move in the account and currency, summed; an entry that two of
+      the identities name is summed under the first only.
+    - `loaded_balance_cents` or `moved_cents` is `null` where the number cannot
+      be given exactly in whole cents: a sum that needs more than 100 digits, a
+      part of a cent, or a posting to the account without a finite number.
+      None of these fails the request.
+    - Parsing also takes an empty `loaded_in_transit`, which says nothing of
+      the entries in transit, and refuses any other list that does not name
+      each identity of `in_transit` once, in its order. It refuses what the
+      entries listed in the document contradict: a `count` that is not the
+      number of entries in `ids` with that `autobook-id`, or that is below the
+      number listed with that content hash, and a `moved_cents` other than what
+      the entries move, unless it is `null`. One listed entry shows that for
+      every entry with its content hash. `loaded_balance_cents` cannot be
+      checked, since the document does not list every entry.
   - `invalid_bookmarks` lists every invalid directive and every directive of
     such a tie as `file`, `line` and `reason`, ordered by file and line.
     `reason` is one of `not an account and an amount`, `not a statement
@@ -201,7 +235,8 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
     the bookmark is superseded and not listed.
   - The reader only reports bookmarks: no search, screen window or settlement
     window is narrowed by them, which is the pipeline's step (built for the
-    `match_existing` search only: *Correlator*, section 5.2).
+    `match_existing` search and the screen of creates: *Correlator*, section
+    5.2).
   - An `entry` has every field the content hash covers: `date`, `flag`, `payee`,
     `narration`, `tags`, `links` and `postings` (`account`, `flag`, `units`,
     `cost`, `price`). The entry's `flag`, `payee` and `narration` are `null` where
@@ -212,7 +247,8 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
     of its postings and net movements are as the load gives them, each part any
     non-empty text: a plugin can post in a currency no ledger file could spell,
     such as `eur`. A posting **moves** its account only if its units are not
-    zero.
+    zero. Entries have the same content hash if they are alike, and only then:
+    parsing refuses a document that shows otherwise, but computes no hash again.
   - A posting a plugin adds with an unbooked cost (a `CostSpec`; Beancount books
     every cost a ledger file writes before any plugin runs) has no form in the
     contract or in the content hash. The reader refuses a request that would
@@ -241,7 +277,7 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
 |----------|-----------|---------|-------|
 | `corpus` | ledger package → pipeline | One row per historical transaction with exactly two postings, one of them in a configured source account, both in the same currency, neither with a cost or a price, and none in a commodity the ledger declares as a security (proposal 0005 §4.4; the wire format is unchanged, only eligibility): `(raw memo, amount_cents, sign, source_account, destination_account, post_date)`, every one with provenance `observed`. `corrected` rows never come from the ledger; the pipeline adds them from staging. | Implemented, version 1, unchanged; read from the ledger since B0 |
 | `coa` | ledger package → pipeline | The live account list. Per account: the path (a component list); the root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, whatever the ledger's root names are); the date of its `open` directive; the date of its `close` directive, or null; the currencies its `open` directive allows (empty means any). | Implemented, version 2 (B0) |
-| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its claim key (the `autobook-id` if it has one, else the content hash), its **content hash** and its review fingerprint (what approvals bind to, proposal 0005 §18.1), claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search; for every settlement account also its settlement-window evidence: every entry in the window moving that account, trade evidence or ordinary, at any amount, claim-blind, independent of the exact-match filter (proposal 0005 §18.1). The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1).  Also, per source account and per searched destination leg into one of the user's accounts (unimported ones included), the raw, claim-blind movements for §7's amount-independent transfer screen in each line's window, in that account's own sign and currency, as a list of occurrences (each with its `autobook-id`, fingerprint and the ID's ledger-wide count; proposal 0005 §4.4). Per statement account and currency, the bookmark, and every `autobook-reconciled` directive that does not count, with the reason (proposal 0005 §11.3).| Version 3 implemented: IDs, candidates with their trade-evidence flag, screen, settlement-window evidence, bookmarks and invalid bookmarks, root names, files and errors |
+| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its claim key (the `autobook-id` if it has one, else the content hash), its **content hash** and its review fingerprint (what approvals bind to, proposal 0005 §18.1), claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search; for every settlement account also its settlement-window evidence: every entry in the window moving that account, trade evidence or ordinary, at any amount, claim-blind, independent of the exact-match filter (proposal 0005 §18.1). The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1).  Also, per source account and per searched destination leg into one of the user's accounts (unimported ones included), the raw, claim-blind movements for §7's amount-independent transfer screen in each line's window, in that account's own sign and currency, as a list of occurrences (each with its `autobook-id`, fingerprint, date and the ID's ledger-wide count; proposal 0005 §4.4). Per statement account and currency, the bookmark, with what the load holds of its reconciled period, and every `autobook-reconciled` directive that does not count, with the reason (proposal 0005 §11.3).| Version 4 implemented: IDs, candidates with their trade-evidence flag, screen, settlement-window evidence, bookmarks and invalid bookmarks, root names, files and errors |
 | `apply-in` | pipeline → ledger package | Approved rows: `proposal_id`, disposition, source and destination accounts (or split specification), `amount_cents`, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided and its canonical identity; and every check input apply, read-back and recovery need, all journaled: approval baselines, FX gate inputs and results, the clearing-account registry, the claims and claim fingerprints the screens rely on, the holds in force and the closing-balance inputs (proposal 0005 §4.4, which points to the `apply-in` specification for the field-by-field list). | Designed, not implemented |
 | `positions` (S2) | ledger package → pipeline | Per investment account and commodity: units on a date, lots with cost and date, the booking method, each commodity's ISIN and any declared `ofx-secid:`. With S2, `apply-in` also carries units, commodity, cost or price and the lots reduced (proposal 0005 §4.4, §18). | Planned with S2 |
 | `apply-out` | ledger package → pipeline | Per row `{proposal_id, entry, status}`, where `applied` is reported only after the read-back and every assertion have passed; per batch the assertion results. | Designed, not implemented |
@@ -932,10 +968,26 @@ the row's source account and in each other account of the user's that the row po
 for entries Autobook created from another account's line that move it the same way, in the
 same currency, within ±5 days, at any amount. An entry whose `autobook-id` names no
 row in staging counts too, as its origin is unknown. Until #217 settles it, that includes
-the account's own entries whose rows left staging with a completed statement. Only a
-validated claim of that account and currency hides an entry (§8.2). One found queues the
-row ("transfer amounts disagree"), or, where an `unverified` row claims it, with that hard
-hold, which the result marks. Every screened row carries what was found per account,
+the account's own entries whose rows left staging with a completed statement.
+
+Two things leave such an entry out: a validated claim of the searched account and currency
+(§8.2), and the bookmark of that account and currency (the `apply-in` specification,
+*Searches and screens*). A line of the account has accounted for an entry dated on or
+before the bookmark, so the entry does not wait for another, unless the bookmark names it
+as in transit, by its `autobook-id` or its content hash, or the reconciled period has
+changed. The period is unchanged only if the ledger's balance at the end of the
+bookmark's date is the one it records, each identity in transit is on exactly one entry,
+that balance less what these entries move is the bank's, and staging holds no line of the
+account and currency, dated up to that day, that is not `applied`. The reader reports the
+ledger's facts (section 5.1) and staging the earliest line that is not applied
+(`Store.first_unapplied`); the screen applies the rule. Without a valid bookmark, or where
+a fact is missing, the entry counts: an entry left out wrongly books a transfer twice, one
+counted wrongly only queues a row. A destination account is judged by its own bookmark,
+never by the source's.
+
+One found queues the row ("transfer amounts disagree"). An entry an `unverified` row
+claims is found whatever its date and claims, and queues the row with that hard hold,
+which the result marks (§8.2). Every screened row carries what was found per account,
 nothing included. The pairing's decisions and reservations stay as they are. Refusing an
 approval over a held entry is not built (#299, #38).
 
