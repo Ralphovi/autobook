@@ -50,10 +50,13 @@ applies counts:
 
 1. the source account is not configured;
 2. the source account has more than one currency;
-3. a trade line stays as the engine queued it (no clearing account can be configured
+3. the source account, as the ledger opens it now, cannot take the line: it is not open on
+   the line's date, or its ``open`` does not declare the line's currency. Admission checked
+   both, but the ledger may have changed since;
+4. a trade line stays as the engine queued it (no clearing account can be configured
    yet, #127).
 
-The first two go before ``out_of_scope`` too: such a row stays ``queue``, and the gate's
+The first three go before ``out_of_scope`` too: such a row stays ``queue``, and the gate's
 result, which is stored all the same, bars a create in ``decide``. Only a row that was
 ``out_of_scope`` before its source account left the configuration stays so while the gate
 excludes it. Where neither of them applies, the gate's reason goes before the search's; it
@@ -132,6 +135,10 @@ _NO_RULES: Final = b"version = 1\n"  # a rules file that holds no rule
 
 # Queue reason of a row whose one candidate the FX-leg gate kept from matching: fixed text.
 _UNCONFIRMED: Final = "an entry already in the ledger needs your confirmation"
+
+# Queue reasons of a source account the ledger changed since admission: fixed text.
+_SOURCE_NOT_OPEN: Final = "the source account is not open on the line's date"
+_SOURCE_CURRENCY: Final = "the source account does not declare the line's currency"
 
 # A row's destination postings: each account path and its cents, with the ledger's sign.
 _Postings = tuple[tuple[tuple[str, ...], int], ...]
@@ -360,7 +367,7 @@ def disposition_rows(
         currencies,
         store,
     )
-    results = _results(rows, searched, gated, inputs, configured, currencies, taken)
+    results = _results(rows, searched, gated, inputs, configured, currencies, coa, taken)
 
     transfers = _transfer_rows(records, results, held, gate_held, taken, currencies)
     paired = _pair(transfers, configured, currencies, store)
@@ -388,6 +395,7 @@ def _results(
     inputs: Inputs,
     configured: Sequence[str],
     currencies: Mapping[str, Set[str]],
+    coa: CoaContract,
     taken: Set[str],
 ) -> dict[str, ProposalColumns]:
     """What to stage for each row before the pairing and the screen. ``taken`` is
@@ -408,7 +416,7 @@ def _results(
             continue
         results[proposal_id] = _disposed(
             gated(proposal_id),
-            hold=_hold(row, configured, currencies),
+            hold=_hold(row, configured, currencies, coa),
             search_reason=match.queue_reason,
             unconfirmed=proposal_id in searched.unconfirmed,
             found=proposal_id in searched.found,
@@ -1104,7 +1112,10 @@ def _columns(result: rules.Classification, knn: KnnResult | None) -> ProposalCol
 
 
 def _hold(
-    row: UnclassifiedProposal, configured: Sequence[str], currencies: Mapping[str, Set[str]]
+    row: UnclassifiedProposal,
+    configured: Sequence[str],
+    currencies: Mapping[str, Set[str]],
+    coa: CoaContract,
 ) -> str | None:
     """Why the row is queued whatever the engine decided, or None. ``currencies`` holds
     every source account, configured or known from staging."""
@@ -1113,4 +1124,16 @@ def _hold(
     if len(currencies[row.source_account]) > 1:
         # The text `match_existing` gives such a row.
         return correlator._MULTI_CURRENCY_SOURCE
+    path = tuple(row.source_account.split(":"))
+    held = next((account for account in coa.accounts if account.path == path), None)
+    # Beancount takes postings on both the open and the close date.
+    if (
+        held is None
+        or row.post_date < held.open
+        or (held.close is not None and row.post_date > held.close)
+    ):
+        return _SOURCE_NOT_OPEN
+    # As at admission: an `open` that names no currency does not declare the line's.
+    if row.currency not in held.currencies:
+        return _SOURCE_CURRENCY
     return None
