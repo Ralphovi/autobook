@@ -1930,7 +1930,7 @@ The format is proposal 0005 §12's; every rule of its bytes and lines is the
 header (R8), row IDs (R9), columns and layout (R10), echoed text (R11), the comment lines
 (R12) and errors (R13). The limits are `MAX_FILE_BYTES` and `MAX_LINE_BYTES` in
 `pipeline/review_file.py`, which the parser reads. Where the code differs from it, or does
-what it leaves undecided, its *Open questions* say so (38 to 43), but for two things.
+what it leaves undecided, its *Open questions* say so (38 to 43, 58), but for two things.
 The renderer takes numbers only for the document hint, and D3 (#41) brings it to the form
 that R12 gives. And the comment on a matched row, written after the `queued:` line's place,
 is not one the specification lists: it is interim until #299 shows the candidate line.
