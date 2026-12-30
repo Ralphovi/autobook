@@ -1831,7 +1831,7 @@ The format is proposal 0005 §12's; every rule of its bytes and lines is the
 header (R8), row IDs (R9), columns and layout (R10), echoed text (R11), the comment lines
 (R12) and errors (R13). The limits are `MAX_FILE_BYTES` and `MAX_LINE_BYTES` in
 `pipeline/review_file.py`, which the parser reads. Where the code differs from it, or does
-what it leaves undecided, its *Open questions* say so (37 to 43, 50), but for two things.
+what it leaves undecided, its *Open questions* say so (37 to 43), but for two things.
 The renderer takes numbers only for the document hint, and D3 (#41) brings it to the form
 that R12 gives. And the comment on a matched row, written after the `queued:` line's place,
 is not one the specification lists: it is interim until #299 shows the candidate line.
@@ -1895,8 +1895,9 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
   non-zero amount in whole cents in the row's currency, to an account of the chart that
   is neither the source account nor under Equity, summing to exactly minus the source
   posting in integer cents. Only a row offered `full` or `no_chosen_match` that is no
-  trade line may have one, and never with a match. `a` records its parts in
-  `approved_splits`.
+  trade line may have one, and never with a match. A row the FX-leg gate only queued is no
+  exception (proposal 0005 section 12): the gate checks its saved parts (below). `a`
+  records the parts of an approved split in `approved_splits`.
 - A create marked `a` whose source account the ledger has since closed, or whose `open`
   no longer names the row's currency, is queued, not approved: the file cannot change the
   source account, so it refuses nothing.
@@ -1941,6 +1942,11 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
   from staging shows one yet (#299), and the approved candidate set (R3) and the
   judgement (R5) that `reviews.baselines` would hold are not written.
   `decide.record` takes typed decisions and records a match or a rebind.
+- No review written from staging has the offer `fx_confirmation` either, which needs a
+  candidate (#299). So a row that is FX-gated only for a candidate's own ground (proposal
+  0005 section 12) is offered `no_chosen_match`. With one candidate, `match_held` refuses
+  its `a`. With several ("ambiguous match"), a split the user writes on it can be
+  approved.
 - No version gate (#46): `version_tuple` is NULL and nothing is compared.
 - The checks that need the ledger's entries are not made: no claim is found orphaned, a
   match's entry is not looked up (G2 checks the claims in staging only), and rejecting an

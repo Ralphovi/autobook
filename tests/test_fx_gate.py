@@ -21,13 +21,14 @@ import datetime
 import json
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.test_decide import _candidate, _screen, _typed_row
 from tests.test_propose_classify import (
     KNN,
     MULTI_REASON,
@@ -201,15 +202,96 @@ class Books(World):
 
     def write_split(self, text: str, memo: str, *parts: tuple[str, str]) -> str:
         """``text`` with a split of the user's own under the row of ``memo``: the source
-        posting and ``parts``, each an amount and its account."""
+        posting and ``parts``, each an amount and its account, in place of any posting
+        lines the row showed. Candidate lines stay."""
         row_id = self.id_of(memo, text)
-        lines = self.mark(text, memo, "a", "(split)").split("\n")
+        shown_postings = re.compile(rf"{row_id}\.[0-9]+ ")
+        lines = [
+            line
+            for line in self.mark(text, memo, "a", "(split)").split("\n")
+            if not shown_postings.match(line)
+        ]
         at = next(i for i, line in enumerate(lines) if line.split(" ", 1)[0] == row_id)
         lines[at + 1 : at + 1] = [
             f"{row_id}.{n} > {amount} EUR {account}"
             for n, (amount, account) in enumerate((("-10,00", A), *parts))
         ]
         return "\n".join(lines)
+
+    def recorded_review(self, memo: str, **fields: Any) -> str:
+        """The file the renderer writes for the staged row of ``memo``, with the legs the
+        gate stored and ``fields``, its review recorded: what ``review-file`` cannot show
+        yet (#299), such as a candidate line."""
+        from autobook import staging  # noqa: PLC0415 - see the module docstring
+        from autobook.pipeline import review_file  # noqa: PLC0415
+
+        row = self.row(memo)
+        review = review_file.write_review_file(
+            staging.new_ulid(),
+            [
+                _typed_row(
+                    row["proposal_id"],
+                    date=datetime.date.fromisoformat(row["post_date"]),
+                    amount=row["amount"],
+                    source_account=row["source_account"],
+                    description=row["name"],
+                    destination=row["proposed_account"],
+                    splits=tuple(
+                        review_file.Posting(account, cents, row["currency"])
+                        for account, cents in (
+                            self.splits(memo) if row["proposed_splits"] else ()
+                        )
+                    ),
+                    queue_reason=row["queue_reason"],
+                    fx_legs=tuple(review_file.FxLeg(*leg) for leg in self.legs(memo)),
+                    **fields,
+                )
+            ],
+        )
+        shown_at = {
+            proposal: {"row_id": row_id, "revision": row["revision"]}
+            for proposal, row_id in review.row_ids.items()
+        }
+        store = staging.open_store()
+        try:
+            with store.transaction():
+                store.record_review(
+                    review.review_id, shown_at, review.gate_results, review.baselines
+                )
+        finally:
+            store.close()
+        return review.text
+
+    def recorded_offer(self) -> str:
+        """The offer the one recorded review holds for its one row."""
+        (review,) = self.sql("SELECT baselines FROM reviews")
+        (baseline,) = json.loads(review["baselines"]).values()
+        return str(baseline["offer"])
+
+    def parsed(self, memo: str, text: str) -> Any:
+        """The parser's decision on the row of ``memo``, over staging and the ledger as they
+        are: ``decide`` records no file with a candidate line yet (#299)."""
+        from autobook import staging  # noqa: PLC0415 - see the module docstring
+        from autobook.book import reader  # noqa: PLC0415
+        from autobook.pipeline import decide, review_parser  # noqa: PLC0415
+
+        coa = reader.read(self.ledger, [("Assets", "Checking")]).coa()
+        data = text.encode()
+        store = staging.open_store()
+        try:
+            with store.transaction():
+                facts = decide.load_facts(
+                    store, review_parser.read_review_id(data), coa, {M: ("EUR", "GBP")}
+                )
+        finally:
+            store.close()
+        proposal = self.row(memo)["proposal_id"]
+        (found,) = [
+            decision
+            for decision in review_parser.parse_review_file(data, facts)
+            if decision.proposal_id == proposal
+        ]
+        return found
 
     def refused(self, text: str) -> Result:
         """``decide`` refuses the file and records nothing."""
@@ -2030,6 +2112,198 @@ def test_a_split_the_user_writes_is_gated_too(world: Books) -> None:
         FOOD.split(":"),
         LOOSE.split(":"),
     ]
+
+
+# --- a split the user writes on a row the gate queued (proposal 0005 section 12) ---------
+
+
+PARTS = (("6,00", FOOD), ("4,00", FEES))
+
+
+def _possible_fx_leg(world: Books, searched: str = "") -> str:
+    """The memo of a row queued because a rule that only proposes names M, a source with
+    EUR and GBP statements whose `open` allows both, so that only the gate holds it.
+    ``searched``: what the search of the ledger adds to the reason."""
+    world.rules(rule("over", "OVER", M) + "auto = false\n" + rule("grocer", "GROCER", FOOD))
+    world.proposed(world.statement(("OVER ONE", "-10.00"), ("GROCER TWO", "-7.00")))
+    assert world.disposed("OVER ONE") == ("queue", POSSIBLE + searched)
+    assert world.legs("OVER ONE") == [(M, "EUR", TWO)]
+    assert world.row("OVER ONE")["proposed_account"] == M
+    return "OVER ONE"
+
+
+def _unknown_currency(world: Books, searched: str = "") -> str:
+    """The memo of a row queued because its rule names LOOSE, whose currency is unknown."""
+    world.rules(rule("over", "OVER", LOOSE) + rule("grocer", "GROCER", FOOD))
+    world.proposed(world.statement(("OVER ONE", "-10.00"), ("GROCER TWO", "-7.00")))
+    assert world.disposed("OVER ONE") == ("queue", UNKNOWN + searched)
+    assert world.legs("OVER ONE") == [(LOOSE, "EUR", UNKNOWN)]
+    return "OVER ONE"
+
+
+ON_A_QUEUED_ROW = pytest.mark.parametrize(
+    "queued",
+    [
+        pytest.param(_possible_fx_leg, id="possible"),
+        pytest.param(_unknown_currency, id="unknown"),
+    ],
+)
+
+
+def _cents(*parts: tuple[str, str]) -> list[dict[str, Any]]:
+    return [
+        {"account": account.split(":"), "amount_cents": int(amount.replace(",", ""))}
+        for amount, account in parts
+    ]
+
+
+def _beside_a_candidate(world: Books, memo: str, **fields: Any) -> str:
+    """The file that shows the row of ``memo`` with one candidate, an entry into M: section
+    7 offers it for its own postings, whatever the row's are."""
+    candidate = _candidate(
+        "a1b2c3d4e5f6",
+        date=datetime.date(2026, 1, 2),
+        amount=-1000,
+        account=M,
+        fx_offered=True,
+    )
+    text = world.recorded_review(
+        memo, candidates=(candidate,), screens=(_screen(candidate),), **fields
+    )
+    assert f".{candidate.id} " in text
+    return text
+
+
+def _creates_the_parts(decision: Any) -> None:
+    """The parser took the file for a create of :data:`PARTS`."""
+    assert (decision.kind, decision.destination) == ("create", None)
+    saved = [{"account": list(p.account), "amount_cents": p.amount} for p in decision.splits]
+    assert saved == _cents(*PARTS)
+
+
+@ON_A_QUEUED_ROW
+def test_a_split_written_on_a_row_the_gate_queued_is_approved(
+    world: Books, queued: Callable[[Books], str]
+) -> None:
+    """No search is on record (R3), and the gate holds none of the saved parts."""
+    memo = queued(world)
+    text = world.recorded_review(memo, fx_ground=queued is _possible_fx_leg)
+    assert [r["baselines"] for r in world.sql("SELECT baselines FROM reviews")] == ["{}"]
+
+    world.recorded(world.write_split(text, memo, *PARTS))
+
+    row = world.row(memo)
+    assert (row["status"], row["approved_account"]) == ("approved", None)
+    assert json.loads(row["approved_splits"]) == _cents(*PARTS)
+
+
+@ON_A_QUEUED_ROW
+def test_a_part_into_an_account_of_two_currencies_refuses_the_file(
+    world: Books, queued: Callable[[Books], str]
+) -> None:
+    """On the possible FX leg, M is the account the gate named."""
+    memo = queued(world)
+    text = world.mark(world.review(), "GROCER TWO", "a")
+    saved = world.write_split(text, memo, ("6,00", FOOD), ("4,00", M))
+
+    refused = world.refused(saved)
+
+    row_id = world.id_of(memo, saved)
+    (number,) = [
+        n for n, line in enumerate(saved.split("\n"), 1) if line.split(" ", 1)[0] == row_id
+    ]
+    assert f"review file line {number}: {EXCLUDED}; nothing was recorded" in refused.err
+
+
+def test_a_part_of_unknown_currency_on_a_possible_fx_leg_approves_nothing(
+    world: Books,
+) -> None:
+    memo = _possible_fx_leg(world)
+    parts = (("6,00", FOOD), ("4,00", LOOSE))
+    text = world.mark(world.review(), "GROCER TWO", "a")
+
+    result = world.recorded(world.write_split(text, memo, *parts))
+
+    assert "not approved, its edit is kept" in result.err
+    row = world.row(memo)
+    assert row["status"] == "pending"
+    assert (row["approved_account"], row["approved_splits"]) == (None, None)
+    assert json.loads(row["human_correction"])["saved"] == _cents(*parts)
+    assert world.row("GROCER TWO")["status"] == "approved"
+
+
+def test_a_split_written_beside_a_shown_candidate_is_kept_and_not_approved(
+    world: Books,
+) -> None:
+    """R3, *A destination typed over*: the search in M falls away. The candidate has a
+    ground of its own, which does not make a possible FX leg an FX-gated row."""
+    memo = _possible_fx_leg(world)
+    text = _beside_a_candidate(world, memo, fx_ground=True)
+    assert world.recorded_offer() == "full"
+    unedited = world.parsed(memo, text)
+    assert (unedited.kind, unedited.typed_over) == ("keep", False)
+
+    decision = world.parsed(memo, world.write_split(text, memo, *PARTS))
+
+    _creates_the_parts(decision)
+    assert decision.searches_changed
+    assert (decision.approval, decision.approved_set) == (None, None)
+
+
+@pytest.mark.parametrize("offer", ["no_create", "fx_confirmation"])
+def test_an_fx_gated_row_takes_no_split_of_the_users(world: Books, offer: str) -> None:
+    """The two kinds of proposal 0005 section 12. The second row is also queued for its
+    unknown currency, but takes `m` only because of the candidate."""
+    excluded = offer == "no_create"
+    world.rules(rule("over", "OVER", M if excluded else LOOSE))
+    world.proposed(world.statement(("OVER ONE", "-10.00")))
+    expected = ("out_of_scope", None) if excluded else ("queue", UNKNOWN)
+    assert world.disposed("OVER ONE") == expected
+    text = _beside_a_candidate(world, "OVER ONE", out_of_scope=excluded)
+    assert world.recorded_offer() == offer
+    assert world.parsed("OVER ONE", text).kind == "keep"
+
+    refused = world.refused(world.write_split(text, "OVER ONE", *PARTS))
+
+    assert "the review did not offer a split on this row" in refused.err
+
+
+@pytest.mark.parametrize("ground", ["trade_queued", "deferring_evidence"])
+def test_a_row_with_another_ground_for_a_match_takes_a_split(world: Books, ground: str) -> None:
+    """The `fx_confirmation` row above, but queued by the trade screens too: the candidate
+    is not its only ground for `m`, so it is not FX-gated."""
+    memo = _unknown_currency(world)
+    text = _beside_a_candidate(world, memo, **{ground: True})
+    assert world.recorded_offer() == "full"
+
+    _creates_the_parts(world.parsed(memo, world.write_split(text, memo, *PARTS)))
+
+
+def test_a_split_on_a_row_that_waits_for_its_entry_is_refused(world: Books) -> None:
+    """The entry bars the `a`, not the split: no review shows its candidate line (#299)."""
+    world.book("2026-01-02", "by hand", M)
+    memo = _possible_fx_leg(world)
+    assert world.row(memo)["match_held"] == 1
+    saved = world.write_split(world.review(), memo, *PARTS)
+    assert TO_CONFIRM in world.refused(saved).err
+    world.recorded(world.mark(saved, memo, "?"))
+    assert world.row(memo)["status"] == "pending"
+
+
+@ON_A_QUEUED_ROW
+def test_a_split_on_a_row_that_fits_several_entries_is_approved(
+    world: Books, queued: Callable[..., str]
+) -> None:
+    """As built, an ambiguous match holds back no `a`: no review shows its entries (#299)."""
+    world.book("2026-01-01", "first", FOOD)
+    world.book("2026-01-02", "second", FEES)
+    memo = queued(world, f"; {AMBIGUOUS}")
+    assert world.row(memo)["match_held"] is None
+
+    world.recorded(world.write_split(world.review(), memo, *PARTS))
+
+    row = world.row(memo)
+    assert (row["status"], json.loads(row["approved_splits"])) == ("approved", _cents(*PARTS))
 
 
 def test_split_parts_that_cancel_out_do_not_hold_the_row(world: Books) -> None:
