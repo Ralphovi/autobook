@@ -813,8 +813,9 @@ def _fits(
     that fit it equally well together. From the best:
 
     0. the line leads back to the approved row's account, and one of the two moves the
-       other's amount: they are the two sides of one transfer, also where a fee is taken out
-       on the way. A line that the gate holds has to lead back with the row's whole amount;
+       other's amount, with opposite signs: they are the two sides of one transfer, also
+       where a fee is taken out on the way. A line that the gate holds has to lead back with
+       the row's whole amount;
     1. the line has the reserved amount, and nothing else books it;
     2. the same of a line that the gate holds.
 
@@ -831,7 +832,9 @@ def _fits(
             continue
         row = approved[each.proposal_id]
         sent, whole = back.get(row.source_account), each.amount == line.amount
-        if sent == row.amount_cents or (sent and whole and not held):
+        # Opposite signs: one account's money leaves and the other's arrives.
+        opposite = line.amount * row.amount_cents < 0
+        if opposite and (sent == row.amount_cents or (sent and whole and not held)):
             fit = _SIDES
         elif whole and rank is not None:
             fit = rank
