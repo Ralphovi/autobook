@@ -1538,12 +1538,13 @@ statement cannot complete until the user corrects the ledger. After
 completion, an edit is the user's, and `autobook status` reports that the
 reconciled period changed (proposal 0005 §8.2).
 
-**As built (#319, #320, #128).** `pipeline/disposition.py` searches, classifies, pairs and
-screens the pending rows, and `autobook propose` runs it on every call, after admission, in
-the same transaction and on the same ledger load: every `pending` row, of this call's
-statements or an earlier one's, but a row whose `match_source` is `chosen` or `rebound`.
-No other row's proposal or match is written, and no decision column (`approved_account`,
-`approved_splits`, `human_correction`) is written.
+**As built (#319, #320, #128, #317).** `pipeline/disposition.py` searches, classifies,
+pairs and screens the pending rows, and `autobook propose` runs it on every call, after
+admission, in the same transaction and on the same ledger load: every `pending` row, of
+this call's statements or an earlier one's, but a row whose `match_source` is `chosen` or
+`rebound`. No other row's proposal or match is written. Of the decision columns it writes
+only `human_correction`, and only to take out what a row without a kept edit no longer
+needs (*A kept edit*, below).
 
 - **The order** (proposal 0005 §7). (1) *Search* (*Correlator*): the rows above, without
   trade lines, each for its account, currency and amount within ±5 days, cut to the
@@ -1616,7 +1617,88 @@ No other row's proposal or match is written, and no decision column (`approved_a
   currency". Admission checked both, but it does not run again for an admitted statement.
   (4) A trade line is queued by the engine,
   `no-clearing-account`, as no clearing account can be configured before #127. The first
-  three go before `out_of_scope` as well.
+  three go before `out_of_scope` as well. What a row with a kept edit is told stands beside
+  the hold (below).
+- **A kept edit** (proposal 0005 §7, *A user's edit survives*) is a `pending` row whose
+  `human_correction` holds `saved`: the user typed that account or split, and has not
+  withdrawn it. That is how a later step recognises such a row. **No rule or model decided
+  what it proposes**, whatever its `method` and `rule_id` name.
+  - The rules are asked only whether it is a **trade line**. If it is, the row is treated
+    as any trade line and `human_correction` becomes NULL: a trade line's destination is
+    never the user's to choose.
+  - Otherwise the saved account is `proposed_account` with `create`, or the saved parts are
+    `proposed_splits` with `create_split`, in place of the classifier's result. The
+    FX-leg gate, the holds, the pairing with its reservation, the screen and the revision
+    apply as to any proposal. `method`, `rule_id`, `confidence`, `classifier_version` and
+    `normaliser_version` are not written: they describe the proposal the user corrected,
+    and a new rule written there would be charged with a correction never made against it.
+    So a changed or removed rule does not end the edit.
+  - The gate treats it as **only proposed**: a leg it cannot book queues the row, "possible
+    FX leg", and never makes it `out_of_scope`. A leg of unknown currency queues it,
+    "destination currency unknown", and the user can accept it as proposed, having seen
+    that, unless an entry that moves the account waits to be confirmed (below).
+  - An account that cannot be booked on the row's date or in its currency queues the row
+    with the engine's code (`account-not-open`, `currency-not-allowed`). The account stays
+    proposed. The code follows the gate's reason where another part of a split has one
+    ("destination currency unknown; account-not-open"): the user can accept an unknown
+    currency, but `decide` refuses the file for a closed account. Only
+    `currency-not-allowed` is left out for an account that the gate itself holds.
+  - The search runs for it too, once the lines before it are settled. One entry that fits
+    and moves **every** account that the edit moves, **net**, is the match, as for any row,
+    and the record stays in case the entry goes. (An account whose parts cancel out is not
+    moved, so no entry has to move it.) This goes before `account-not-open`: where the
+    account was closed after the entry and before the line's date, the booking exists and
+    nothing is created. An entry that does not move them all is not taken: the row is
+    `queue` with the edit proposed, no `matched_entry` and no `match_held`, and it is not
+    eligible for the pairing. It claims nothing, so the entry is free for the lines after
+    it. That holds also for an entry that the FX-leg gate would hold or that moves more than
+    one currency, and for a typed account that the gate holds: the user can still approve
+    the row. An entry that **does** move every account typed and that the gate holds is an
+    early match like any other: `match_held` is set, and `a` is refused until the entry can
+    be confirmed (#299).
+  - **What the row is told.** `decide` refuses `a` on such a row only where `match_held` is
+    set, or where its source or its destination cannot be booked. Everywhere else nothing
+    but `queue_reason` keeps the user from booking one payment twice. So it names **every**
+    one of these that holds for the line, in this order, joined by `; ` and each once. None
+    hides another:
+
+    | What is known | Text |
+    | --- | --- |
+    | a hold of the source account, or else what the gate holds | the hold's reason, or the gate's |
+    | the typed account cannot be booked | the engine's code |
+    | one entry fits and does not move what the user typed | "the ledger already holds an entry of this amount that does not move the typed account" |
+    | one entry fits and moves it, but the row is not matched, as its source account is not configured or has more than one currency | "the ledger already holds an entry of this amount that moves the typed account" |
+    | several entries fit | "ambiguous match" |
+    | an entry has a fault: its `autobook-id` is on another one too, an `unverified` row claims it, or it is trade evidence | the search's reason, by itself where the one entry that fits has it |
+    | an entry that moves what the user typed is the match of another line, and nobody has confirmed that | "an entry of this amount that moves the typed account is matched to another line" |
+    | the pairing has reasons to queue the row | each of them: "ambiguous transfer", "transfer amounts disagree", "counterpart not bookable", "pending transfer" |
+    | the screen finds a side that is booked | each that holds: "the entry is claimed by an unverified row", "transfer amounts disagree" |
+
+    - An entry that does not move what the user typed counts as one that fits whichever line
+      comes first, so also where this run has matched it to another line, for nobody has
+      confirmed that match. Once the user has, or a decided row claims the entry, it is
+      settled, and the search tells of it no more.
+    - An entry that does move it goes to the first line that fits it, as for any row. Whether
+      a later line with that edit is the same transfer or another one, amount and date do not
+      tell. So the later line is told of the entry, but it is paired and reserves its other
+      side as if it were not.
+    - A row that the pairing and the screen do not decide (the search or the gate queued it,
+      or its source account is not configured) is told what they **would** say if it alone
+      were let in, with every other row as this run has it. An account that is not configured
+      then comes last in the configuration order. Where the pairing would keep the row, it
+      has nothing to say: the other side carries the reason.
+    - The screen finds an entry with an `autobook-id` at any amount. One of the row's own
+      amount that the reason tells of already is not told of a second time, as one whose
+      amount disagrees. Once the user has confirmed another line's match to such an entry,
+      the screen finds it until that match is applied, as for any row.
+    - Telling changes nothing else: the row gets no match and no reservation by it and loses
+      none, and no other row gets another result.
+    - A row without a kept edit is told what the steps above say of it, where one reason can
+      hide another.
+  - A `pending` row whose record holds no `saved` has no edit: it is classified like any
+    row, and `proposed` and `kept_edit` are taken out of the record (NULL where nothing is
+    left). Where its source is not configured and it still proposes an edit the user has
+    taken back, it is classified again instead of keeping that proposal.
 - **Revisions.** A change of `disposition`, `queue_reason`, `proposed_account`,
   `proposed_splits`, `method`, `rule_id`, `matched_entry` or `match_source`, NULL
   included, or of `fx_gate` or `match_held`, raises the row's `revision`, so
@@ -1632,8 +1714,9 @@ No other row's proposal or match is written, and no decision column (`approved_a
 
 Not built: the LLM tail (#45); the trade screens (#127); payment providers (#233);
 candidate lines in the review file (#299), so nothing lets the user confirm a proposed
-match, or the entry of a dropped one, and a matched row stays `pending`; and a search for
-an account typed over in the review (#317). The screen's findings are not stored.
+match, or the entry of a dropped one, and a matched row stays `pending`. An account typed
+over in the review is searched only by the next `propose`, and only where the edit is kept.
+The screen's findings are not stored.
 
 #### FX-leg gate
 
@@ -1716,11 +1799,12 @@ add up to zero in one move nothing there.
   queued over one candidate, if that moves more than one currency, whatever its accounts
   (a conversion, a payment abroad), or the gate would hold it: it keeps the search's
   reason if its own postings pass. Confirming the entry needs its candidate line (#299). A
-  row with several candidates is queued as "ambiguous match", which bars no `a`.
+  row with several candidates is queued as "ambiguous match", which bars no `a`. Nor does
+  an entry that does not move what the user typed for the row (*A kept edit*).
 - **The reason of a held row** is the gate's, whatever the search found. Where
   `match_held` is set, the review file says in a comment that an entry may be the line.
   Several candidates set nothing, so their reason follows the gate's: "possible FX leg;
-  ambiguous match".
+  ambiguous match". So does all that a row with a kept edit is told (*A kept edit*).
 - **On an `out_of_scope` row** `match_held` is set for whatever the search found, several
   candidates included, so that `propose` does not ask for a line that is booked already,
   also where its source account is no longer configured.
@@ -1787,7 +1871,10 @@ review as stale).
 `propose` writes a classification or a match to staging (*Disposition*), and the FX-leg
 gate's result, but no batch, rule-`auto` or ambiguity gate, so **every row the command
 shows is `?`**, with its proposed account, `(split)` with its postings, or `(none)`, and no
-candidate line. A row the FX-leg gate holds has R12's `FX gate:` comment, which names each
+candidate line. A row whose proposal the user has typed over (a kept edit, or one taken back
+that `propose` has not yet replaced) has no `rule` or `knn` comment and is never pre-marked:
+it shows what the user typed or, until the next `propose`, what the user has already
+corrected. A row the FX-leg gate holds has R12's `FX gate:` comment, which names each
 account, currency and result, and `may_premark` refuses a row with such a leg whatever the
 other gates say. A matched row is `(none)` with the comment "already in the ledger: typing
 an account and marking it a would book it twice", which names no entry. That comment is the
@@ -1927,14 +2014,43 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
 - `human_correction` is NULL where the saved destination is the proposed one, else
   `{"proposed": …, "saved": …}`, each an account's path components, a split's posting
   list, or `null`. A rebind adds `matched_entry`, `match_source` and `applied_entry`, the
-  match it replaced.
+  match it replaced. `proposed` is always what the **classifier** had proposed. A `pending`
+  row with `saved` has a **kept edit**, which `propose` proposes the row with
+  (*Disposition*), so its `proposed_account` is then the user's own. For such a row, and
+  for one that has had such an edit:
+  - `proposed` is carried over from the record, never read from the proposal.
+  - `saved` is the destination the file gives the row, typed over or, for `a`, shown
+    unedited, and is left out where that is `proposed`: there is no correction, but
+    `proposed` stays. `s` and `x` approve nothing, so where nothing is typed over, `saved`
+    is the edit the row has, whatever the row shows: none where it is matched, and the
+    classifier's account where `propose` has not yet proposed it with the edit. Typing the
+    edit again is then no second correction.
+  - **`kept_edit`**, in the form of `saved`, holds the edit the row had, once the row is
+    decided and the result is not itself a kept edit. Later decisions carry it along.
+    Only a row that had a kept edit has it.
+  - A withdrawal leaves the row `pending`: it makes `kept_edit` the `saved` one again and
+    removes the member. A row without it is cleared.
+  - **An edit typed back is over.** Once the user has typed back what the classifier had
+    proposed, the record has `kept_edit` and no `saved`, and `s` and `x` leave it so. (That
+    of a confirmed match has no `saved` either, but such a match ends no edit.) Only `?`
+    directly on that approval brings the edit back, since it takes back that very decision.
+    Another account typed over, and a match, make `kept_edit` `null`: the row has had an
+    edit, and none is left for a withdrawal to bring back. Until the next `propose` the row
+    still shows what the user had typed, and `a` on that, unedited, makes it the edit again,
+    which is no further correction.
+  - A match the user confirms or chooses, and a rebind, save no destination; they keep
+    `proposed` and `kept_edit`. So does the withdrawal of a rebind that repaired an
+    `applied` row, which leaves it `applied`.
 - `proposals.proposed_splits` and `approved_splits` hold the destination postings of a
   split, `[{"account": […], "amount_cents": 1250}, …]`, with the ledger's sign, in the
   row's currency. `review-file` shows a split stored in this form. `propose` writes
   `proposed_splits` for a line a split rule decides.
 - `decide.corrected_rows` gives the `approved` and `applied` rows whose saved destination
-  is not the proposed one as kNN index rows with provenance `corrected`. A split has no
-  one destination and gives none. `propose` adds them to its kNN index (*Disposition*).
+  is not the one the classifier proposed as kNN index rows with provenance `corrected`. Of
+  a row with `kept_edit` that is one whose record has `saved`; of any other, one whose
+  `approved_account` is not its `proposed_account`, or that had a split proposed. A split
+  saved has no one destination and gives none. `propose` adds them to its kNN index
+  (*Disposition*).
 
 **What `decide` does not do yet.**
 
@@ -1956,7 +2072,9 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
 - R3's *A destination typed over* applies where the review record holds `shown` for the
   row. A review written from staging records no search result there, so `a` on an account
   typed over is recorded as usual, but for the FX-leg gate, above; proposal 0005 section
-  10.3 has `apply`, not built yet, search the destination again.
+  10.3 has `apply`, not built yet, search the destination again. Where the edit is kept
+  instead, the next `propose` searches the row and proposes it with the edit
+  (*Disposition*).
 - A split the user writes leaves `disposition` and `method` as `propose` wrote them;
   `create_split` and `user_split` (proposal 0005 section 12) need a staging migration,
   since `method` allows neither.
@@ -2080,19 +2198,24 @@ a refusal exits 2 with no `--out`.
   reason, for going on would offer rejected candidates again without saying so.
 - **Stale rules** (`autobook.pipeline.rule_staleness`, proposal 0004 §4, "Rules go
   stale"). `decide` counts each correction review records against a rule, in the
-  transaction that records it: on a row the rule proposed (`method = 'rule'`), a
-  `human_correction` whose `saved` account is not the one the row held before. A rebind,
-  a reject that only replaces a match and a correction saved again unchanged are none; a
-  correction withdrawn and made again is one more, and withdrawing never lowers the
-  count. A rule of the rules file is **stale** where its count is above the count its
-  latest acceptance recorded (the baseline), where that acceptance left it suspended (a
+  transaction that records it: on a row the rule proposed (`method = 'rule'`), an account
+  or split the file types over whose `saved` record is not the one the row held before. A
+  rebind, a reject that only replaces a match, a kept edit approved as shown, a withdrawal
+  and a correction saved again unchanged are none; a correction withdrawn and made again is
+  one more, and withdrawing never lowers the count. A rule of the rules file is **stale**
+  where its count is above the count its latest acceptance recorded (the baseline), where
+  that acceptance left it suspended (a
   re-acceptance whose numbers missed a bar, or any acceptance of a rule review corrected
   before its first one), or where it is `created-by = "mined"` and has no acceptance
   record (on a store of version 2 or older, every mined rule). One correction suspends.
   No baseline takes in a correction its acceptance did not measure, one counted before
   the rule's first acceptance included: `rules accept` refuses the unflagged line of a
   rule with a counted correction, whether or not the rules file holds the rule, and no
-  acceptance of its flagged line lifts its suspension (below). The library function
+  acceptance of its flagged line lifts its suspension (below). Two are taken in unmeasured,
+  as their rows no longer show them: that of a row since matched to an entry, which names no
+  rule any more, and that of a row a trade rule has taken, which keeps no record of the
+  edit. They stay counted, so the rule is suspended until it is accepted again, on numbers
+  that lack these misses. The library function
   `stale_rules` returns the set, for `classify(..., not_auto=…)`: the rule still decides
   the row, which is never pre-marked, and the rules file is not touched. `propose` passes
   the set (`stale_from`, over the store it has open); it changes only what may be
@@ -2581,7 +2704,11 @@ the `revision` it raises, *Disposition*) and `correction_holds` (its
 `hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
 same row). `review-file` writes one `reviews` row per run, and `decide` writes the decision
 columns of the listed `proposals` (*Review file*, above), and counts in `rule_corrections`
-each correction against a rule in the same transaction (version 4). `rules accept` writes
+each correction against a rule in the same transaction (version 4). `propose` writes one of
+those columns, `human_correction`: it takes `proposed` and `kept_edit` out of the record of
+a `pending` row without a kept edit, and clears that of a trade line. A kept edit is a
+`pending` row whose record holds `saved` (`load_saved`); no column of its own marks it.
+`rules accept` writes
 `rule_acceptances` and `rule_rejections` (version 3, with version 4's two columns). The
 first `propose` that commits writes `owned_file` (version 5). `propose` writes the two
 columns of version 6, `fx_gate` and `match_held` (*FX-leg gate*).

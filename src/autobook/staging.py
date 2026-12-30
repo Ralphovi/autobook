@@ -20,7 +20,9 @@ many corrections review recorded against each rule, and how many each acceptance
 for the pending proposals, matches included (:class:`ProposalColumns`), ``review-file``
 writes ``reviews``, and ``decide`` writes a proposal's decision columns
 (:class:`DecisionColumns`) and, in the same transaction, counts each correction against a
-rule. The correlator's
+rule. A ``pending`` row whose ``human_correction`` saves a destination has a **kept edit**,
+an account or a split the user typed (:func:`load_saved`): ``propose`` proposes the row with
+it, and takes out of the record what no kept edit needs any more. The correlator's
 pairing pass, which ``propose`` runs, rewrites ``transfers_pending`` whole
 (:meth:`Store.replace_reservations`). ``clearing_accounts``, ``operations`` and
 ``preimages`` are created empty and nothing writes them yet. An older store is upgraded in
@@ -78,9 +80,9 @@ import sqlite3
 import stat
 import time
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import astuple, dataclass, field
+from dataclasses import astuple, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 __all__ = [
     "SCHEMA_VERSION",
@@ -99,7 +101,10 @@ __all__ = [
     "default_path",
     "dump_fx_gate",
     "dump_splits",
+    "holds_typed",
+    "load_correction",
     "load_fx_gate",
+    "load_saved",
     "load_splits",
     "new_proposal_id",
     "new_ulid",
@@ -399,13 +404,15 @@ class PendingProposal:
     matched_entry: str | None = None
     fx_gate: str | None = None
     match_held: bool = False  # an entry waits for the user to confirm it as the row's
+    typed: bool = False  # the user has typed over the classifier's (`holds_typed`)
 
 
 @dataclass(frozen=True)
 class ProposalColumns:
     """The columns of a proposal that the disposition step writes (proposal 0005 sections
     6, 7, 8 and 11), as stored: accounts colon-form, ``proposed_splits`` JSON
-    (:func:`dump_splits`). None is NULL."""
+    (:func:`dump_splits`). None is NULL. Of ``human_correction``, which a decision writes,
+    the step only takes out what a row without a kept edit no longer needs."""
 
     disposition: str | None = None
     queue_reason: str | None = None
@@ -420,6 +427,7 @@ class ProposalColumns:
     match_source: str | None = None
     fx_gate: str | None = None  # the legs the FX-leg gate holds (:func:`dump_fx_gate`)
     match_held: bool | None = None  # an entry waits for the user to confirm it as the row's
+    human_correction: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -571,6 +579,40 @@ def load_fx_gate(text: str | None) -> tuple[tuple[tuple[str, ...], str, str], ..
     if not sound:
         raise ValueError("fx_gate is not a list of legs")
     return tuple((tuple(account), currency, result) for account, currency, result in legs)
+
+
+def load_correction(text: str | None) -> dict[str, Any]:
+    """The record of ``human_correction``; empty for NULL and for a value that is none."""
+    try:
+        record = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    return record if type(record) is dict else {}
+
+
+def load_saved(
+    text: str | None, member: Literal["saved", "proposed"] = "saved"
+) -> tuple[str | None, str | None] | None:
+    """The destination that ``member`` of ``human_correction`` holds, as
+    ``proposed_account`` and ``proposed_splits`` hold one: the account, colon-form, or the
+    split's stored form. None where it holds none. A ``pending`` row whose record holds a
+    ``saved`` one has a kept edit."""
+    saved = load_correction(text).get(member)
+    if type(saved) is list and saved and all(type(part) is str for part in saved):
+        return ":".join(saved), None
+    postings = load_splits(json.dumps(saved))
+    return (None, dump_splits(postings)) if postings else None
+
+
+def holds_typed(account: str | None, splits: str | None, correction: str | None) -> bool:
+    """Whether the user has typed over what the classifier proposed for a ``pending`` row,
+    whose ``proposed_account`` and ``proposed_splits`` are given: it has a kept edit, or it
+    has had one (``kept_edit``) and is still proposed with something else than the classifier
+    had ``proposed``."""
+    if load_saved(correction) is not None:
+        return True
+    before = load_saved(correction, "proposed") or (None, None)
+    return "kept_edit" in load_correction(correction) and before != (account, splits)
 
 
 def default_path() -> Path:
@@ -895,7 +937,7 @@ class Store:
             "SELECT proposal_id, source_account, post_date, amount, currency, raw_memo,"
             " disposition, queue_reason, proposed_account, proposed_splits, method,"
             " rule_id, confidence, classifier_version, normaliser_version, matched_entry,"
-            " match_source, fx_gate, match_held FROM proposals"
+            " match_source, fx_gate, match_held, human_correction FROM proposals"
             " WHERE status = 'pending'"
             " AND (match_source IS NULL OR match_source NOT IN ('chosen', 'rebound'))"
             " ORDER BY post_date, proposal_id"
@@ -1085,15 +1127,26 @@ class Store:
     def corrected(self) -> list[tuple[str, str, int, str, datetime.date]]:
         """The approved and applied rows whose saved destination differs from the
         proposed one: raw memo, source account, amount in cents, saved destination and
-        date. A split has no one destination, so none is here."""
+        date. A split has no one destination, so none is here.
+
+        For a row that has had a kept edit (``kept_edit`` in ``human_correction``),
+        ``proposed_account`` can be the user's own account, so its record says whether it
+        differs from what the classifier had proposed: it has ``saved`` if so."""
         rows = self._db.execute(
-            "SELECT raw_memo, source_account, amount, approved_account, post_date"
+            "SELECT raw_memo, source_account, amount, approved_account, post_date,"
+            " human_correction,"
+            " approved_account IS NOT proposed_account OR proposed_splits IS NOT NULL"
             " FROM proposals WHERE status IN ('approved', 'applied')"
             " AND approved_account IS NOT NULL"
-            " AND (approved_account IS NOT proposed_account OR proposed_splits IS NOT NULL)"
             " ORDER BY post_date, proposal_id"
         )
-        return [(r[0], r[1], r[2], r[3], datetime.date.fromisoformat(r[4])) for r in rows]
+        found = []
+        for memo, source, amount, account, day, correction, differs in rows:
+            record = load_correction(correction)
+            corrected = "saved" in record if "kept_edit" in record else differs
+            if corrected:
+                found.append((memo, source, amount, account, datetime.date.fromisoformat(day)))
+        return found
 
     def accepted_rules(self) -> set[str]:
         """The rule IDs that have an acceptance record. None in a store older than
@@ -1345,9 +1398,9 @@ class Store:
 
     def classify_row(self, proposal_id: str, columns: ProposalColumns) -> None:
         """Record what the disposition step found for a proposal. Of the columns a decision
-        writes (:meth:`decide_row`), only ``matched_entry`` and ``match_source`` are
-        written, so the caller passes only rows whose match the search owns
-        (:meth:`open_proposals`).
+        writes (:meth:`decide_row`), only ``matched_entry``, ``match_source`` and
+        ``human_correction`` are written, so the caller passes only rows whose match the
+        search owns (:meth:`open_proposals`), each with the record it is to keep.
 
         ``revision`` goes up by one where ``disposition``, ``queue_reason``,
         ``proposed_account``, ``proposed_splits``, ``method``, ``rule_id``,
@@ -1356,8 +1409,9 @@ class Store:
         NULL is the same as ``[]`` and as 0, so that a row first gated after an upgrade,
         with nothing held, stays as it was. For the same reason ``match_held`` does not count
         on a row the gate never saw: ``decide`` reads it from the row, whatever the review
-        showed. ``confidence``, which a review shows too, and the two versions are written
-        without it: a review that shows an older confidence can still approve the row."""
+        showed. ``confidence``, which a review shows too, the two versions and
+        ``human_correction``, which no review shows, are written without it: a review that
+        shows an older confidence can still approve the row."""
         bound = (
             columns.disposition,
             columns.queue_reason,
@@ -1380,7 +1434,8 @@ class Store:
             " disposition = ?, queue_reason = ?, proposed_account = ?,"
             " proposed_splits = ?, method = ?, rule_id = ?, matched_entry = ?,"
             " match_source = ?, fx_gate = ?, match_held = ?, confidence = ?,"
-            " classifier_version = ?, normaliser_version = ? WHERE proposal_id = ?",
+            " classifier_version = ?, normaliser_version = ?, human_correction = ?"
+            " WHERE proposal_id = ?",
             (
                 *bound,
                 columns.fx_gate,
@@ -1391,6 +1446,7 @@ class Store:
                 columns.confidence,
                 columns.classifier_version,
                 columns.normaliser_version,
+                columns.human_correction,
                 proposal_id,
             ),
         )
@@ -1533,13 +1589,16 @@ def pending_queue(store: Store) -> list[PendingProposal]:
         "SELECT source_account, line_key, proposal_id, post_date, amount, currency, name,"
         " raw_memo, disposition, queue_reason, revision, proposed_account,"
         " proposed_splits, method, confidence, rule_id, matched_entry, fx_gate,"
-        " coalesce(match_held, 0) FROM proposals"
+        " coalesce(match_held, 0), human_correction FROM proposals"
         # IS NOT, not !=: a row not yet dispositioned (NULL) is pending too.
         " WHERE status = 'pending' AND disposition IS NOT 'out_of_scope'"
         " ORDER BY post_date, proposal_id"
     )
     return [
-        PendingProposal(r[0], r[1], r[2], datetime.date.fromisoformat(r[3]), *r[4:])
+        replace(
+            PendingProposal(r[0], r[1], r[2], datetime.date.fromisoformat(r[3]), *r[4:-1]),
+            typed=holds_typed(r[11], r[12], r[-1]),
+        )
         for r in rows
     ]
 
