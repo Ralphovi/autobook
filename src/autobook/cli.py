@@ -493,7 +493,7 @@ def _propose(args: argparse.Namespace) -> int:
         ) as exc:
             return _fail(str(exc))
         try:
-            outcomes = _admit(store, config, inputs, handed)
+            outcomes, unbookable = _admit(store, config, inputs, handed)
         except (
             configuration.ConfigError,
             staging.StoreError,
@@ -506,7 +506,22 @@ def _propose(args: argparse.Namespace) -> int:
             return _fail("the staging store failed; nothing was recorded")
         finally:
             store.close()
-        return _report(outcomes, stdout, as_json=args.json)
+        code = _report(outcomes, stdout, as_json=args.json)
+        # The numbers only: nothing else lists these lines.
+        missing, may_be_booked = unbookable
+        if missing:
+            _say(
+                f"note: {missing} bank line(s) Autobook cannot book; book them by hand\n",
+                sys.stderr,
+            )
+        if may_be_booked:
+            # Until the user can confirm the entry (#299), it may also be another line's.
+            _say(
+                f"note: {may_be_booked} bank line(s) Autobook cannot book may be in the"
+                " ledger already; check before you book them by hand\n",
+                sys.stderr,
+            )
+        return code
 
 
 def _admit(
@@ -514,11 +529,12 @@ def _admit(
     config: configuration.Config,
     inputs: disposition.Inputs,
     handed: list[admission.Handed],
-) -> list[admission.Outcome]:
+) -> tuple[list[admission.Outcome], tuple[int, int]]:
     """Admit the files and propose for the pending rows, in the one transaction of the call
     (decision D4, until the writer lock of #38): begun before the first staging read,
     committed once at the end. Whatever raises inside, the ledger that does not load
-    included, leaves the store as it was."""
+    included, leaves the store as it was. Returns what admission decided and
+    :func:`~autobook.staging.out_of_scope_count`."""
     from autobook.pipeline import disposition  # noqa: PLC0415 - see `main`
 
     with store.transaction():
@@ -541,7 +557,8 @@ def _admit(
         )
         for proposal_id, columns in classified.items():
             store.classify_row(proposal_id, columns)
-    return outcomes
+        unbookable = staging.out_of_scope_count(store)
+    return outcomes, unbookable
 
 
 def _report(
@@ -636,7 +653,7 @@ def _decide_handed(  # noqa: PLR0911 - one per refusal
         except handback.RefusedError as exc:
             return _fail(str(exc), _EXIT_REVIEW_FILE)
         try:
-            notices = _decided(data, coa, config.owned, check=args.check)
+            notices = _decided(data, coa, config, check=args.check)
         except review_parser.StaleReviewError as exc:
             return _fail(str(exc), _EXIT_GATE)
         except review_parser.ReviewFileError as exc:
@@ -655,9 +672,11 @@ def _decide_handed(  # noqa: PLR0911 - one per refusal
     return 0
 
 
-def _decided(data: bytes, coa: CoaContract, owned: Path, *, check: bool) -> list[str]:
-    """Record the decisions of the saved file ``data``, in the store of the owned file
-    ``owned``; what to tell the user."""
+def _decided(
+    data: bytes, coa: CoaContract, config: configuration.Config, *, check: bool
+) -> list[str]:
+    """Record the decisions of the saved file ``data``, in the store of the configured
+    owned file; what to tell the user."""
     # The file's framing and header first, so that staging is not even opened for a file
     # refused on them.
     review_parser.read_review_id(data)
@@ -670,8 +689,9 @@ def _decided(data: bytes, coa: CoaContract, owned: Path, *, check: bool) -> list
         # `propose`'s stopgap until the writer lock of #38: BEGIN IMMEDIATE before the
         # first staging read, one commit at the end.
         with store.transaction():
-            store.check_owned_file(owned)  # never binds: only `propose` does
-            return decide.decide(store, data, coa, check=check)
+            store.check_owned_file(config.owned)  # never binds: only `propose` does
+            configured = {":".join(s.account): s.currencies for s in config.sources}
+            return decide.decide(store, data, coa, configured, check=check)
     finally:
         store.close()
 

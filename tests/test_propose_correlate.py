@@ -261,6 +261,19 @@ class Ledger(World):
         self.set(memo, status="applied", applied_entry=proposal_id)
         return proposal_id
 
+    def assert_out_of_scope(self, memo: str) -> None:
+        row = self.row(memo)
+        assert (row["disposition"], row["queue_reason"]) == ("out_of_scope", None), memo
+
+    def approve_before_the_gate(self, memo: str, account: str | None = None) -> None:
+        """The row as ``decide`` left it approved before the FX-leg gate, which refuses this
+        now; the pairing still has to reckon with such a row. ``account`` was typed over."""
+        row = self.row(memo)
+        splits = None if account is not None else row["proposed_splits"]
+        single = None if splits is not None else account or row["proposed_account"]
+        self.set(memo, status="approved", disposition="queue")
+        self.set(memo, approved_account=single, approved_splits=splits)
+
     def approve_one(self, memo: str, account: str | None = None) -> None:
         """Mark the row ``a`` in a review, typed over with ``account``, and hand it back."""
         text = marked(self.review(), self.row(memo), "a", account)
@@ -704,7 +717,7 @@ def test_a_transfer_with_a_side_of_two_currencies_reserves_nothing(world: Ledger
         world.lines(A, ("TOMULTI ONE", -10000, 5)),
         world.lines(MULTI, ("FROMCHECK ONE", 10000, 5)),
     )
-    world.assert_queued("TOMULTI ONE", "account has more than one currency")
+    world.assert_out_of_scope("TOMULTI ONE")
     assert world.reservations() == []
     row = world.row("FROMCHECK ONE")
     assert row["matched_entry"] is None
@@ -719,7 +732,7 @@ def test_the_other_side_of_a_held_transfer_is_not_bookable(world: Ledger) -> Non
         world.lines(B, ("FROMCHECK ONE", 10000, 5)),
     )
     world.assert_queued("TOSAVE ONE", "the source account has more than one currency")
-    world.assert_queued("FROMCHECK ONE", "account has more than one currency")
+    world.assert_out_of_scope("FROMCHECK ONE")
     assert world.reservations() == []
 
     # The line that books nothing to A is still the counterpart of the held side.
@@ -736,9 +749,9 @@ def test_the_other_leg_of_a_split_into_two_currencies_is_not_bookable(
     """The split posts 1.00 into the one account, and the rest into the other."""
     world.rules(split_rule("parts", "PARTS", first, rest))
     world.proposed(world.lines(A, ("PARTS ONE", -10000, 5)))
-    world.assert_queued("PARTS ONE", "account has more than one currency")
+    world.assert_out_of_scope("PARTS ONE")
     if approved:
-        world.approve_one("PARTS ONE")
+        world.approve_before_the_gate("PARTS ONE")
     world.proposed(world.lines(B, ("OTHER ONE", to_b, 5)))
     world.assert_queued("OTHER ONE", NOT_BOOKABLE)
     assert world.reservations() == []
@@ -747,7 +760,7 @@ def test_the_other_leg_of_a_split_into_two_currencies_is_not_bookable(
 def test_a_line_into_a_source_of_another_currency_reserves_nothing(world: Ledger) -> None:
     world.rules(rule("to-pound", "TOPOUND", POUND))
     world.proposed(world.lines(A, ("TOPOUND ONE", -10000, 5)))
-    world.assert_queued("TOPOUND ONE", "account has another currency")
+    world.assert_out_of_scope("TOPOUND ONE")
     assert world.reservations() == []
 
 
@@ -955,7 +968,8 @@ def test_a_line_approved_elsewhere_is_not_booked_from_the_other_account(
     move A by the same amount again. So too once A has left the configuration."""
     memo = "GROCER ONE" if typed is None else "TOSAVE ONE"
     world.proposed(world.lines(A, (memo, -10000, 5)))
-    world.approve_one(memo, typed)
+    approve = world.approve_before_the_gate if typed == MULTI else world.approve_one
+    approve(memo, typed)
     approved = world.row(memo)
     if removed:
         world.configure(B, MULTI, POUND)
@@ -992,7 +1006,10 @@ def test_an_approved_line_does_not_change_why_a_line_is_held(
     world.book(6, (B, 10000), (FEES, -10000), narration="second")
     statement = world.lines(A, ("GROCER ONE", -10000, 5))
     world.proposed(statement)
-    world.approve_one("GROCER ONE", source if reserved else None)
+    if reserved and source != B:
+        world.approve_before_the_gate("GROCER ONE", source)
+    else:
+        world.approve_one("GROCER ONE", source if reserved else None)
     world.configure(currencies={POUND: ("EUR",)})
     world.proposed(world.lines(source, (memo, 10000, 6), currency="EUR"))
     world.configure(A, B, MULTI)
@@ -1077,7 +1094,8 @@ def test_only_the_row_behind_an_approved_line_is_held(
     world.proposed(
         world.lines(A, ("GROCER ONE", -10000, 5)), world.lines(POUND, ("GROCER GONE", -100, 5))
     )
-    world.approve_one("GROCER ONE", typed)
+    approve = world.approve_one if typed is None else world.approve_before_the_gate
+    approve("GROCER ONE", typed)
     if removed:
         world.configure(A, B, MULTI)
     world.proposed(
@@ -1171,7 +1189,7 @@ def test_an_account_typed_over_to_other_currencies_reserves_nothing(
         world.lines(A, ("GROCER ONE", -10000, 5)),
         world.lines(typed, ("UNKNOWN ONE", -100, 1), currency=other),
     )
-    world.approve_one("GROCER ONE", typed)
+    world.approve_before_the_gate("GROCER ONE", typed)
     if since == "narrowed":
         world.configure(currencies={typed: ("EUR",)})
     elif since == "removed":
@@ -1185,7 +1203,7 @@ def test_an_approved_line_of_a_source_of_two_currencies_reserves_nothing(
 ) -> None:
     """The currencies of its own account count, not only those of the one it posts into."""
     world.proposed(world.lines(MULTI, ("FROMCHECK ONE", -10000, 5)))
-    world.approve_one("FROMCHECK ONE")
+    world.approve_before_the_gate("FROMCHECK ONE")
     assert world.row("FROMCHECK ONE")["approved_account"] == A
     world.proposed(world.lines(A, ("UNKNOWN ONE", 10000, 6)))
     world.assert_queued("UNKNOWN ONE", NOT_BOOKABLE)

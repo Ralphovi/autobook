@@ -22,6 +22,17 @@ match and a correction saved again unchanged are none; a correction withdrawn an
 again is one more. A store older than version 4 cannot count one, so a decision that
 would record one there is refused, ``check`` or not (:class:`staging.StoreError`).
 
+**The FX-leg gate** (:mod:`autobook.pipeline.fx_gate`) runs in the parser over the saved
+postings of every row marked ``a`` that is not ``applied``, with the chart as loaded now,
+the configured currencies and those staging holds, against the results the review
+recorded. It refuses the file where a leg is one Autobook cannot book, or the row's one
+candidate was not matched: ``match_held`` says so, or, for a row staged before the gate,
+the queue reason of a search that found an entry in several currencies. A row is left
+pending, its edit kept, where a destination typed over has an unknown currency the review
+did not show; one nobody typed over, whose result is no longer the one shown, is left as
+it is. Only an approval of other postings than the file saves is withdrawn there: the user
+has replaced it. All of this is reported and the rest is recorded.
+
 Not built: the version gate (no ``version_tuple`` is recorded while there is none), the
 checks that need the loaded ledger's entries (whether a claim is orphaned, a matched
 entry's identity and predicate, the rows an ``unverified`` rejection takes with it), and
@@ -33,12 +44,13 @@ Pipeline module: must never import `gnucash`.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from autobook import staging
 from autobook.contracts import CoaContract, Sign
+from autobook.pipeline import correlator, fx_gate
 from autobook.pipeline.review_parser import (
     Account,
     Decision,
@@ -78,7 +90,7 @@ _CLAIMS = frozenset(
 )
 
 # The outcomes that record nothing, which G2 does not judge (the spec, G2).
-_RECORDS_NOTHING = frozenset({"noop", "kept_orphan"})
+_RECORDS_NOTHING = frozenset({"noop", "kept_orphan", "left_out"})
 
 
 def _path(account: str | None) -> Account | None:
@@ -94,6 +106,9 @@ def _staged(record: staging.ProposalRecord, clearing: set[tuple[str, str, str]])
     # What `review-file` shows as proposed: no one account where a split is stored.
     proposed = None if record.proposed_splits is not None else record.proposed_account
     trade = (proposed, record.source_account, record.currency) in clearing
+    # A row staged before the gate has no `match_held` until the next `propose`. That its one
+    # candidate moves several currencies, the search said in the reason it queued the row with.
+    held = record.match_held or record.queue_reason == correlator._MULTI_CURRENCY_ENTRY
     return StagedRow(
         proposal_id=record.proposal_id,
         date=record.post_date,
@@ -112,11 +127,19 @@ def _staged(record: staging.ProposalRecord, clearing: set[tuple[str, str, str]])
         applied_entry=columns.applied_entry,
         human_correction=columns.human_correction,
         rule_id=record.rule_id,
+        match_held=held,
     )
 
 
-def load_facts(store: staging.Store, review_id: str, coa: CoaContract) -> ReviewFacts:
+def load_facts(
+    store: staging.Store,
+    review_id: str,
+    coa: CoaContract,
+    configured: Mapping[str, Collection[str]] | None = None,
+) -> ReviewFacts:
     """What staging holds for the review ``review_id``, read in the caller's transaction.
+    ``configured`` holds the configured source accounts, colon-form, with their currencies,
+    which the FX-leg gate adds to those staging holds.
 
     :raises StaleReviewError: no review of that ID is recorded.
     """
@@ -128,6 +151,9 @@ def load_facts(store: staging.Store, review_id: str, coa: CoaContract) -> Review
         for proposal, shown in review.row_revisions.items()
     }
     clearing = store.clearing_accounts()
+    currencies = store.held_currencies()
+    for account, listed_currencies in (configured or {}).items():
+        currencies.setdefault(account, set()).update(listed_currencies)
     return ReviewFacts(
         review_id=review_id,
         listed=listed,
@@ -138,6 +164,8 @@ def load_facts(store: staging.Store, review_id: str, coa: CoaContract) -> Review
             (tuple(source.split(":")), currency, entry, proposal)
             for source, currency, entry, proposal in store.claims()
         ),
+        accounts=fx_gate.accounts_of(currencies, coa),
+        gate_results=review.gate_results,
     )
 
 
@@ -216,6 +244,8 @@ class _Table:
             raise self.refuse("an orphaned row takes only `x` or `m`")
 
     def outcome(self) -> str:
+        if self.decision.gate_changed:
+            return "withdraw" if self.replaces_approval() else "left_out"
         if self.row.status == "unverified":
             return self.unverified()
         if self.row.status == "applied":
@@ -223,6 +253,13 @@ class _Table:
         if self.source == "repaired":
             return self.repaired()
         return self.unapplied()
+
+    def replaces_approval(self) -> bool:
+        """Whether the row is approved with other postings than the file saves."""
+        row, decision = self.row, self.decision
+        approved = row.approved_splits or row.approved_account
+        saved = decision.splits or decision.destination
+        return row.status == "approved" and approved not in (None, saved)
 
     def unapplied(self) -> str:  # noqa: PLR0911, PLR0912 - one per cell of R4's table
         """``pending``, ``approved``, ``skipped`` and ``rejected``."""
@@ -259,7 +296,7 @@ class _Table:
             raise self.refuse("this would clear a rebind and restore an orphaned claim")
         if kind == "skip":
             return "noop" if row.status == "skipped" else "skip"
-        if decision.searches_changed:
+        if decision.searches_changed or decision.unshown_currency:
             return "typed_over"
         if kind == "confirm":
             return "confirm"
@@ -382,7 +419,7 @@ def _changes(  # noqa: PLR0912, PLR0915 - one case per outcome
     }
     changes: dict[str, Any]
     match outcome:
-        case "noop" | "kept_orphan":
+        case "noop" | "kept_orphan" | "left_out":
             return {}
         case "withdraw":
             changes = {"status": "pending", **unapproved, "human_correction": None}
@@ -523,6 +560,27 @@ def _check_reasserted(row: StagedRow, decision: Decision, listed: ListedRow) -> 
         )
 
 
+def _left_out(row_id: str, status: str, *, withdrawn: bool) -> str:
+    """What to tell the user of a row that is not decided because the gate's result changed:
+    it is left as it was, unless its approval is ``withdrawn``. A review lists ``pending``
+    rows only, so for any other a new one is no way out."""
+    changed = "the FX-leg gate's result is not the one the review showed"
+    again = "review it again after `autobook propose`"
+    if withdrawn:
+        return (
+            f"row {row_id}: no longer approved, since the file books it elsewhere and"
+            f" {changed}; {again}"
+        )
+    if status == "pending":
+        return f"row {row_id}: left as it was, {changed}; {again}"
+    if status == "approved":
+        return (
+            f"row {row_id}: left as it was, still approved, though {changed}; to withdraw"
+            " the approval, mark it `?` in this file and run `autobook decide` again"
+        )
+    return f"row {row_id}: left as it was, still {status}, since {changed}"
+
+
 def _plan(
     facts: ReviewFacts, decisions: Sequence[Decision]
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
@@ -552,6 +610,14 @@ def _plan(
         if outcome == "queued":
             notices.append(
                 f"row {listed.row_id}: queued, its source or clearing account cannot book it"
+            )
+        if decision.gate_changed:
+            withdrawn = outcome == "withdraw"
+            notices.append(_left_out(listed.row_id, row.status, withdrawn=withdrawn))
+        if outcome == "typed_over" and decision.unshown_currency:
+            notices.append(
+                f"row {listed.row_id}: not approved, its edit is kept; the `open` directive of"
+                " the account it books to should name the row's currency"
             )
     _check_claims(facts, planned, taking)
     return planned, notices
@@ -622,10 +688,16 @@ def record(
 
 
 def decide(
-    store: staging.Store, data: bytes, coa: CoaContract, *, check: bool = False
+    store: staging.Store,
+    data: bytes,
+    coa: CoaContract,
+    configured: Mapping[str, Collection[str]],
+    *,
+    check: bool = False,
 ) -> list[str]:
     """Parse the saved review file ``data`` and record its decisions; with ``check``,
-    validate them and record nothing. The caller holds the store's transaction.
+    validate them and record nothing. ``configured`` is :func:`load_facts`'s. The caller
+    holds the store's transaction.
 
     :raises ReviewFileError: the file does not parse, or a decision is refused (exit 5).
     :raises StaleReviewError: the file is not of a current review (exit 3).
@@ -633,7 +705,7 @@ def decide(
         version 4 (exit 2), with ``check`` too.
     """
     # deferred: #46 - the version gate compares `reviews.version_tuple` here
-    facts = load_facts(store, read_review_id(data), coa)
+    facts = load_facts(store, read_review_id(data), coa, configured)
     decisions = parse_review_file(data, facts)
     for decision in decisions:
         # No review written from staging shows a candidate before correlation is built,
