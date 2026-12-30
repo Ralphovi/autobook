@@ -128,7 +128,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Final
 
-from autobook import contracts, staging
+from autobook import staging
 from autobook.config import Config, KnnThresholds
 from autobook.contracts import (
     Candidate,
@@ -136,9 +136,7 @@ from autobook.contracts import (
     CorpusContract,
     ExistingContract,
     ExistingRequest,
-    ExistingSearch,
     Occurrence,
-    ScreenWindow,
     Sign,
 )
 from autobook.pipeline import correlator, decide, fx_gate, normaliser, rule_staleness, rules
@@ -170,24 +168,13 @@ Existing = Callable[[ExistingRequest], ExistingContract]
 _DIGEST_DIGITS: Final = 12
 _NO_RULES: Final = b"version = 1\n"  # a rules file that holds no rule
 
-# Queue reason of a row whose one candidate the FX-leg gate kept from matching: fixed text.
-_UNCONFIRMED: Final = "an entry already in the ledger needs your confirmation"
-
 # Queue reasons of a source account the ledger changed since admission: fixed text.
 _SOURCE_NOT_OPEN: Final = "the source account is not open on the line's date"
 _SOURCE_CURRENCY: Final = "the source account does not declare the line's currency"
 
-_AND: Final = "; "  # between the reasons of a row that is queued for more than one
-
-# What a row with a kept edit is told of an entry of its amount: fixed texts. The one entry
-# that fits it does not move what the user typed; it does, and the row is not matched to it;
-# or one that does is the match of another line, which nobody has confirmed yet.
-_NOT_THE_TYPED: Final = (
-    "the ledger already holds an entry of this amount that does not move the typed account"
-)
-_THE_TYPED: Final = (
-    "the ledger already holds an entry of this amount that moves the typed account"
-)
+# What a row with a kept edit is told of an entry that moves what the user typed and is the
+# match of another line, which nobody has confirmed yet: fixed text. What it is told of an
+# entry that fits it stands beside the search's own reasons (`correlator._OF_AN_ENTRY`).
 _TYPED_ELSEWHERE: Final = (
     "an entry of this amount that moves the typed account is matched to another line"
 )
@@ -396,9 +383,9 @@ def disposition_rows(
         account that the candidate moves, in whatever currency."""
         row = by_id[proposal_id]
         moved = {m.account for m in candidate.net_movements if Decimal(m.amount) != 0}
-        line = [(account, row.currency, 1) for account in moved]
         return bool(
-            fx_gate.held_legs(row.source_account, line, known) or gated(proposal_id).legs
+            fx_gate.held_movement(row.source_account, row.currency, moved, known)
+            or gated(proposal_id).legs
         )
 
     def passed_over(proposal_id: str, candidate: Candidate) -> bool:
@@ -656,7 +643,8 @@ def _disposed(
         ]
     else:
         # Neither hides the other: the edit has to change, and the entry may be the line.
-        reasons = [gated.problem, search_reason or (_UNCONFIRMED if unconfirmed else None)]
+        told = correlator._UNCONFIRMED if unconfirmed else None
+        reasons = [gated.problem, search_reason or told]
     reason = _joined(*reasons)
     columns = replace(gated.columns, fx_gate=legs, match_held=unconfirmed or None)
     if reason is None:
@@ -667,8 +655,8 @@ def _disposed(
 def _joined(*reasons: str | None) -> str | None:
     """The ``reasons`` as one, in their order and each once; None where there is none. One of
     them can be joined already."""
-    texts = [text for reason in reasons if reason for text in reason.split(_AND)]
-    return _AND.join(dict.fromkeys(texts)) or None
+    texts = [text for reason in reasons if reason for text in reason.split(correlator._AND)]
+    return correlator._AND.join(dict.fromkeys(texts)) or None
 
 
 def _kept(row: UnclassifiedProposal, known: fx_gate.Accounts) -> _Gated:
@@ -795,19 +783,15 @@ def _search(
     several = {account for account, held in currencies.items() if len(held) > 1}
     searches = tuple(
         dict.fromkeys(
-            ExistingSearch(
-                tuple(line.source_account.split(":")),
-                line.currency,
-                line.amount_cents,
-                *correlator._window(line.post_date),
-            )
+            correlator.search_of(line)
             for line in lines.values()
             if line.amount_cents != 0
             # An edited row of such an account is matched with nothing, but is told.
             and (line.source_account not in several or line.proposal_id in edited)
         )
     )
-    answered = existing(_request(currencies, searches=searches))
+    known = set().union(*currencies.values())
+    answered = existing(correlator.ledger_request(known, searches=searches))
     rechosen = {row.proposal_id for row in open_rows}
     claims = [claim for claim in store.claims() if claim[3] not in rechosen]
     unverified = set(store.ids_with_status("unverified"))
@@ -945,7 +929,9 @@ def _entries_told(
         hit = correlator.match_existing([line], answered, over, unverified, ())[pid]
         reason = hit.queue_reason
         if hit.candidate is not None and not _of_the_entry(hit, answered, over, unverified):
-            fits = _NOT_THE_TYPED if passed_over(pid, hit.candidate) else _THE_TYPED
+            fits = correlator._THE_TYPED
+            if passed_over(pid, hit.candidate):
+                fits = correlator._NOT_THE_TYPED
             # That the entry moves several currencies does not bar a create here.
             several = reason == correlator._MULTI_CURRENCY_ENTRY
             reason = _joined(fits, None if several else reason)
@@ -1516,7 +1502,8 @@ def _screen(
         return {}
     own = {a.path for a in coa.accounts if a.root in ("assets", "liabilities")}
     windows = correlator.screen_windows(rows, paired, own)
-    answered = existing(_request(currencies, windows=windows))
+    known = set().union(*currencies.values())
+    answered = existing(correlator.ledger_request(known, windows=windows))
     origins = {
         proposal_id: record.source_account
         for proposal_id, record in store.proposals(
@@ -1552,30 +1539,6 @@ def _screen(
 
 def _key(found: Occurrence) -> _EntryKey:
     return found.autobook_id, found.review_fingerprint  # the latter is its content hash
-
-
-def _request(
-    currencies: Mapping[str, Set[str]],
-    *,
-    searches: tuple[ExistingSearch, ...] = (),
-    windows: tuple[ScreenWindow, ...] = (),
-) -> ExistingRequest:
-    # The configuration takes spellings that are no currency name, such as "X.": no posting
-    # carries one, and the request refuses it.
-    known = sorted(
-        currency
-        for currency in set().union(*currencies.values())
-        if contracts._CURRENCY.fullmatch(currency)
-    )
-    # No clearing or settlement account can be configured before #127.
-    return ExistingRequest(
-        searches=searches,
-        screen_windows=windows,
-        clearing_accounts=(),
-        settlement_accounts=(),
-        known_currencies=tuple(known),
-        settlement_windows=(),
-    )
 
 
 def _columns(result: rules.Classification, knn: KnnResult | None) -> ProposalColumns:

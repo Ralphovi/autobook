@@ -6,13 +6,22 @@ Design: `docs/design/architecture/05-building-block-view.md` (*Review file*), pr
 
 :func:`write_review_file` is the renderer: typed review rows in; the file and the review
 record it implies out. It reads nothing and is deterministic. :func:`review_pending`
-feeds it what staging holds today and records the review; ``autobook review-file`` runs
-it. Staging records no batch, rule-``auto`` or ambiguity gate yet, so every row the command
-shows is ``?``. It does record the FX-leg gate's result, and the file shows it.
-A row whose proposal the user has typed over has no ``rule`` or ``knn`` comment.
-A row the ledger search matched has a comment that says so, and so has one that an entry
-waits to be confirmed for, where its queue reason does not say it; no candidate line is
-shown yet (#299).
+feeds it what staging holds and what the loaded ledger holds of each row, and records the
+review; ``autobook review-file`` runs it. Staging records no batch, rule-``auto`` or
+ambiguity gate yet, so every row the command shows is ``?``. It does record the FX-leg
+gate's result, and the file shows it. A row whose proposal the user has typed over has no
+``rule`` or ``knn`` comment.
+
+Under each row stand the entries of the ledger that are its match or hold it back, as
+:func:`autobook.pipeline.correlator.find_shown` finds them: the exact-match candidates of
+its source account and of each account of the user's that it posts into, and what the
+amount-independent transfer screen finds there. Where the row and its lines do not show
+what an entry means for it, a comment does: the row's match is not in the ledger any more,
+or is there and no line of kind ``m`` shows it, or a line does and ``a`` does not confirm it,
+or several stand there and ``a`` confirms one of them; or an entry that no other row claims
+may be the line, so that ``a`` is refused, or books the line again, and ``m`` confirms it where
+the row takes one; or an entry may be the other side of the line's transfer, which ``a`` books
+again too. No comment names a decision that ``decide`` would refuse as things stand.
 
 Pipeline module: must never import `beancount`.
 """
@@ -21,19 +30,31 @@ from __future__ import annotations
 
 import datetime
 import re
+import sys
 import unicodedata
 from collections import Counter
-from collections.abc import Sequence
-from dataclasses import astuple, dataclass, field
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import astuple, dataclass, field, replace
+from decimal import Decimal
 from typing import Final, Literal, cast
 
 from autobook import staging
-from autobook.pipeline import correlator
+from autobook.contracts import (
+    CoaAccount,
+    CoaContract,
+    ExistingContract,
+    ExistingEntry,
+    ExistingRequest,
+    exact_sum,
+)
+from autobook.pipeline import correlator, fx_gate
 
 __all__ = [
     "MAX_FILE_BYTES",
     "MAX_LINE_BYTES",
+    "Books",
     "Candidate",
+    "Confirming",
     "Entry",
     "FxLeg",
     "Gates",
@@ -92,14 +113,74 @@ _SPLIT: Final = "(split)"
 _ORPHANED: Final = "(orphaned match)"
 _PLACEHOLDERS: Final = frozenset({_NO_ACCOUNT, _SPLIT, _ORPHANED})
 
-# The comment of a matched row: fixed text, naming no entry.
+# The offers that take `a`, which then creates.
+_TAKES_CREATE: Final = ("full", "fx_confirmation", "no_chosen_match")
+
+# What the comments call the entry of a matched row.
+_THE_MATCHED: Final = "the entry this row was matched to"
+# The parts of the comment of a match that a line of kind `m` shows and `a` does not confirm:
+# one section 7 only offers (the spec, R4, *An offered match*), one of which the ledger holds
+# a copy, or one that another row claims, which nothing confirms. The first also begins the
+# comment of a row without a match whose queue reason tells of the entry.
+_OFFERED_MATCH: Final = "an entry already in the ledger may be this line: "
+_CLEAR_U: Final = "clear every u under this row first; then "
+_REMOVE_COPY: Final = "remove its copy from the ledger and review again"
+_CLAIMED: Final = "run `autobook propose` and review again, since another row already claims it"
+_COPIED_AND_CLAIMED: Final = f"remove its copy from the ledger, {_CLAIMED}"
+_BOOKS_AGAIN: Final = "a books the line again"
+_AT_MOST_QUEUES: Final = "at most queues this row"
+_ELSEWHERE: Final = (
+    f"a needs another account first, and then books the line again or {_AT_MOST_QUEUES}"
+)
+
+# The decimal places of an amount in cents.
+_CENT_PLACES: Final = 2
+# The digits an integer may have wherever Python runs: over this, its limit on reading and
+# writing one as text, which JSON is held to as well, can refuse it. An amount of more cents
+# than that is held as units.
+_INTEGER_DIGITS: Final = sys.int_info.str_digits_check_threshold
+
+# The comments of a matched row that no line of kind `m` shows the entry of: fixed texts,
+# naming no entry. The entry is there, but the bookmark accounts for it, or it does not fit
+# the line any more; or the match is lost, and `decide` does not approve the row (the spec,
+# G4).
 _IN_LEDGER: Final = (
     "already in the ledger: typing an account and marking it a would book it twice"
 )
+_LOST_MATCH: Final = (
+    f"{_THE_MATCHED} is not in the ledger any more: run `autobook propose` and review again"
+    " before you approve the row"
+)
+# The comment of a row without a match under which an entry stands that may be its line,
+# such as one booked after `propose` ran, and the ways out of it (:func:`_booked_beside`):
+# `m`, or the removal of a copy that is in its way; the search of the next `propose`, which
+# matches no line of a source with several currencies, none of a source that is not
+# configured and no trade line; or else `s`.
+_BOOKED_BESIDE: Final = (
+    "an entry already in the ledger may be this line, and creating the row books it again: "
+)
+_SEARCH_AGAIN: Final = (
+    "run `autobook propose`, which searches the ledger for this line again, and review again"
+)
+_CONFIGURE: Final = (
+    "to confirm the entry, configure the source account again, run `autobook propose` and"
+    " review again"
+)
+_SKIP_IT: Final = "if it is, mark the row s, or leave it at ?"
+# The most candidate lines a comment names: it is itself one line of the file.
+_NAMED_LINES: Final = 5
+# The queue reason of every trade line, before the IDs of its rules, while no clearing
+# account can be configured (`rules.classify`; #127).
+_TRADE_LINE: Final = "no-clearing-account"
+# The comment of a row without a match under which an entry stands that is no candidate for
+# its match, but moves an account of the row as the other side of a transfer would.
+_OTHER_SIDE: Final = (
+    "an entry already in the ledger may be the other side of this line, and creating the row"
+    f" books it again: {_SKIP_IT}"
+)
 # The comment of a row whose one candidate only the user can confirm.
 _MAY_BE_IN_LEDGER: Final = (
-    "an entry already in the ledger may be this line, so a is refused, whatever the"
-    " account: mark it s, or leave it at ?"
+    "an entry already in the ledger may be this line, so a is refused, whatever the account: "
 )
 
 
@@ -210,6 +291,19 @@ class Gates:
     unqueued: bool | None = None  # the disposition step did not queue the row
 
 
+@dataclass(frozen=True)
+class Confirming:
+    """What `a` would do on a row whose match it does not confirm (:func:`_creates`), beyond
+    what the row and its candidate lines hold."""
+
+    creatable: bool = True  # False: `a` at most queues the row, whatever account it shows
+    change: bool = False  # `a` first needs another account, or one at all
+    change_parts: tuple[int, ...] = ()  # on these posting lines of a proposed split
+    own: bool = False  # an account that has to change is one of the user's own
+    multi: bool = False  # so a line of a multi-currency source takes none of the user's
+    stale: bool = False  # the FX-leg gate's result is not the one the file shows
+
+
 @dataclass(frozen=True, kw_only=True)
 class ReviewRow:
     """One row to review. ``repr`` holds neither the memo nor the name: the memo is not
@@ -244,8 +338,20 @@ class ReviewRow:
     deferring_evidence: bool = False  # settlement evidence defers a balance assertion
     doc_id: int | None = None  # the document-hint line: an ID or a count, never content
     doc_count: int | None = None
-    # A match is recorded in staging, and no candidate line shows it (#299).
+    confirming: Confirming = Confirming()
+    # A match is recorded in staging, its entry is in the ledger, and no line of kind `m`
+    # shows it.
     in_ledger: bool = False
+    # A match is recorded in staging, and its identity resolves to no entry (the spec, G4).
+    lost_match: bool = False
+    # Of the entries that fit the row, each by its identity and fingerprint: those that can
+    # be its line, for no row claims them (`correlator.free_entries`); and those that `decide`
+    # does not take as things stand, for the ledger holds the identity more than once or
+    # another row claims them.
+    unclaimed: frozenset[tuple[str, str]] = frozenset()
+    copied: frozenset[tuple[str, str]] = frozenset()
+    claimed: frozenset[tuple[str, str]] = frozenset()
+    configured: bool = True  # the source account is in the configuration
     # An entry may be the row's line (``match_held``), and the queue reason does not say so.
     may_be_in_ledger: bool = False
 
@@ -303,7 +409,8 @@ def may_premark(row: ReviewRow) -> bool:
     Anything not recorded means no. Nor is a row pre-marked that the design never
     pre-marks: a split the rules tier did not propose, a no-create, orphaned or paused
     row, a line of a multi-currency source, a trade line, a row with settlement
-    evidence, or a create over an entry the file shows under it.
+    evidence, or a create over an entry the file shows under it. Nor is one whose match
+    `decide` would refuse, for a copy of its entry or another row's claim.
     """
     passed = (
         all(gate is True for gate in astuple(row.gates))
@@ -340,7 +447,9 @@ def may_premark(row: ReviewRow) -> bool:
     confirmed = None
     if row.match is not None and row.match.source == "search":
         confirmed = _held_match(row)[1]
-    unconfirmed = row.match is not None and confirmed is None
+    unconfirmed = row.match is not None and (
+        confirmed is None or _has_copy(row, confirmed) or _is_claimed(row, confirmed)
+    )
     return (
         passed
         and not barred
@@ -348,6 +457,19 @@ def may_premark(row: ReviewRow) -> bool:
         and not unconfirmed
         and all(line is confirmed for line in row.candidates)
     )
+
+
+def _has_copy(row: ReviewRow, line: Candidate) -> bool:
+    """Whether the ledger holds a copy of an entry of ``line``, so that `decide` takes none of
+    them: one on the line itself (the spec, R2), or one of its identity anywhere (G2)."""
+    return sum(entry.count for entry in line.entries) > 1 or any(
+        (entry.identity, entry.fingerprint) in row.copied for entry in line.entries
+    )
+
+
+def _is_claimed(row: ReviewRow, line: Candidate) -> bool:
+    """Whether another row claims an entry of ``line`` (G2)."""
+    return any((entry.identity, entry.fingerprint) in row.claimed for entry in line.entries)
 
 
 def _shown_as_proposed(account: str | None) -> bool:
@@ -504,9 +626,183 @@ class _Line:
     text: str = ""
 
 
-def _comments(row: ReviewRow, offer: Offer, held: dict[str, object] | None) -> list[str]:
+def _of_the_match(row: ReviewRow, row_id: str, offer: Offer) -> str | None:
+    """The comment of a row whose `search` match a line of kind `m` shows. Where `a` confirms
+    the match, that is which line it confirms, if another of the kind stands under the row,
+    such as an entry booked since. Else it is how the user confirms the entry instead, and
+    what `a` does.
+
+    `a` confirms no match that section 7 only offers (the spec, R4, *An offered match*), one
+    whose every such line is offered, by the first two conditions of G3's exception: `m` does.
+    And neither confirms an entry that `decide` would not take as things stand (G2): one that
+    another row claims, or of which the ledger holds a copy, on the same line (R2), on another
+    or on none."""
+    match = row.match
+    if (
+        match is None
+        or match.source != "search"
+        or row.status not in ("pending", "approved")
+        or offer not in _TAKES_CREATE
+    ):
+        return None
+    holding = [
+        line
+        for line in row.candidates
+        if line.kind == "m" and any(e.identity == match.entry for e in line.entries)
+    ]
+    if not holding:
+        return None
+    facts = row.confirming
+    named = _named(row_id, holding)
+    offered = all(line.fx_offered for line in holding)
+    copied = _has_copy(row, holding[0])  # so have the others, if it is on several lines
+    # Of the line's entries only the match counts: another row can claim its copy.
+    claimed = any(
+        (entry.identity, entry.fingerprint) in row.claimed
+        for line in holding
+        for entry in line.entries
+        if entry.identity == match.entry
+    )
+    first = _CLEAR_U if any(line.unrelated for line in row.candidates) else ""
+    does = _creates(row, row_id)
+    if not offered and facts.creatable and (row.destination or row.splits):
+        does = _ELSEWHERE  # over the account shown, `a` is refused (G2, G3)
+    if offered and not claimed:
+        way = _to_confirm(named) if copied else _m_on(named)
+        return f"{_OFFERED_MATCH}{first}{way}; {does}"
+    if not (copied or claimed):
+        several = sum(line.kind == "m" for line in row.candidates) > 1
+        return f"{first}a confirms {named}, {_THE_MATCHED}" if several else None
+    way = _REMOVE_COPY
+    if claimed:
+        way = _COPIED_AND_CLAIMED if copied else _CLAIMED
+    return f"{_THE_MATCHED} ({named}) cannot be confirmed now: {first}{way}; {does}"
+
+
+def _creates(row: ReviewRow, row_id: str) -> str:
+    """What `a` does on a row whose match it does not confirm."""
+    facts = row.confirming
+    if not facts.creatable:
+        return "this row cannot be created as shown"
+    if not facts.change:
+        if facts.stale:
+            return "a leaves the row as it is until `autobook propose` has run again"
+        return _BOOKS_AGAIN
+    none = not (row.destination or row.splits)
+    needed = "an account" if none else "another account"
+    where = "".join(
+        f"{' and' if n else ''} on {row_id}.{part}" for n, part in enumerate(facts.change_parts)
+    )
+    text = f"a needs {needed}{where} first"
+    if facts.own:
+        return f"{text} and then {_AT_MOST_QUEUES}"
+    if facts.multi:
+        return f"{text}, not one of your own, and then books the line again"
+    return (
+        f"{text}: with an asset or liability account it then {_AT_MOST_QUEUES}, with any"
+        " other it books the line again"
+    )
+
+
+def _offers_m(line: Candidate, offer: Offer) -> bool:
+    """Whether the offer allows `m` on the line (the spec, R1)."""
+    offered = offer == "full" or (offer == "fx_confirmation" and line.fx_offered)
+    return line.kind == "m" and offered
+
+
+def _named(row_id: str, lines: Sequence[Candidate]) -> str:
+    """``lines`` as a comment names them, by their IDs; no more than a few of them."""
+    named = [
+        f"{row_id}.{line.id}" for line in sorted(lines, key=lambda line: (line.date, line.id))
+    ]
+    if len(named) > _NAMED_LINES:
+        named = [*named[:_NAMED_LINES], _ELLIPSIS]
+    return " or ".join(named)
+
+
+def _m_on(named: str) -> str:
+    return f"m on {named} confirms it"
+
+
+def _to_confirm(named: str) -> str:
+    """What stands in place of :func:`_m_on` where the ledger holds a copy of the entry."""
+    return f"to confirm the entry of {named}, {_REMOVE_COPY}"
+
+
+def _takes_m(row: ReviewRow, line: Candidate, offer: Offer) -> bool:
+    """Whether `decide` takes `m` on the line as things stand: the offer allows it there, and
+    the line stands for one entry (R2), of which the ledger holds no copy and which no other
+    row claims (G2)."""
+    return _offers_m(line, offer) and not _has_copy(row, line) and not _is_claimed(row, line)
+
+
+def _may_be(row: ReviewRow, row_id: str, offer: Offer) -> str | None:
+    """The comment of a row that an entry waits to be confirmed for, where its queue reason
+    does not tell of the entry."""
+    if not row.may_be_in_ledger:
+        return None
+    taking = [line for line in row.candidates if _takes_m(row, line, offer)]
+    way = f"{_m_on(_named(row_id, taking))}; else " if taking else ""
+    return f"{_MAY_BE_IN_LEDGER}{way}mark it s, or leave it at ?"
+
+
+def _booked_beside(row: ReviewRow, row_id: str, offer: Offer) -> str | None:
+    """The comment of a row without a match that `a` would create beside an entry that may
+    be its line, where nothing else on the row says so. The entry can have been booked
+    after `propose` searched for it, or `propose` matches no such row. One that another row
+    claims is that row's line, so this one is a second payment. Where the queue reason tells
+    of the entry, what is left to say is on which lines `decide` takes `m`."""
+    lines = [
+        line
+        for line in row.candidates
+        if any((e.identity, e.fingerprint) in row.unclaimed for e in line.entries)
+    ]
+    if row.match is not None or offer not in _TAKES_CREATE or row.may_be_in_ledger:
+        return None
+    offered = [line for line in lines if _offers_m(line, offer)]
+    taking = [line for line in offered if _takes_m(row, line, offer)]
+    if not lines or correlator.tells_of_entry(row.queue_reason):
+        return f"{_OFFERED_MATCH}{_m_on(_named(row_id, taking))}" if taking else None
+    # Of these only a copy keeps `m`. Of a line another row claims, the entry left without
+    # the copy would be that row's.
+    copied = [line for line in offered if not _is_claimed(row, line)]
+    if taking:
+        way = _m_on(_named(row_id, taking))
+    elif copied:
+        way = _to_confirm(_named(row_id, copied))
+    elif offered or (row.queue_reason or "").startswith(_TRADE_LINE):
+        way = _SKIP_IT
+    else:
+        way = _SEARCH_AGAIN if row.configured else _CONFIGURE
+    return _BOOKED_BESIDE + way
+
+
+def _other_side(row: ReviewRow, offer: Offer) -> str | None:
+    """The comment of a row without a match that `a` would create beside an entry that may
+    be the other side of its transfer: one found only in a destination account, which queues
+    no row, or one of the amount-independent screen, which queues a row only where it was
+    there when `propose` ran. The screens ignore the claims of other rows, and so does
+    this: a side that another line has booked is what it warns of."""
+    screened = {
+        (entry.identity, entry.fingerprint)
+        for screen in row.screens
+        if screen.name in ("exact", "transfer")
+        for entry in screen.entries
+    }
+    found = any(
+        line.kind == "e" and any((e.identity, e.fingerprint) in screened for e in line.entries)
+        for line in row.candidates
+    )
+    # Where an entry waits to be confirmed, `a` is refused, whatever the account.
+    refused = row.may_be_in_ledger or offer not in _TAKES_CREATE
+    return _OTHER_SIDE if found and row.match is None and not refused else None
+
+
+def _comments(
+    row: ReviewRow, row_id: str, offer: Offer, held: dict[str, object] | None
+) -> list[str]:
     """The ``#`` lines above a row line. The one R1 wants directly above it comes last,
-    the one of a held match above that, and the pause above both."""
+    above that the one of a held match or of a `search` match, and the pause above those."""
     notes: list[str] = []
     if row.method == "rule":
         notes.append("rule" if row.rule_id is None else f"rule {_shown(row.rule_id)}")
@@ -525,9 +821,14 @@ def _comments(row: ReviewRow, offer: Offer, held: dict[str, object] | None) -> l
         notes.append("; ".join(hints))
     if row.queue_reason is not None:
         notes.append(f"queued: {_shown(row.queue_reason)}")
-    # deferred: #299 - interim, until the candidate line shows the entry.
     notes.extend([_IN_LEDGER] if row.in_ledger else [])
-    notes.extend([_MAY_BE_IN_LEDGER] if row.may_be_in_ledger else [])
+    notes.extend([_LOST_MATCH] if row.lost_match else [])
+    beside = (
+        _may_be(row, row_id, offer),
+        _booked_beside(row, row_id, offer),
+        _other_side(row, offer),
+    )
+    notes.extend(filter(None, beside))
     if row.clearing_destination is not None:
         notes.append("trade line: the clearing account is fixed")
     gate = "; ".join(
@@ -549,6 +850,7 @@ def _comments(row: ReviewRow, offer: Offer, held: dict[str, object] | None) -> l
             "match kept, not marked: an identical entry shares its line; "
             f"{reject}to withdraw the match, remove the copy and review again"
         )
+    notes.extend(filter(None, [_of_the_match(row, row_id, offer)]))
     if no_create:
         notes.append(f"out of scope ({gate}): no create" if gate else "out of scope: no create")
     elif offer == "evidence_only":
@@ -567,7 +869,7 @@ def _account_column(row: ReviewRow) -> str:
 
 def _row_lines(row: ReviewRow, row_id: str, offer: Offer) -> list[str | _Line]:
     held, named = _held_match(row)
-    lines: list[str | _Line] = [*_comments(row, offer, held)]
+    lines: list[str | _Line] = [*_comments(row, row_id, offer, held)]
     lines.append(
         _Line(
             row_id,
@@ -779,9 +1081,21 @@ def write_review_file(review_id: str, rows: Sequence[ReviewRow]) -> Review:
 # --- the pending queue -------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Books:
+    """What ``review-file`` reads besides staging: the loaded ledger's chart of accounts
+    and its ``existing`` contract, and the configured source accounts, colon-form, with
+    their currencies."""
+
+    coa: CoaContract
+    existing: Callable[[ExistingRequest], ExistingContract] = field(repr=False)
+    sources: Mapping[str, Collection[str]]
+
+
 def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
-    """What staging holds of the row. It records no batch gate, no candidates and no
-    number of currencies; what is not recorded stays unset, so the row is ``?``.
+    """What staging holds of the row. It records no batch gate; what is not recorded
+    stays unset, so the row is ``?``. What the ledger holds of the row is added by
+    :func:`_with_entries`.
 
     ``method`` describes what the classifier proposed. Where the user has typed over that
     (:func:`autobook.staging.holds_typed`), it is left out, so the row has no comment that
@@ -822,7 +1136,9 @@ def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
             unqueued=None if queued is None else not queued,
         ),
         fx_legs=legs,
-        in_ledger=pending.matched_entry is not None,
+        match=None
+        if pending.matched_entry is None
+        else Match(pending.matched_entry, cast("MatchSource", pending.match_source)),
         # Any other reason of such a row is the search's or the gate's own, about the entry.
         # That of a row with a kept edit can go on, with what is known of a transfer.
         may_be_in_ledger=bool(pending.match_held)
@@ -830,14 +1146,238 @@ def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
     )
 
 
-class UnshowableRowError(ValueError):
-    """A staged row the file cannot show. The message names its proposal ID, where that
-    is one, and nothing else of the row."""
+def _transfer_row(pending: staging.PendingProposal) -> correlator.TransferRow:
+    """The row as the searches read it, with its proposed postings."""
+    if pending.proposed_splits is not None:
+        postings = tuple(staging.load_splits(pending.proposed_splits))
+    elif pending.proposed_account:
+        postings = ((tuple(pending.proposed_account.split(":")), -pending.amount),)
+    else:
+        postings = ()
+    return correlator.TransferRow(
+        pending.proposal_id,
+        pending.source_account,
+        pending.post_date,
+        pending.amount,
+        pending.currency,
+        "pending",
+        postings,
+    )
 
-    def __init__(self, proposal_id: object) -> None:
+
+def _places(number: Decimal) -> int:
+    """The decimal places ``number`` states."""
+    # The contract's numbers are finite, so the exponent is an integer.
+    return max(-cast("int", number.as_tuple().exponent), 0)
+
+
+def _units(numbers: Sequence[Decimal]) -> int | str:
+    """The exact sum of ``numbers`` as the file holds an amount: integer cents, or, where
+    it is no whole number of them, a decimal string with as many places as the number that
+    states the most. So is one of more cents than ``_INTEGER_DIGITS`` holds, with the two
+    places that the file shows either way.
+
+    :raises ValueError: written out, it is longer than a line of the file can be. A plugin
+        can post 1E+999999999.
+    """
+    total = exact_sum(numbers)
+    sign, figures, _ = total.as_tuple()
+    digits = "".join(map(str, figures)).rstrip("0")
+    exponent = total.adjusted() - len(digits) + 1  # of the last digit that is not zero
+    whole = exponent >= -_CENT_PLACES
+    places = _CENT_PLACES if whole else max(map(_places, numbers))
+    if max(places, total.adjusted()) > MAX_LINE_BYTES:
+        raise ValueError("an amount the file cannot show")
+    digits += "0" * (exponent + places)
+    minus = "-" if sign else ""
+    if whole and len(digits) <= _INTEGER_DIGITS:
+        return int(f"{minus}{digits}")
+    digits = digits.zfill(places + 1)
+    return f"{minus}{digits[:-places]}.{digits[-places:]}"
+
+
+def _other_account(
+    entry: ExistingEntry, searched: tuple[str, ...]
+) -> tuple[str | None, tuple[Posting, ...]]:
+    """The account column of a candidate line: the other account of an entry of two
+    postings in one currency, else ``(split)`` and every posting (the spec, R1)."""
+    others = [p.account for p in entry.postings if p.account != searched]
+    currencies = {p.units.currency for p in entry.postings}
+    if len(entry.postings) == 2 and len(currencies) == 1 and len(others) == 1:  # noqa: PLR2004
+        return ":".join(others[0]), ()
+    return None, tuple(
+        Posting(":".join(p.account), _units([Decimal(p.units.number)]), p.units.currency)
+        for p in entry.postings
+    )
+
+
+def _lines(
+    row: ReviewRow, searched: Sequence[correlator.Searched], known: fx_gate.Accounts
+) -> tuple[tuple[Candidate, ...], tuple[Screen, ...]]:
+    """The candidate lines of what the screens found, one for each review fingerprint,
+    and what each screen found (the spec, R1 to R3)."""
+    source = tuple(row.source_account.split(":"))
+    screens: list[Screen] = []
+    copies: dict[str, Counter[str]] = {}  # by fingerprint, then by identity
+    entries: dict[str, ExistingEntry] = {}
+    matching: set[str] = set()  # what passes the match predicate in the source account
+    in_source: set[str] = set()
+    elsewhere: dict[str, set[tuple[str, ...]]] = {}
+    for found in searched:
+        counted = Counter((f.identity, f.fingerprint) for f in found.entries)
+        shown = tuple(Entry(*key, count) for key, count in counted.items())
+        screens.append(Screen(found.screen, ":".join(found.account), shown))
+        for each in found.entries:
+            entries[each.fingerprint] = each.entry
+            of_line = copies.setdefault(each.fingerprint, Counter())
+            # Each screen finds every copy it finds at all, so the copies are never summed.
+            of_line[each.identity] = max(
+                of_line[each.identity], counted[each.identity, each.fingerprint]
+            )
+            if found.account == source:
+                in_source.add(each.fingerprint)
+                if found.screen == "exact":
+                    matching.add(each.fingerprint)
+            else:
+                elsewhere.setdefault(each.fingerprint, set()).add(found.account)
+    # Each screen runs in every account of the row, in the order of its postings.
+    legs = [found.account for found in searched]
+    lines: list[Candidate] = []
+    for fingerprint, identities in copies.items():
+        entry = entries[fingerprint]
+        only = () if fingerprint in in_source else elsewhere[fingerprint]
+        destinations = sorted(only, key=legs.index)
+        account = destinations[0] if destinations else source
+        kind: Literal["m", "e"] = "m" if fingerprint in matching else "e"
+        other, postings = _other_account(entry, account)
+        lines.append(
+            Candidate(
+                kind=kind,
+                date=entry.date,
+                entries=tuple(Entry(i, fingerprint, n) for i, n in identities.items()),
+                amount=_units(entry.posted(account, row.currency)),
+                currency=row.currency,
+                account=other,
+                postings=postings,
+                narration=entry.narration or "",
+                fx_offered=kind == "m"
+                and fx_gate.only_offered(row.source_account, row.currency, entry, known),
+                destinations=tuple(":".join(a) for a in destinations),
+            )
+        )
+    return tuple(lines), tuple(screens)
+
+
+def _unbookable(
+    account: CoaAccount | None,
+    date: datetime.date,
+    currency: str,
+    *,
+    declared: bool = False,
+) -> str | None:
+    """Why a row of ``date`` and ``currency`` cannot book a posting to ``account``, or
+    None. ``declared``: the account's `open` must name the currency; one that names none
+    allows it only where ``declared`` is false (AGENTS.md, *The currency is read*)."""
+    if account is None:
+        return "no such account in the ledger"
+    if date < account.open or (account.close is not None and date > account.close):
+        return "the account is not open on the row's date"
+    if (account.currencies or declared) and currency not in account.currencies:
+        return "the account does not allow the row's currency"
+    return None
+
+
+def _confirming(row: ReviewRow, books: Books, known: fx_gate.Accounts) -> Confirming:
+    """What `a` on ``row`` would do, as `decide` judges it now."""
+    chart = {":".join(a.path): a for a in books.coa.accounts}
+    parts = [(p.account, cast("int", p.amount)) for p in row.splits]
+    if not parts and row.destination:
+        parts = [(row.destination, -row.amount)]
+    postings = [(tuple(a.split(":")), row.currency, cents) for a, cents in parts]
+    legs = fx_gate.held_legs(row.source_account, postings, known)
+    excluded = {":".join(leg.account) for leg in legs if leg.result != fx_gate.UNKNOWN_CURRENCY}
+    change = [
+        number
+        for number, (account, _) in enumerate(parts, 1)
+        if account in excluded
+        or _unbookable(chart.get(account), row.date, row.currency) is not None
+    ]
+    changed = [parts[number - 1][0] for number in change]
+    source = chart.get(row.source_account)
+    return Confirming(
+        creatable=_unbookable(source, row.date, row.currency, declared=True) is None,
+        change=bool(change) or not parts,
+        change_parts=tuple(change) if row.splits else (),
+        own=any(a in chart and chart[a].root in ("assets", "liabilities") for a in changed),
+        multi=bool(row.multi_currency),
+        stale={(leg.account, leg.currency, leg.result) for leg in legs}
+        != {(tuple(f.account.split(":")), f.currency, f.result) for f in row.fx_legs},
+    )
+
+
+def _with_entries(
+    store: staging.Store,
+    books: Books,
+    pending: Sequence[staging.PendingProposal],
+    rows: Sequence[ReviewRow],
+) -> list[ReviewRow]:
+    """``rows`` with what the loaded ledger holds of each.
+
+    :raises UnshowableRowError: the file cannot show an entry under a row.
+    """
+    currencies = store.held_currencies()
+    for account, configured in books.sources.items():
+        currencies.setdefault(account, set()).update(configured)
+    known = fx_gate.accounts_of(currencies, books.coa)
+    matched = {p.proposal_id: p.matched_entry for p in pending if p.matched_entry}
+    found = correlator.find_shown(
+        [_transfer_row(p) for p in pending],
+        matched,
+        store,
+        books.coa,
+        set().union(*currencies.values()),
+        books.existing,
+    )
+    shown: list[ReviewRow] = []
+    for row in rows:
+        ledger = found[row.proposal_id]
+        try:
+            candidates, screens = _lines(row, ledger.searched, known)
+        except (TypeError, ValueError):
+            # The exception's words may quote the entry, so they are dropped.
+            raise UnshowableRowError(row.proposal_id, entry=True) from None
+        matching = [line for line in candidates if line.kind == "m"]
+        held = {entry.identity for line in matching for entry in line.entries}
+        row = replace(  # noqa: PLW2901 - the row, completed
+            row,
+            multi_currency=len(currencies.get(row.source_account, ())) > 1,
+            # A section 7 confirmation on the row's own ground: the gate holds its postings,
+            # and an entry can be its match (the spec, *Offer*).
+            fx_ground=bool(row.fx_legs and matching),
+            candidates=candidates,
+            screens=screens,
+            in_ledger=row.match is not None and row.match.entry not in held and not ledger.lost,
+            lost_match=ledger.lost,
+            unclaimed=ledger.free,
+            copied=ledger.copied,
+            claimed=ledger.claimed,
+            configured=row.source_account in books.sources,
+        )
+        shown.append(replace(row, confirming=_confirming(row, books, known)))
+    return shown
+
+
+class UnshowableRowError(ValueError):
+    """A staged row the file cannot show, or with ``entry`` one that has such an entry of
+    the ledger under it. The message names its proposal ID, where that is one, and nothing
+    else of the row or of the entry."""
+
+    def __init__(self, proposal_id: object, *, entry: bool = False) -> None:
         shown = isinstance(proposal_id, str) and _PROPOSAL_ID.fullmatch(proposal_id)
         self.proposal_id = proposal_id if shown else None
         what = f"the staged row {proposal_id}" if shown else "a staged row"
+        if entry:
+            what = f"an entry of the ledger that may belong to {what}"
         super().__init__(f"{what} cannot be shown; nothing was recorded")
 
 
@@ -853,12 +1393,13 @@ class ReviewTooLargeError(ValueError):
         )
 
 
-def review_pending(store: staging.Store) -> str | None:
+def review_pending(store: staging.Store, books: Books) -> str | None:
     """The review file of the pending queue, its review recorded; None, with nothing
     recorded, if the queue is empty. The caller holds the store's transaction, so the
     review is recorded in the one that read the rows.
 
-    :raises UnshowableRowError: a staged row is not one the file can show.
+    :raises UnshowableRowError: a staged row, or an entry under it, is not one the file
+        can show.
     """
     pending = staging.pending_queue(store)
     if not pending:
@@ -870,7 +1411,7 @@ def review_pending(store: staging.Store) -> str | None:
         except (TypeError, ValueError):
             # The exception's words may quote the row, so they are dropped.
             raise UnshowableRowError(proposal.proposal_id) from None
-    review = write_review_file(staging.new_ulid(), rows)
+    review = write_review_file(staging.new_ulid(), _with_entries(store, books, pending, rows))
     revisions = {
         p.proposal_id: {"row_id": review.row_ids[p.proposal_id], "revision": p.revision}
         for p in pending

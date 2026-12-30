@@ -280,7 +280,18 @@ class Ledger(World):
         text = marked(self.review(), self.row(memo), "a", account)
         decided = self.decide(text)
         assert decided.code == 0, decided.err
+        self.approve_as_proposed(memo)
         assert self.row(memo)["status"] == "approved"
+
+    def approve_as_proposed(self, memo: str) -> None:
+        """Where ``decide`` has kept the row's edit instead of approving it, since the
+        review did not search an account typed (R3): another ``propose``, which proposes
+        the row with the edit, and ``a`` on that."""
+        if self.row(memo)["status"] != "pending":
+            return
+        self.again()
+        decided = self.decide(marked(self.review(), self.row(memo), "a"))
+        assert decided.code == 0, decided.err
 
 
 def _money(cents: int) -> str:
@@ -323,7 +334,7 @@ def descriptor_1_restored() -> Iterator[None]:
 # --- 1 to 3. the search ------------------------------------------------------------------
 
 
-def test_a_line_booked_by_hand_is_matched_and_listed_with_a_comment(world: Ledger) -> None:
+def test_a_line_booked_by_hand_is_matched_and_listed_with_its_entry(world: Ledger) -> None:
     world.book(6, (A, -1000), (FOOD, 1000))
     world.proposed(
         world.lines(A, ("GROCER ONE", -1000, 5), ("GROCER TWO", -700, 6), ("NOTICE", 0, 7))
@@ -341,9 +352,12 @@ def test_a_line_booked_by_hand_is_matched_and_listed_with_a_comment(world: Ledge
     row = next(
         n for n, line in enumerate(lines) if line.startswith(world.proposal("GROCER ONE")[-6:])
     )
-    assert lines[row - 1] == f"#   {IN_LEDGER}"
-    assert sum(IN_LEDGER in line for line in lines) == 1
-    assert "by hand" not in text
+    # The entry stands under the row, in place of the comment that only said there was one.
+    proposal = world.proposal("GROCER ONE")[-6:]
+    line_id = f"{proposal}.m{world.content_hash('by hand')[:12]}"
+    assert lines[row + 1].split()[:3] == [line_id, "-", "2026-01-06"]
+    assert lines[row + 1].endswith("by hand")
+    assert IN_LEDGER not in text
 
     # Saved as it is, the review records nothing against the match.
     before = world.row("GROCER ONE")
@@ -365,10 +379,14 @@ def test_two_candidates_are_ambiguous_and_the_proposal_is_shown(world: Ledger) -
     assert shown(text)[row["proposal_id"][-6:]] == ("?", FOOD)
     assert IN_LEDGER not in text
 
-    # With one of them chosen, the comment on the match follows the reason.
+    # With one of them chosen, its line shows the entry, and no comment says so.
     world.set("GROCER ONE", matched_entry=world.content_hash("first"), match_source="chosen")
     lines = world.review().splitlines()
-    assert lines[lines.index(f"#   queued: {AMBIGUOUS}") + 1] == f"#   {IN_LEDGER}"
+    under = lines[lines.index(f"#   queued: {AMBIGUOUS}") + 1 :]
+    assert [line.split()[0].partition(".")[2][:13] for line in under[1:]] == [
+        f"m{world.content_hash(narration)[:12]}" for narration in ("first", "second")
+    ]
+    assert not any(IN_LEDGER in line for line in lines)
 
 
 def test_an_edited_entry_is_searched_again(world: Ledger) -> None:

@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 
 from tests.test_propose_classify import marked, rule, shown, trade
-from tests.test_propose_correlate import IN_LEDGER, RULES, A, B
+from tests.test_propose_correlate import RULES, A, B
 from tests.test_propose_typed_over import (
     AMBIGUOUS,
     ELSEWHERE,
@@ -341,7 +341,8 @@ def test_a_skipped_line_booked_by_hand_is_proposed_as_a_match(
     world.assert_matched(X, world.content_hash("by hand"))
     text = world.review()
     assert shown(text)[world.proposal(X)[-6:]] == ("?", "(none)")
-    assert IN_LEDGER in world.comments(text)
+    line_id = f"{world.proposal(X)[-6:]}.m{world.content_hash('by hand')[:12]}"
+    assert f"\n{line_id}  -" in text
 
 
 # --- 3. nothing to match -----------------------------------------------------------------
