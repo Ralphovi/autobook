@@ -763,8 +763,11 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   error names no memo, name, account or amount; the file carries no document content.
   A description that would make a line longer than half the parser's line limit is cut
   short with an ellipsis, and `review-file` refuses (exit 2, nothing recorded) a review
-  whose file would be over the parser's limits, so it writes no file its own parser
-  refuses.
+  whose file would be over the parser's limits, or one with a row or candidate line of
+  more than 10,000 posting lines, so it writes no file its own parser refuses. An account
+  whose own name reads as a placeholder is shown as `(none)`, so the column is never taken
+  for the placeholder it spells. `decide` still takes the name itself, as a review written
+  before that rule shows it, for left as written; `a` on it aborts either way.
   Only a description is cut or marked as cut: a line without one, every posting line
   included, ends with its account, since the parser would read the ellipsis as one more
   column.
@@ -780,7 +783,10 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   account), a date, amount or currency that differs from staging, a split that does not
   sum to zero, or a decision the specification's decide table refuses aborts the whole
   file (exit 5) with a line number. A column left as written is the staged account, never
-  the shown text read back. A file with no header, a header that names no recorded review,
+  the shown text read back, also on an untouched part of a split the user writes. The one
+  exception is a part shown like another part of the proposal that has another account:
+  the file does not say which one is meant, so it is read as typed.
+  A file with no header, a header that names no recorded review,
   or a row not in that review or re-proposed since exits 3. An `x` on a row line exits 5
   with one fixed text, whatever the row's offer and status: a bank line ends in the
   ledger, so the review rejects none (#303; `x` in the rule candidate file is another
@@ -812,7 +818,14 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   `autobook-id`. These checks run against the ledger loaded for that call, and while a row's
   match resolves to no entry, no file approves the row. Otherwise the file is refused
   (exit 5), naming no entry. A create over entries edited or deleted since the review is
-  accepted: the second search before writing is apply's (#38). Where a row's match cannot be
+  accepted: the second search before writing is apply's (#38). But every `a` that would
+  record a create is refused where an entry the review showed as one section 7 only offers
+  is still in the ledger as shown and section 7 no longer only offers it, for example after
+  an `open` directive changed: the line would be booked beside it. The refusal says how to
+  get a new review that lists the row. The ledger is searched for these entries only where
+  an `a` would create the row, so a search that fails (exit 2) ends no file that creates
+  nothing. This is judged when `decide` runs, so a change after it is not seen until apply
+  searches again (#38). Where a row's match cannot be
   confirmed as things stand, since the ledger holds a copy of its entry or another row
   claims it, `a` with an account typed over is still approved as a create, which books the
   payment again. A comment above the row says that `a` does not confirm the entry and names

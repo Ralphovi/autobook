@@ -1997,13 +1997,17 @@ hold one currency, and the row is `pending` or `approved`. The account `a` appro
 one the file shows, so a row is `?` where escaping (R11) would show the destination, a
 split posting's account, the source account, a kNN candidate or the currency other than as
 proposed, or where an account reads as one of the account column's placeholders
-(`(none)`, `(split)`, `(orphaned match)`). It never does for a split the rules tier did
-not propose (kNN and the LLM name one account),
-a no-create, orphaned or paused row, a §7 FX confirmation, a trade line, a row with
-settlement evidence, or a create over an entry shown under the row; the only candidate
-line `a` stands beside is the `search` match it confirms. A `search` match on a line §7
-offers (`fx_offered`) is provisional: it is never named in `held_match`, so the row is `?`
-and `a` on it is a create, and only `m` confirms that entry.
+(`(none)`, `(split)`, `(orphaned match)`). A staged account named like one of them, which
+Beancount cannot open, is shown as `(none)`, on the row and on a part of a proposed split,
+so that the file saved unchanged is accepted, and a comment on what `a` needs asks for "an
+account" there, not for "another account". `decide` also takes the name as an older review
+shows it, as spelled, for left as written. `may_premark` never writes `a` for a split the
+rules tier did not propose (kNN and the LLM name one account), a no-create, orphaned or
+paused row, a §7 FX confirmation, a trade line, a row with settlement evidence, or a
+create over an entry shown under the row; the only candidate line `a` stands beside is the
+`search` match it confirms. A `search` match on a line §7 offers (`fx_offered`) is
+provisional: it is never named in `held_match`, so the row is `?` and `a` on it is a
+create, and only `m` confirms that entry.
 
 Under R5, `u` is written again on a line the judgement in force covers wherever the
 specification allows it. A line of settlement evidence is one whose entries the review
@@ -2018,13 +2022,15 @@ The format is proposal 0005 §12's; every rule of its bytes and lines is the
 [review-file specification](../specs/review-file/v1.md)'s: framing and encoding (R7), the
 header (R8), row IDs (R9), columns and layout (R10), echoed text (R11), the comment lines
 (R12) and errors (R13). The limits are `MAX_FILE_BYTES` and `MAX_LINE_BYTES` in
-`pipeline/review_file.py`, which the parser reads. Where the code differs from it, or does
-what it leaves undecided, its *Open questions* say so (38 to 43, 58, 62 to 65), but for two
-things. The renderer takes numbers only for the document hint, and D3 (#41) brings it to the
-form that the document coming with it gives (R12). And the comments about an entry that the
-specification does not list (*Entries under a row*) are written after the `queued:` line's
-place, but for those of a matched entry that an `m` line shows, which take the place of an
-offered match's.
+`pipeline/review_file.py`, which the parser reads. `review-file` also refuses the review
+(exit 2) where a row or candidate line would need more than 10,000 posting lines (R9), so
+it writes no line number its own parser cannot read. Where the code differs from the
+specification, or does what it leaves undecided, its *Open questions* say so (41 to 43,
+58, 62 to 65), but for two things. The renderer takes numbers only for the document hint,
+and D3 (#41) brings it to the form that the document coming with it gives (R12). And the
+comments about an entry that the specification does not list (*Entries under a row*) are
+written after the `queued:` line's place, but for those of a matched entry that an `m` line
+shows, which take the place of an offered match's.
 
 - **`reviews.gate_results`** is keyed by proposal ID, one list per listed row with one
   object per FX leg the file shows: `{"account": […], "currency": "…", "result": "…"}`;
@@ -2074,8 +2080,10 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
   for a rebind `applied_entry`, and `approved` in `reviews.baselines`. A row the file omits,
   or no longer marks, is withdrawn only where it is `approved`.
 - An account column left as `review-file` wrote it is the staged account, never the shown
-  text read back, which escaping may have changed; the parts of a split the user writes are
-  read as text (the specification, R11). `a` with the row's account typed over is a create
+  text read back, which escaping may have changed. That holds for an untouched part of a
+  split the user writes too, the one with the proposed part's number, but where two parts of
+  the proposal are shown alike with different accounts: such a column is read as text (the
+  specification, R11). `a` with the row's account typed over is a create
   to the typed account, never a confirm of the match the review proposed (the
   specification, C129), and that account must be open on the row's date and allow its
   currency (L1). An `a` that names no account and confirms nothing is refused; on a row that
@@ -2161,8 +2169,9 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
 
 **What `decide` asks the ledger** (#299). An approval is bound to the entries the review
 showed: `decide` takes them from the review record and computes none again. It judges the
-entry a row matches, or holds as its match, against the ledger as loaded now, and refuses
-the file (exit 5) otherwise:
+entry a row matches, or holds as its match, and, where an `a` would create the row, each
+entry the review showed as one section 7 only offers. It judges them against the ledger as
+loaded now, and refuses the file (exit 5) otherwise:
 
 - `m`, or an `a` that confirms, needs the entry of that identity to be there once (a held
   match: no more often than the review counted), with the review fingerprint shown, passing
@@ -2174,8 +2183,14 @@ the file (exit 5) otherwise:
   row (G4). A file that books nothing is accepted, and where it clears the match or
   releases the claim the row gets a new revision, so no older review can approve it.
 - A create over a `search` match the review did not show as proposed is refused (G3),
-  except where every `m` line holding the entry had `fx_offered` and the entry is still one
-  section 7 only offers.
+  except where every `m` line holding the entry had `fx_offered`.
+- Every `a` that would record a create is refused (G5) where an entry on an `m` line with
+  `fx_offered` is still in the ledger as shown and section 7 no longer only offers it,
+  whatever the row's status and match by then, and also where the account was typed over.
+  An edit that changes a search is kept instead. The message says how to get a new review
+  that lists the row, by the row's status. Only for such an `a` is the ledger searched for
+  these entries. So over a ledger that loads but cannot be searched, that file ends with
+  exit 2, while one that creates nothing for the row is not held up by G5.
 - A create over candidate lines records what was shown (R3), edited or deleted since or
   not; the second search before writing is apply's (#38).
 
