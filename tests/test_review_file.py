@@ -201,6 +201,9 @@ def test_a_typed_batch_renders_the_golden_file() -> None:
 def test_row_ids_are_lengthened_until_they_tell_the_rows_apart() -> None:
     review = _render(_row("A0XXXXXX"), _row("B0XXXXXX"), _row("YYYYYY"))
     assert sorted(review.row_ids.values()) == ["9XYYYYYY", "A0XXXXXX", "B0XXXXXX"]
+    # And by no more than that: here a seventh character is enough (C308).
+    review = _render(_row("8KHPV4Y"), _row("AKHPV4Y"), _row("PNQBYZB"))
+    assert sorted(review.row_ids.values()) == ["8KHPV4Y", "AKHPV4Y", "PNQBYZB"]
 
 
 def test_one_millisecond_of_proposal_ids_gets_distinct_row_ids() -> None:
@@ -461,6 +464,12 @@ def _special_rows() -> list[Any]:
     other = one("8a", date=_day(12), account="Ausgaben:Freizeit", narration="Zeta Markt")
     held_entry = one("3b", entries=(entry(_fp("3b"), _fp("3b"), count=2),))
     searched = one("5e")
+    # The gate holds the postings of the rule that decides the row.
+    excluded = {
+        "out_of_scope": True,
+        "destination": POUNDS,
+        "fx_legs": (review_file.FxLeg(POUNDS, "EUR", "FX leg"),),
+    }
     return [
         # orphan
         _row(
@@ -477,6 +486,8 @@ def _special_rows() -> list[Any]:
             source_account=BROKER,
             out_of_scope=True,
             destination=POUNDS,
+            method=None,
+            rule_id=None,
             gates=review_file.Gates(batch=True, fx_leg=False),
             fx_legs=(
                 review_file.FxLeg(POUNDS, "GBP", "held back"),
@@ -486,15 +497,45 @@ def _special_rows() -> list[Any]:
             candidates=(evidence,),
             screens=(exact(BROKER), screen("settlement", BROKER, evidence.entries)),
         ),
-        # no_create_multi, with a chosen match an identical entry shares the line of.
+        # no_create: rule-excluded, with the same evidence.
+        _row(
+            "XCDED1",
+            source_account=BROKER,
+            deferring_evidence=True,
+            candidates=(evidence,),
+            screens=(exact(BROKER), screen("settlement", BROKER, evidence.entries)),
+            **excluded,
+        ),
+        # no_create: held back until its build step, so there is no gate result to show.
+        _row("STEPS2", out_of_scope=True, method=None, rule_id=None),
+        # no_create_multi: rule-excluded, with a chosen match an identical entry shares the
+        # line of.
         _row(
             "MANY04",
             status="approved",
-            out_of_scope=True,
             multi_currency=True,
             match=review_file.Match(_fp("3b"), "chosen"),
             candidates=(held_entry,),
             screens=(exact(GIRO, held_entry),),
+            **excluded,
+        ),
+        # full: a line of a multi-currency source, its chosen match written again.
+        _row(
+            "MC24QR",
+            status="approved",
+            multi_currency=True,
+            match=review_file.Match(_fp("d0"), "chosen"),
+            candidates=(split, other),
+            screens=(exact(GIRO, split, other),),
+        ),
+        # full: the same, with an identical entry on the line of the match.
+        _row(
+            "MC32QQ",
+            status="approved",
+            multi_currency=True,
+            match=review_file.Match(_fp("3b"), "chosen"),
+            candidates=(held_entry, other),
+            screens=(exact(GIRO, held_entry, other),),
         ),
         # full: a trade line's automatic match, never pre-marked.
         _row(
@@ -546,7 +587,11 @@ def test_each_offer_and_what_the_review_records_for_it() -> None:
     assert offers == {
         "RPHAN2": "orphan",
         "FXHED3": "no_create",
+        "XCDED1": "no_create",
+        "STEPS2": "no_create",
         "MANY04": "no_create_multi",
+        "MC24QR": "full",
+        "MC32QQ": "full",
         "TRADE5": "full",
         "EVDNC6": "full",
         "FXCNF7": "fx_confirmation",
@@ -593,12 +638,21 @@ def test_each_offer_and_what_the_review_records_for_it() -> None:
             }
         ]
     }
+    broker = ["Aktiva", "Broker", "Verrechnung"]
     assert records["FXHED3"]["shown"]["exact"] == [  # empty is not none
-        {"account": ["Aktiva", "Broker", "Verrechnung"], "entries": []}
+        {"account": broker, "entries": []}
     ]
+    trade = records["TRADE5"]
+    found = [{"identity": _fp("5e"), "fingerprint": _fp("5e"), "count": 1}]
+    assert [(line["id"], line["entries"]) for line in trade["lines"]] == [
+        ("m5e0000000000", found)
+    ]
+    searched = [{"account": broker, "entries": found}]
+    assert trade["shown"] == {"exact": searched, "settlement": searched}
 
     held = {tail: record["held_match"] for tail, record in records.items()}
     assert held["RECRD8"] == {"line": "m2c0000000000", "match_source": "chosen"}
+    assert held["MC24QR"] == {"line": "md00000000000", "match_source": "chosen"}
     assert held["TRADE5"] == {"line": "m5e0000000000", "match_source": "search"}
     assert held["MANY04"] == {
         "line": None,
@@ -607,9 +661,10 @@ def test_each_offer_and_what_the_review_records_for_it() -> None:
         "fingerprint": _fp("3b"),
         "count": 2,
     }
+    assert held["MC32QQ"] == held["MANY04"]
     assert held["RPHAN2"] is None
     assert records["RPHAN2"]["orphaned_claim"] == "the old entry"
-    assert [r["orphaned_claim"] for t, r in records.items() if t != "RPHAN2"] == [None] * 6
+    assert {r["orphaned_claim"] for t, r in records.items() if t != "RPHAN2"} == {None}
 
     legs = review.gate_results[_pid("FXHED3")]
     assert legs == [
@@ -624,7 +679,11 @@ def test_each_offer_and_what_the_review_records_for_it() -> None:
             "result": "possible FX leg",
         },
     ]
-    assert {t for t, r in review.gate_results.items() if r} == {_pid("FXHED3")}
+    assert {t[-6:] for t, r in review.gate_results.items() if r} == {
+        "FXHED3",
+        "XCDED1",
+        "MANY04",
+    }
     json.dumps([review.baselines, review.gate_results], allow_nan=False)
 
 
@@ -639,21 +698,52 @@ def test_candidate_lines_and_comments_of_the_special_rows() -> None:
     ]
     # An FX-held row shows its gate result; its judged evidence is written `u` again.
     assert _block(review, "FXHED3") == [
-        "#   rule lebensmittel",
         "#   out of scope (Aktiva:Bank:Pfundkonto GBP: held back; "
         "Aktiva:Bank:Dollarkonto USD: possible FX leg): no create",
         "FXHED3 ? 2026-07-14 -42,90 EUR Aktiva:Bank:Pfundkonto REWE SAGT DANKE",
         "FXHED3.ee10000000000 u 2026-07-13 -1,50 EUR Ausgaben:Gebuehren Entgelt",
     ]
+    # A rule-excluded row names the rule, and shows the result for its postings.
+    no_create = "#   out of scope (Aktiva:Bank:Pfundkonto EUR: FX leg): no create"
+    assert _block(review, "XCDED1")[:3] == [
+        "#   rule lebensmittel",
+        no_create,
+        "XCDED1 ? 2026-07-14 -42,90 EUR Aktiva:Bank:Pfundkonto REWE SAGT DANKE",
+    ]
+    assert _block(review, "STEPS2") == [
+        "#   out of scope: no create",
+        "STEPS2 ? 2026-07-14 -42,90 EUR Ausgaben:Lebensmittel REWE SAGT DANKE",
+    ]
     # A held match: no `m`, the two comments, the no-create one directly above.
+    kept = (
+        "#   match kept, not marked: an identical entry shares its line; to withdraw the "
+        "match, remove the copy and review again"
+    )
     assert _block(review, "MANY04") == [
         "#   rule lebensmittel",
-        "#   match kept, not marked: an identical entry shares its line; to withdraw the "
-        "match, remove the copy and review again",
-        "#   out of scope: no create",
-        "MANY04 ? 2026-07-14 -42,90 EUR Ausgaben:Lebensmittel REWE SAGT DANKE",
+        kept,
+        no_create,
+        "MANY04 ? 2026-07-14 -42,90 EUR Aktiva:Bank:Pfundkonto REWE SAGT DANKE",
         "#   2 identical entries",
         "MANY04.m3b0000000000 - 2026-07-13 -42,90 EUR Ausgaben:Lebensmittel Mustermarkt",
+    ]
+    # On a line of a multi-currency source that offers a create: the chosen match again, and
+    # then the match that is held.
+    assert _block(review, "MC24QR") == [
+        "#   rule lebensmittel",
+        "MC24QR ? 2026-07-14 -42,90 EUR Ausgaben:Lebensmittel REWE SAGT DANKE",
+        "MC24QR.m8a0000000000 - 2026-07-12 -42,90 EUR Ausgaben:Freizeit Zeta Markt",
+        "MC24QR.md00000000000 m 2026-07-13 -42,90 EUR (split) Uebertrag Pfund",
+        "MC24QR.md00000000000.0 > -42,90 EUR Aktiva:Bank:Girokonto",
+        "MC24QR.md00000000000.1 > 37,00 GBP Aktiva:Bank:Pfundkonto",
+    ]
+    assert _block(review, "MC32QQ") == [
+        "#   rule lebensmittel",
+        kept,
+        "MC32QQ ? 2026-07-14 -42,90 EUR Ausgaben:Lebensmittel REWE SAGT DANKE",
+        "MC32QQ.m8a0000000000 - 2026-07-12 -42,90 EUR Ausgaben:Freizeit Zeta Markt",
+        "#   2 identical entries",
+        "MC32QQ.m3b0000000000 - 2026-07-13 -42,90 EUR Ausgaben:Lebensmittel Mustermarkt",
     ]
     # A trade line: its clearing destination fixed, `-` on the proposed match's line.
     assert _block(review, "TRADE5") == [
@@ -721,11 +811,12 @@ def _matched(status: str, source: str, **fields: Any) -> Any:
 def test_m_is_pre_marked_only_for_a_recorded_chosen_or_rebound_match(
     status: str, source: str, mark: str, held: str | None
 ) -> None:
-    review = _render(_matched(status, source))
-    assert _block(review, "AAAAA1")[-1].split()[1] == mark
-    record = review.baselines[_pid("AAAAA1")]
     expected = None if held is None else {"line": "m2c0000000000", "match_source": held}
-    assert record["held_match"] == expected
+    for multi_currency, offer in ((False, "no_chosen_match"), (True, "full")):
+        review = _render(_matched(status, source, multi_currency=multi_currency))
+        assert _block(review, "AAAAA1")[-1].split()[1] == mark
+        record = review.baselines[_pid("AAAAA1")]
+        assert (record["offer"], record["held_match"]) == (offer, expected)
 
 
 def test_a_search_match_alone_on_its_line_is_pre_marked_a() -> None:
@@ -742,6 +833,10 @@ def test_a_search_match_alone_on_its_line_is_pre_marked_a() -> None:
     held = frozenset((entry.identity, entry.fingerprint) for entry in line.entries)
     assert not review_file.may_premark(dataclasses.replace(row, copied=held))
     assert not review_file.may_premark(dataclasses.replace(row, claimed=held))
+    # Nor with an identical copy, which stands on the line of the entry (C127).
+    twice = dataclasses.replace(line, entries=(dataclasses.replace(line.entries[0], count=2),))
+    copied = dataclasses.replace(row, copied=held, candidates=(twice,))
+    assert _status(_render(copied), "AAAAA1") == "?"
 
 
 def test_a_search_match_on_a_line_section_7_offers_stays_for_m() -> None:
@@ -963,41 +1058,55 @@ def test_a_match_no_line_stands_for_is_not_marked() -> None:
 
 
 def test_units_and_a_split_amount_are_written_as_the_specification_says() -> None:
-    # The spec's R1 example (C73), and a commodity posting held as `units` (C76).
+    # The spec's R1 example (C73), and an entry with a commodity posting, held as `units`
+    # (C76), that only the searches of two destinations found.
     review_file = _module()
+    broker = "Aktiva:Broker:Devisenkonto"
+    found_in = ("Aktiva:Bank:Tagesgeld", "Aktiva:Bank:Bausparkonto")
     entry = review_file.Entry(_fp("e5d4c3b2a1f09"), _fp("e5d4c3b2a1f09"))
-    line = review_file.Candidate(
-        kind="e",
-        date=_day(9, 8),
-        entries=(entry,),
-        amount=None,
-        currency=None,
-        account=None,
-        postings=(
-            review_file.Posting("Aktiva:Broker:Devisenkonto", -5000, "GBP"),
-            review_file.Posting("Aktiva:Broker:Devisenkonto", "0.125", "ACME"),
-        ),
-        narration="Umtausch Pfund Dollar",
-        destinations=("Aktiva:Bank:Tagesgeld", "Aktiva:Bank:Bausparkonto"),
-    )
-    review = _render(
-        _row(
-            "AAAAA1",
-            candidates=(line,),
-            screens=(review_file.Screen("settlement", BROKER, (entry,)),),
+    for amount, currency, written, destinations, comments in (
+        (6300, "USD", "63,00 USD", (), []),
+        ("0.125", "ACME", "0,125 ACME", found_in, [f"#   only in {' and '.join(found_in)}"]),
+    ):
+        line = review_file.Candidate(
+            kind="e",
+            date=_day(9, 8),
+            entries=(entry,),
+            amount=None,
+            currency=None,
+            account=None,
+            postings=(
+                review_file.Posting(broker, -5000, "GBP"),
+                review_file.Posting(broker, amount, currency),
+            ),
+            narration="Umtausch Pfund Dollar",
+            destinations=destinations,
         )
-    )
-    assert _block(review, "AAAAA1")[-4:] == [
-        "#   only in Aktiva:Bank:Tagesgeld and Aktiva:Bank:Bausparkonto",
-        "AAAAA1.ee5d4c3b2a1f0 - 2026-08-09 (split) (split) Umtausch Pfund Dollar",
-        "AAAAA1.ee5d4c3b2a1f0.0 > -50,00 GBP Aktiva:Broker:Devisenkonto",
-        "AAAAA1.ee5d4c3b2a1f0.1 > 0,125 ACME Aktiva:Broker:Devisenkonto",
-    ]
-    (recorded,) = review.baselines[_pid("AAAAA1")]["lines"]
-    assert recorded["amount_cents"] is None
-    assert recorded["currency"] is None
+        review = _render(
+            _row(
+                "AAAAA1",
+                source_account=broker,
+                multi_currency=True,
+                candidates=(line,),
+                screens=(review_file.Screen("settlement", broker, (entry,)),),
+            )
+        )
+        block = _block(review, "AAAAA1")
+        (row_at,) = [n for n, shown in enumerate(block) if shown.startswith("AAAAA1 ")]
+        assert block[row_at + 1 :] == [
+            *comments,
+            "AAAAA1.ee5d4c3b2a1f0 - 2026-08-09 (split) (split) Umtausch Pfund Dollar",
+            f"AAAAA1.ee5d4c3b2a1f0.0 > -50,00 GBP {broker}",
+            f"AAAAA1.ee5d4c3b2a1f0.1 > {written} {broker}",
+        ]
+        (recorded,) = review.baselines[_pid("AAAAA1")]["lines"]
+        nulls = [recorded[key] for key in ("amount_cents", "currency", "account")]
+        assert nulls == [None] * 3
     assert recorded["postings"][1]["units"] == "0.125"
     assert "amount_cents" not in recorded["postings"][1]
+    floats: list[str] = []
+    json.loads(json.dumps(review.baselines), parse_float=floats.append)
+    assert floats == []
 
 
 def test_an_entry_a_screen_found_without_a_line_is_refused() -> None:

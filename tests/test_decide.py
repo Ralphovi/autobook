@@ -33,6 +33,7 @@ import pytest
 CHECKING = "Assets:Checking"
 SAVINGS = "Assets:Savings"
 CLEARING = "Assets:Clearing"
+POUND = "Assets:Pound"
 FOOD = "Expenses:Food"
 FUN = "Expenses:Fun"
 LIABILITY = "Expenses:Insurance:Liability"
@@ -46,6 +47,7 @@ ACCOUNTS: tuple[tuple[str, str, str | None, str], ...] = (
     (CHECKING, "assets", None, "EUR"),
     (SAVINGS, "assets", None, "EUR"),
     (CLEARING, "assets", None, "EUR"),
+    (POUND, "assets", None, "GBP"),
     (FOOD, "expenses", None, ""),
     (FUN, "expenses", None, ""),
     (LIABILITY, "expenses", None, ""),
@@ -195,10 +197,12 @@ class World:
         return str(review.text)
 
     def refused(self, saved: str | bytes, code: int = 5) -> str:
-        """``saved`` is refused with ``code``, staging byte-identical, nothing quoted."""
-        before = self.digest()
+        """``saved`` is refused with ``code``, staging and the ledger byte-identical,
+        nothing quoted."""
+        ledger = self.root / "ledger.beancount"
+        before = self.digest(), ledger.read_bytes()
         found, err = self.decide(saved)
-        assert (found, self.digest()) == (code, before), err
+        assert (found, (self.digest(), ledger.read_bytes())) == (code, before), err
         assert "nothing was recorded" in err
         assert not [secret for secret in SECRETS if secret in err], err
         return err
@@ -249,8 +253,8 @@ def _number(text: str, line_id: str) -> int:
 
 
 def _rows_reversed(text: str) -> str:
-    header, columns, *body = text.rstrip("\n").split("\n")
-    return "\n".join([header, columns, *reversed(body)]) + "\n"
+    header, *body = text.rstrip("\n").split("\n")
+    return "\n".join([header, *reversed(body)]) + "\n"
 
 
 def _without(text: str, *line_ids: str) -> str:
@@ -364,6 +368,31 @@ def _screen(*candidates: Any, name: str = "exact") -> Any:
 
 def _line_id(row_id: str, candidate: Any) -> str:
     return f"{row_id}.{candidate.id}"
+
+
+# The comments that the renderer writes above a row of `_held_back`.
+BY_RULE = "#   rule to-pound"
+NO_CREATE = f"#   out of scope ({POUND} EUR: FX leg): no create"
+
+
+def _held_back(*, rule: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A no-create row of either kind the specification tells apart: the FX-leg gate holds
+    the postings of a rule that decides the row (rule-excluded) or, without ``rule``, the
+    row's own (FX-held). What staging holds of it, and what the renderer is handed."""
+    fx_gate = importlib.import_module("autobook.pipeline.fx_gate")
+    staging = importlib.import_module("autobook.staging")
+    known = fx_gate.accounts_of({CHECKING: {"EUR"}}, _coa())
+    posting = (tuple(POUND.split(":")), "EUR", 4290)
+    (leg,) = fx_gate.held_legs(CHECKING, [posting], known)
+    by = {"method": "rule", "rule_id": "to-pound"} if rule else {}
+    columns = {
+        "disposition": "out_of_scope",
+        "proposed_account": POUND,
+        "fx_gate": staging.dump_fx_gate([(leg.account, leg.currency, leg.result)]),
+    }
+    shown = _rf().FxLeg(POUND, leg.currency, leg.result)
+    fields = {"out_of_scope": True, "destination": POUND, "fx_legs": (shown,)}
+    return columns | by, fields | by
 
 
 SPLITS = json.dumps(
@@ -538,7 +567,8 @@ def filed(world: World) -> tuple[World, str, dict[str, str]]:
         CLEARING,
         CHECKING,
     )
-    plain = world.stage(proposed_account=FOOD, name=NAME)
+    plain = "AB-01K9B7Q4M21DVM5K9H68KHPV4Y"  # an ending with letters in it
+    world.stage(proposal_id=plain, proposed_account=FOOD, name=NAME)
     split = _stage_split(world, post_date="2026-07-16")
     trade = world.stage(post_date="2026-07-18", proposed_account=CLEARING)
     text = world.review()
@@ -635,6 +665,38 @@ ABORTS: dict[str, Any] = {
         i["trade"],
     ),
 }
+# The reason each is refused for. With the line, it is all that the message says (R13).
+DIFFERS = "the amount or currency differs from staging"
+ABORT_REASONS = {
+    "a typo'd account": "no such account in the ledger",
+    "a typo'd account left at ?": "no such account in the ledger",
+    "a closed account": "the account is not open on the row's date",
+    "a currency the account refuses": "the account does not allow the row's currency",
+    "the source as destination": "the destination is the source account",
+    "no account on a": "a row marked `a` needs an account",
+    "an unknown ID": "unknown ID",
+    "a duplicate ID": "the ID occurs twice",
+    "a duplicate posting line": "the ID occurs twice",
+    "an unknown status": "unknown status",
+    "m on a row line": "`m` goes on a candidate line, not a row line",
+    "a changed date": "the date differs from staging",
+    "a changed amount": DIFFERS,
+    "a changed currency": DIFFERS,
+    "a changed posting amount": "the split does not sum to zero",
+    "a changed source posting amount": DIFFERS,
+    "a changed source account": "the source account cannot be edited",
+    "a split's account column": "this account column cannot be edited",
+    "a posting with no parent": "a line with no parent line",
+    "a parent missing a posting": "a split needs two parts or more",
+    "a posting on a row without any": "a posting line on a row that has none",
+    "a trade line's destination": "a trade line's clearing account is fixed",
+    "a trade line's destination at ?": "a trade line's clearing account is fixed",
+}
+
+
+def _message(line: int, reason: str) -> str:
+    """All that ``decide`` says of a file it refuses at ``line``."""
+    return f"error: review file line {line}: {reason}; nothing was recorded\n"
 
 
 @pytest.mark.parametrize("case", ABORTS)
@@ -645,9 +707,7 @@ def test_a_file_that_does_not_parse_aborts_with_its_line_number(
     changed, at = ABORTS[case](saved, ids)
     line = at if isinstance(at, int) else _number(changed, at)
 
-    err = world.refused(changed)
-
-    assert f"review file line {line}: " in err, err
+    assert world.refused(changed) == _message(line, ABORT_REASONS[case])
 
 
 def test_the_unchanged_file_those_aborts_start_from_is_accepted(
@@ -676,6 +736,9 @@ def test_a_trade_line_whose_clearing_account_closed_is_queued_alone(world: World
     assert "queued" in err
     assert world.row(trade)["status"] == "pending"
     assert world.row(plain)["status"] == "approved"
+    (review,) = world.sql("SELECT baselines FROM reviews")
+    approved = {p: r["approved"] for p, r in json.loads(review["baselines"]).items()}
+    assert approved == {trade: None, plain: {"decision": "create", "match": None}}
 
 
 def _conversion(world: World) -> tuple[str, list[str], list[Any]]:
@@ -723,15 +786,20 @@ def test_a_file_that_is_not_of_a_current_review_exits_3(world: World, stale: str
     saved = _edit(text, _id(text, proposal), status="a")
     if stale == "no header":
         saved = saved.split("\n", 1)[1]
+        line, reason = 1, "no `# autobook-review <ULID>` header"
     elif stale == "no recorded review":
         saved = _other_review(saved)
+        line, reason = 1, "the header names no recorded review"
     elif stale == "a re-proposed row":
         world.update(proposal, revision=1)
+        line = _number(saved, _id(text, proposal))
+        reason = "the row was proposed again since this review"
     else:
         later = world.stage(post_date="2026-07-15")
         saved += f"{later[-6:]}  ?  2026-07-15  -42,90 EUR  (none)  MUSTERMARKT\n"
+        line, reason = saved.count("\n"), "a row that is not in this review"
 
-    world.refused(saved, code=3)
+    assert world.refused(saved, code=3) == _message(line, reason)
     assert world.row(proposal)["status"] == "pending"
 
 
@@ -907,25 +975,20 @@ def test_an_untouched_account_column_records_the_staged_account(world: World) ->
     """The renderer shows an account it cannot show as itself with U+FFFD; left as shown,
     the column is the staged account, never another account the shown text names. No
     Beancount ledger opens such accounts, so the chart is given to the parser."""
-    hidden = "Expenses:Zero\u200bWidth"
+    hidden, hidden_part = "Expenses:Zero\u202eWidth", "Expenses:Zero\u200bWidth"
     shown = "Expenses:Zero\ufffdWidth"
     proposal = world.stage(proposed_account=hidden)
-    split = world.stage(
-        post_date="2026-07-15",
-        amount=-8900,
-        proposed_splits=json.dumps(
-            [
-                {"account": hidden.split(":"), "amount_cents": 1250},
-                {"account": HOUSEHOLD.split(":"), "amount_cents": 7650},
-            ]
-        ),
-    )
+    parts = [
+        {"account": hidden_part.split(":"), "amount_cents": 1250},
+        {"account": HOUSEHOLD.split(":"), "amount_cents": 7650},
+    ]
+    split = world.stage(post_date="2026-07-15", amount=-8900, proposed_splits=json.dumps(parts))
     text = world.review()
     assert f"  {shown}  " in text
     assert f"  {shown}\n" in text  # the split's posting line
     saved = _edit(text, _id(text, proposal), status="a")
     saved = _edit(saved, _id(text, split), status="a")
-    facts = _facts(world, saved, _coa(hidden, shown))
+    facts = _facts(world, saved, _coa(hidden, hidden_part, shown))
 
     decisions = _parse(world, saved, facts)
 
@@ -933,13 +996,12 @@ def test_an_untouched_account_column_records_the_staged_account(world: World) ->
         tuple(hidden.split(":")),
         False,
     )
-    assert decisions[split].splits[0].account == tuple(hidden.split(":"))
+    assert decisions[split].splits[0].account == tuple(hidden_part.split(":"))
     assert not decisions[split].typed_over
     _record(world, facts, *decisions.values())
     row = world.row(proposal)
     assert (row["approved_account"], row["human_correction"]) == (hidden, None)
-    stored = json.loads(world.row(split)["approved_splits"])
-    assert stored[0]["account"] == hidden.split(":")
+    assert json.loads(world.row(split)["approved_splits"]) == parts
     assert world.row(split)["human_correction"] is None
 
 
@@ -1029,10 +1091,13 @@ def test_a_decision_on_an_unverified_row_is_staging_only(world: World, mark: str
     assert world.decide(saved) == (0, "")
 
     row = world.row(proposal)
+    (review,) = world.sql("SELECT baselines FROM reviews")
+    approval = json.loads(review["baselines"])[proposal]["approved"]
     if mark == "a":
         assert row == {**before, "approved_account": FOOD}
+        assert approval == {"decision": "create", "match": None}
     else:
-        assert row == before
+        assert (row, approval) == (before, None)
 
 
 def test_an_unverified_row_is_reapproved_only_as_it_stands(world: World) -> None:
@@ -1136,27 +1201,42 @@ def test_candidate_lines_and_the_approved_set_parse_as_the_specification_says(
     assert (typed_over.searches_changed, typed_over.approval) == (True, None)
 
     parser = importlib.import_module("autobook.pipeline.review_parser")
-    line = _line_id(row_id, exact)
+    line, other = _line_id(row_id, exact), _line_id(row_id, conversion)
+    marked = _edit(text, other, status="m")
     for changed, reason in (
         (_edit(_edit(text, line, status="m"), row_id, status="a"), "no other decision"),
         (_edit(text, line, amount="-42,91"), "amount or currency differs"),
         (_edit(text, line, account=FOOD), "account differs"),
-        (_edit(text, _line_id(row_id, conversion) + ".1", amount="36,00"), "differs"),
+        (_edit(text, f"{other}.1", amount="36,00"), "amount or currency differs"),
+        (_edit(marked, f"{other}.1", amount="36,00"), "amount or currency differs"),
         (_dropped(text, line), "a candidate line of the row is missing"),
         (text.replace(line, line[:-1] + "f"), "did not show"),
         (_edit(text, line, status="u"), "not offered"),
+        (_edit(text, row_id, status="a", account=CLOSED), "not open on the row's date"),
     ):
         with pytest.raises(parser.ReviewFileError, match=reason):
             _parse(world, changed)
 
 
 def test_identical_entries_take_no_m(world: World) -> None:
-    proposal = world.stage()
-    twice = _candidate("aa", count=2)
-    text = world.record(_typed_row(proposal, multi_currency=True, candidates=(twice,)))
+    """On two rows whose offer, `full`, allows it: a line of a multi-currency source, and a
+    trade line (C17)."""
+    world.sql(
+        "INSERT INTO clearing_accounts (account, source_account, currency, state)"
+        " VALUES (?, ?, 'EUR', 'active')",
+        CLEARING,
+        CHECKING,
+    )
     parser = importlib.import_module("autobook.pipeline.review_parser")
-    with pytest.raises(parser.ReviewFileError, match="identical entries"):
-        _parse(world, _edit(text, _line_id(_id(text, proposal), twice), status="m"))
+    twice = _candidate("aa", count=2)
+    trade: dict[str, Any] = {"trade_queued": True, "clearing_destination": CLEARING}
+    for destination, fields in ((FOOD, {"multi_currency": True}), (CLEARING, trade)):
+        proposal = world.stage(proposed_account=destination)
+        row = _typed_row(proposal, destination=destination, candidates=(twice,), **fields)
+        assert _rf()._offer(row) == "full"
+        text = world.record(row)
+        with pytest.raises(parser.ReviewFileError, match="identical entries"):
+            _parse(world, _edit(text, _line_id(_id(text, proposal), twice), status="m"))
 
 
 def test_a_review_recorded_with_the_evidence_only_offer_still_parses(world: World) -> None:
@@ -1201,6 +1281,7 @@ def test_an_automatic_trade_match_is_confirmed_or_overridden(world: World) -> No
         CHECKING,
     )
     proposal = world.stage(proposed_account=CLEARING)
+    world.update(proposal, matched_entry=_fp("dd"), match_source="search")
     line = _candidate("dd")
     text = world.record(
         _typed_row(
@@ -1215,7 +1296,8 @@ def test_an_automatic_trade_match_is_confirmed_or_overridden(world: World) -> No
     row_id = _id(text, proposal)
     line_id = _line_id(row_id, line)
 
-    confirmed = _parse(world, _edit(text, row_id, status="a"))[proposal]
+    facts = _facts(world, text)
+    confirmed = _parse(world, _edit(text, row_id, status="a"), facts)[proposal]
     assert (confirmed.kind, confirmed.match.identity) == ("confirm", _fp("dd"))
     override = _edit(_edit(text, row_id, status="a"), line_id, status="u")
     created = _parse(world, override)[proposal]
@@ -1228,6 +1310,14 @@ def test_an_automatic_trade_match_is_confirmed_or_overridden(world: World) -> No
     ):
         with pytest.raises(parser.ReviewFileError, match=reason):
             _parse(world, changed)
+
+    assert _record(world, facts, confirmed) == []
+    row = world.row(proposal)
+    assert (row["status"], row["matched_entry"], row["match_source"]) == (
+        "approved",
+        _fp("dd"),
+        "search",
+    )
 
 
 def test_a_on_an_account_typed_over_creates_to_it_and_confirms_no_match(
@@ -1398,11 +1488,19 @@ def _abused(saved: str, ids: dict[str, str]) -> dict[str, bytes]:
         "over the size limit": encoded + b"# padding\n" * (size_limit // 10 + 1),
         "over the line limit": encoded + b"#" + b"x" * line_limit + b"\n",
         "a malformed ID": saved.replace(f"\n{plain} ", "\n../etc ").encode(),
+        "an ID in lower case": saved.replace(f"\n{plain} ", f"\n{plain.lower()} ").encode(),
+        "an ID of five characters": saved.replace(f"\n{plain} ", f"\n{plain[1:]} ").encode(),
+        "a longer ending of the row's ID": saved.replace(
+            f"\n{plain} ", f"\n8{plain} "
+        ).encode(),
         "a malformed candidate ID": (
             saved + f"{plain}.m12  -  2026-07-14  -1,00 EUR  x\n"
         ).encode(),
         "a malformed posting number": saved.replace(
             f"{ids['split']}.1 ", f"{ids['split']}.01 "
+        ).encode(),
+        "a posting number of five digits": saved.replace(
+            f"{ids['split']}.1 ", f"{ids['split']}.10000 "
         ).encode(),
         "an endless posting number": (
             saved + f"{ids['split']}.{'1' * 5000}  >  12,50  EUR  {FOOD}\n"
@@ -1431,28 +1529,34 @@ def _abused(saved: str, ids: dict[str, str]) -> dict[str, bytes]:
     }
 
 
-# Each abuse case and the reason the parser gives for it, so that each reaches the check
-# its name says.
+# Each abuse case, the reason the parser gives for it, so that each reaches the check its name
+# says, and the line at fault: the first, that of the row or of the split's first part, the
+# last, one added after it, or the one that holds the first byte over the limit.
+CONTROL = "a control or format character (a tab, CR and bidi controls included)"
 ABUSES = {
-    "over the size limit": "larger than 4194304 bytes",
-    "over the line limit": "longer than 8192 bytes",
-    "a malformed ID": "malformed ID",
-    "a malformed candidate ID": "malformed ID",
-    "a malformed posting number": "malformed ID",
-    "an endless posting number": "malformed ID",
-    "a posting number out of range": "posting number out of range",
-    "an account not in the chart": "no such account in the ledger",
-    "a split destination not in the chart": "no such account in the ledger",
-    "invalid UTF-8": "not UTF-8",
-    "a byte order mark": "byte order mark",
-    "a NUL": "control or format character",
-    "a tab": "control or format character",
-    "CRLF line endings": "control or format character",
-    "a bidi control": "control or format character",
-    "a homoglyph": "no such account in the ledger",
-    "a no-break space between columns": "malformed ID",
-    "a no-break space in an account": "no such account in the ledger",
-    "no final line feed": "does not end with a line feed",
+    "over the size limit": ("the file is larger than 4194304 bytes", "over"),
+    "over the line limit": ("the line is longer than 8192 bytes", "added"),
+    "a malformed ID": ("malformed ID", "row"),
+    "an ID in lower case": ("malformed ID", "row"),
+    "an ID of five characters": ("malformed ID", "row"),
+    "a longer ending of the row's ID": ("unknown ID", "row"),
+    "a malformed candidate ID": ("malformed ID", "added"),
+    "a malformed posting number": ("malformed ID", "part"),
+    "a posting number of five digits": ("malformed ID", "part"),
+    "an endless posting number": ("malformed ID", "added"),
+    "a posting number out of range": ("posting number out of range", "added"),
+    "an account not in the chart": ("no such account in the ledger", "row"),
+    "a split destination not in the chart": ("no such account in the ledger", "part"),
+    "invalid UTF-8": ("the file is not UTF-8", "row"),
+    "a byte order mark": ("the file starts with a byte order mark", "first"),
+    "a NUL": (CONTROL, "row"),
+    "a tab": (CONTROL, "row"),
+    "CRLF line endings": (CONTROL, "first"),
+    "a bidi control": (CONTROL, "row"),
+    "a homoglyph": ("no such account in the ledger", "row"),
+    "a no-break space between columns": ("malformed ID", "row"),
+    "a no-break space in an account": ("no such account in the ledger", "row"),
+    "no final line feed": ("the last line does not end with a line feed", "last"),
 }
 
 
@@ -1463,10 +1567,18 @@ def test_the_parsers_abuse_cases_abort_and_record_nothing(
     world, saved, ids = filed
     abused = _abused(saved, ids)[case]
     assert abused != saved.encode()
+    reason, at = ABUSES[case]
+    last = saved.count("\n")
+    line = {
+        "first": 1,
+        "row": _number(saved, ids["plain"]),
+        "part": _number(saved, f"{ids['split']}.1"),
+        "last": last,
+        "added": last + 1,
+        "over": abused[: 4 * 1024 * 1024].count(b"\n") + 1,
+    }[at]
 
-    err = world.refused(abused)
-
-    assert re.search(rf"review file line \d+: [^;]*{re.escape(ABUSES[case])}", err), err
+    assert world.refused(abused) == _message(line, reason)
 
 
 def test_a_split_that_does_not_sum_to_zero_aborts(world: World) -> None:
@@ -1528,45 +1640,74 @@ def test_a_split_the_user_writes_is_recorded_as_saved(world: World) -> None:
         ]
 
 
-# (the split the user writes on a -42,90 EUR row, the reason the parser gives)
-WRITTEN_ABORTS: dict[str, tuple[tuple[str, ...], str]] = {
-    "one part": ((f"42,90 EUR  {FOOD}",), "two parts or more"),
-    "a zero part": ((f"0,00 EUR  {FOOD}", f"42,90 EUR  {FUN}"), "non-zero amount"),
-    "a part not in whole cents": ((f"30,5 EUR  {FOOD}", f"12,40 EUR  {FUN}"), "whole cents"),
+NO_PART = "a part is not a non-zero amount in whole cents in the row's currency"
+# (the split the user writes on a -42,90 EUR row, the reason the parser gives, the line at
+# fault after the row's ID)
+WRITTEN_ABORTS: dict[str, tuple[tuple[str, ...], str, str]] = {
+    "one part": ((f"42,90 EUR  {FOOD}",), "a split needs two parts or more", ""),
+    "a zero part": ((f"0,00 EUR  {FOOD}", f"42,90 EUR  {FUN}"), NO_PART, ".1"),
+    "a part not in whole cents": ((f"30,5 EUR  {FOOD}", f"12,40 EUR  {FUN}"), NO_PART, ".1"),
     "a part in another currency": (
         (f"30,00 USD  {FOOD}", f"12,90 EUR  {FUN}"),
-        "the row's currency",
+        NO_PART,
+        ".1",
     ),
     "parts that do not sum": (
         (f"30,00 EUR  {FOOD}", f"12,91 EUR  {FUN}"),
-        "does not sum to zero",
+        "the split does not sum to zero",
+        "",
     ),
-    "a part to equity": ((f"30,00 EUR  {EQUITY}", f"12,90 EUR  {FUN}"), "equity"),
+    "a part to equity": (
+        (f"30,00 EUR  {FOOD}", f"12,90 EUR  {EQUITY}"),
+        "a part of a split cannot book to equity",
+        ".2",
+    ),
     "a part to the source account": (
-        (f"30,00 EUR  {CHECKING}", f"12,90 EUR  {FUN}"),
+        (f"30,00 EUR  {FOOD}", f"12,90 EUR  {CHECKING}"),
         "the destination is the source account",
+        ".2",
     ),
     "a part not in the chart": (
         (f"30,00 EUR  {TYPED}", f"12,90 EUR  {FUN}"),
         "no such account in the ledger",
+        ".1",
+    ),
+}
+# (what a line of a split that is accepted says after the row's ID, what the user makes of it,
+# the reason, the line at fault)
+CHANGED_LINES: dict[str, tuple[str, str, str, str]] = {
+    "a gap": (".2 ", ".3 ", "posting number out of range", ".3"),
+    "a changed source posting": (".0  >  -42,90 EUR", ".0  >  -42,91 EUR", DIFFERS, ".0"),
+    "a source posting in another currency": (
+        ".0  >  -42,90 EUR",
+        ".0  >  -42,90 USD",
+        DIFFERS,
+        ".0",
+    ),
+    "a source posting in another account": (
+        f".0  >  -42,90 EUR  {CHECKING}",
+        f".0  >  -42,90 EUR  {HOUSEHOLD}",
+        "the source account cannot be edited",
+        ".0",
     ),
 }
 
 
-@pytest.mark.parametrize("case", [*WRITTEN_ABORTS, "a gap", "a changed source posting"])
+@pytest.mark.parametrize("case", [*WRITTEN_ABORTS, *CHANGED_LINES])
 def test_a_split_the_user_writes_that_breaks_a_rule_aborts(world: World, case: str) -> None:
     proposal = world.stage(proposed_account=FOOD)
     text = world.review()
     row_id = _id(text, proposal)
-    parts, reason = WRITTEN_ABORTS.get(case, ((f"30,00 EUR  {FOOD}", f"12,90 EUR  {FUN}"), ""))
-    saved = _written(text, row_id, *parts)
-    if case == "a gap":
-        saved, reason = saved.replace(f"{row_id}.2 ", f"{row_id}.3 "), "out of range"
-    elif case == "a changed source posting":
-        saved = _written(text, row_id, *parts, source="-42,91 EUR")
-        reason = "differs from staging"
+    if case in WRITTEN_ABORTS:
+        parts, reason, at = WRITTEN_ABORTS[case]
+        saved = _written(text, row_id, *parts)
+    else:
+        written, changed, reason, at = CHANGED_LINES[case]
+        accepted = _written(text, row_id, f"30,00 EUR  {FOOD}", f"12,90 EUR  {FUN}")
+        saved = accepted.replace(row_id + written, row_id + changed)
+        assert saved != accepted
 
-    assert re.search(rf"review file line \d+: [^;]*{re.escape(reason)}", world.refused(saved))
+    assert world.refused(saved) == _message(_number(saved, row_id + at), reason)
 
 
 @pytest.mark.parametrize("change", ["closed", "no longer declares the currency"])
@@ -1598,6 +1739,8 @@ def test_a_create_whose_source_account_changed_since_staging_is_queued(
             None,
             None,
         )
+    (review,) = world.sql("SELECT baselines FROM reviews")
+    assert [r["approved"] for r in json.loads(review["baselines"]).values()] == [None, None]
 
 
 def test_a_memo_with_an_injected_row_round_trips_as_one_row(world: World) -> None:
@@ -1615,7 +1758,7 @@ def test_a_memo_with_an_injected_row_round_trips_as_one_row(world: World) -> Non
 
 @pytest.mark.parametrize(
     "name",
-    ["SYNTHETIC " + "X" * 9000, "Ä" * 5000, "€" * 3000],
+    ["X" * 9000, "Ä" * 9000, "€" * 9000],
     ids=["ASCII", "two-byte", "three-byte"],
 )
 def test_a_long_description_round_trips(world: World, name: str) -> None:
@@ -1625,7 +1768,9 @@ def test_a_long_description_round_trips(world: World, name: str) -> None:
     world.stage(post_date="2026-07-15", proposed_account=FUN)
     text = world.review()
     assert max(len(line.encode()) for line in text.split("\n")) <= 8192 // 2
-    assert "…" in text
+    cut = text.split("\n")[_number(text, _id(text, proposal)) - 1]
+    assert cut.endswith("…")
+    assert "\ufffd" not in cut  # whole characters before it
 
     assert world.decide(text) == (0, "")
     assert world.decide(_edit(text, _id(text, proposal), status="a")) == (0, "")

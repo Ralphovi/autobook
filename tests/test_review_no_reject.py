@@ -13,6 +13,7 @@ test, not the collection.
 from __future__ import annotations
 
 import importlib
+import itertools
 import json
 import os
 from collections.abc import Iterator
@@ -21,10 +22,22 @@ from typing import Any
 
 import pytest
 
-from tests.test_decide import CHECKING, FOOD, FUN, World, _edit, _id, _number
+from tests.test_decide import (
+    BY_RULE,
+    CHECKING,
+    CLEARING,
+    FOOD,
+    FUN,
+    NO_CREATE,
+    World,
+    _edit,
+    _id,
+    _number,
+)
 from tests.test_decide import _candidate as candidate
 from tests.test_decide import _facts as facts_of
 from tests.test_decide import _fp as fp
+from tests.test_decide import _held_back as held_back
 from tests.test_decide import _record as record_typed
 from tests.test_decide import _screen as screen
 from tests.test_decide import _typed_row as typed_row
@@ -74,23 +87,36 @@ def books(
     return Again(tmp_path, capsys)
 
 
-def _review_under(world: World, offer: str) -> tuple[str, str]:
-    """One row under ``offer`` in a recorded review: its proposal ID and the file."""
+def _review_under(
+    world: World, offer: str, *, lines: bool = False, rule: bool = True
+) -> tuple[str, str]:
+    """One row under ``offer`` in a recorded review: its proposal ID and the file. A row
+    that no create is offered for is rule-excluded or, without ``rule``, FX-held; with
+    ``lines`` it shows a candidate and an entry of its settlement evidence."""
     review_file = importlib.import_module("autobook.pipeline.review_file")
     fields: dict[str, Any] = {"destination": FOOD}
-    stored: dict[str, Any] = {}
+    stored: dict[str, Any] = {"proposed_account": FOOD}
     if offer == "full":
-        # The empty screen makes the review record the row, and so its offer.
-        fields.update(fx_ground=True, screens=(screen(),))
+        # A line of a multi-currency source. The empty screen makes the review record the row,
+        # and so its offer.
+        fields.update(multi_currency=True, screens=(screen(),))
     elif offer == "fx_confirmation":
         line = candidate("cc", fx_offered=True)
         fields.update(candidates=(line,), screens=(screen(line),))
     elif offer in ("no_create", "no_create_multi"):
-        fields.update(out_of_scope=True, multi_currency=offer == "no_create_multi")
+        stored, fields = held_back(rule=rule)
+        fields["multi_currency"] = offer == "no_create_multi"
+        if lines:
+            match, evidence = candidate("cc"), candidate("ee", kind="e")
+            fields.update(
+                deferring_evidence=True,
+                candidates=(match, evidence),
+                screens=(screen(match), screen(evidence, name="settlement")),
+            )
     elif offer == "orphan":
         fields.update(orphaned=True, match=review_file.Match(fp("0d"), "chosen"))
-        stored = {"matched_entry": fp("0d"), "match_source": "chosen"}
-    proposal = world.stage(proposed_account=FOOD, **stored)
+        stored.update(matched_entry=fp("0d"), match_source="chosen")
+    proposal = world.stage(**stored)
     text = world.record(typed_row(proposal, **fields))
     if offer == "evidence_only":
         # No renderer writes it any more; a review recorded before the change holds it.
@@ -110,10 +136,17 @@ def _review_under(world: World, offer: str) -> tuple[str, str]:
             review["review_id"],
         )
     else:
-        (review,) = world.sql("SELECT baselines FROM reviews")
+        *_, review = world.sql("SELECT baselines FROM reviews ORDER BY review_id")
         recorded = json.loads(review["baselines"]).get(proposal, {})
         assert recorded.get("offer", "no_chosen_match") == offer
     return proposal, text
+
+
+def _above(text: str, line_id: str) -> list[str]:
+    """The comment lines directly above the line ``line_id``, from the top."""
+    before = text.splitlines()[2 : _number(text, line_id) - 1]
+    comments = list(itertools.takewhile(lambda line: line.startswith("#"), before[::-1]))
+    return comments[::-1]
 
 
 # --- C1: `decide` refuses `x`, and its advice holds ----------------------------------------
@@ -175,21 +208,35 @@ def _refusal(parser: Any, saved: str, facts: Any) -> str | None:
 def test_each_offer_keeps_its_other_statuses(world: World, offer: str) -> None:
     """C4: without `x`, a `pending` row takes what it took before."""
     parser = importlib.import_module("autobook.pipeline.review_parser")
-    proposal, text = _review_under(world, offer)
-    accepted = set()
-    for status in ("a", "?", "s"):
-        saved = _edit(text, _id(text, proposal), status=status)
-        reason = _refusal(parser, saved, facts_of(world, saved))
-        if reason is None:
-            accepted.add(status)
-        else:
-            assert reason == "the review did not offer this status for the row"
     expected = {"?"}
     if offer in TAKE_S:
         expected.add("s")
     if offer in ("full", "fx_confirmation", "no_chosen_match"):
         expected.add("a")
-    assert accepted == expected
+    # A row that takes no create is rule-excluded, and then FX-held.
+    no_create = offer in ("no_create", "no_create_multi")
+    for rule in (True, False) if no_create else (True,):
+        proposal, text = _review_under(world, offer, lines=True, rule=rule)
+        row_id = _id(text, proposal)
+        if no_create:
+            assert _above(text, row_id) == ([BY_RULE] if rule else []) + [NO_CREATE]
+        accepted = set()
+        for status in ("a", "?", "s"):
+            saved = _edit(text, row_id, status=status)
+            reason = _refusal(parser, saved, facts_of(world, saved))
+            if reason is None:
+                accepted.add(status)
+            else:
+                assert reason == "the review did not offer this status for the row"
+        assert accepted == expected
+        if not rule:
+            # The specification's C94: such a row takes `u` on its line, but no line twice.
+            line = f"{row_id}.mcc0000000000"
+            judged = _edit(text, line, status="u")
+            assert _refusal(parser, judged, facts_of(world, judged)) is None
+            (written,) = [each for each in text.split("\n") if each.startswith(f"{line} ")]
+            twice = judged.replace(f"\n{line} ", f"\n{written}\n{line} ")
+            assert _refusal(parser, twice, facts_of(world, twice)) == "the ID occurs twice"
 
 
 def test_the_orphan_refusal_names_no_x(world: World) -> None:
@@ -251,9 +298,9 @@ def _first_side(*, copy: bool) -> str:
 
 
 def _reviewed(world: World, proposal: str, opened: str, offer: str, *, copy: bool) -> str:
-    """A review of the row as staging holds it, over a ledger with the first side's entry:
-    the file. Its candidate line has the identities and the fingerprint of the loaded
-    entries."""
+    """A review of the row of :func:`_staged_under` as staging holds it, over a ledger with
+    the first side's entry: the file. Its candidate line has the identities and the
+    fingerprint of the loaded entries."""
     reader = importlib.import_module("autobook.book.reader")
     identity = importlib.import_module("autobook.book.identity")
     review_file = importlib.import_module("autobook.pipeline.review_file")
@@ -275,19 +322,42 @@ def _reviewed(world: World, proposal: str, opened: str, offer: str, *, copy: boo
     match = None
     if row["matched_entry"] is not None:
         match = review_file.Match(row["matched_entry"], row["match_source"])
+    fields: dict[str, Any] = {"destination": row["proposed_account"]}
+    if offer == "full":
+        fields.update(trade_queued=True, clearing_destination=CLEARING)
+    elif offer.startswith("no_create"):
+        _, fields = held_back(rule=True)
+    assert (row["proposed_account"], row["rule_id"]) == (
+        fields["destination"],
+        fields.get("rule_id"),
+    )
     return world.record(
         typed_row(
             proposal,
             status=row["status"],
-            destination=FOOD,
             match=match,
             candidates=(line,),
             screens=(screen(line),),
-            out_of_scope=offer.startswith("no_create"),
             multi_currency=offer == "no_create_multi",
-            fx_ground=offer == "full",
+            **fields,
         )
     )
+
+
+def _staged_under(world: World, offer: str) -> str:
+    """A row for ``offer``: a trade line for ``full``, and a rule-excluded one where that
+    offers no create."""
+    if offer.startswith("no_create"):
+        return world.stage(**held_back(rule=True)[0])
+    if offer == "full":
+        world.sql(
+            "INSERT INTO clearing_accounts (account, source_account, currency, state)"
+            " VALUES (?, ?, 'EUR', 'active')",
+            CLEARING,
+            CHECKING,
+        )
+        return world.stage(proposed_account=CLEARING)
+    return world.stage(disposition="create", proposed_account=FOOD)
 
 
 def _state(world: World, proposal: str) -> tuple[Any, ...]:
@@ -302,27 +372,54 @@ def _line_with(text: str, mark: str) -> str | None:
     return marked[0] if marked else None
 
 
+def _recorded(world: World, proposal: str) -> list[dict[str, Any]]:
+    """What each review records of the row, the oldest first."""
+    reviews = world.sql("SELECT baselines FROM reviews ORDER BY review_id")
+    return [json.loads(review["baselines"])[proposal] for review in reviews]
+
+
 def test_a_copy_hides_the_m_that_gives_the_entry_of_a_no_create_row_up(world: World) -> None:
-    """Proposal 0005 section 10.5, for the row that takes no `s`: while the ledger holds an
-    identical entry, no mark releases the claim that blocks the undo."""
+    """Proposal 0005 section 10.5, for the row that takes no `s`, here a rule-excluded one:
+    while the ledger holds an identical entry, no mark releases the claim that blocks the
+    undo."""
     opened = (world.root / "ledger.beancount").read_text(encoding="utf-8")
-    proposal = world.stage(disposition="out_of_scope")
+    proposal = _staged_under(world, "no_create")
     text = _reviewed(world, proposal, opened, "no_create", copy=False)
+    assert _above(text, _id(text, proposal)) == [BY_RULE, NO_CREATE]
     line = _line_with(text, "-")
     assert line is not None
     assert world.decide(_edit(text, line, status="m")) == (0, "")
     chosen = ("approved", CREATED, "chosen")
     assert _state(world, proposal) == chosen
+    assert world.row(proposal)["approved_account"] is None  # nothing is created
 
     held = _reviewed(world, proposal, opened, "no_create", copy=True)
     assert _line_with(held, "m") is None
-    assert "match kept, not marked: an identical entry shares its line" in held
+    line = _line_with(held, "-")
+    assert line is not None
+    assert _above(held, line) == ["#   2 identical entries"]
+    kept = (
+        "#   match kept, not marked: an identical entry shares its line; to withdraw the "
+        "match, remove the copy and review again"
+    )
+    assert _above(held, _id(held, proposal)) == [BY_RULE, kept, NO_CREATE]
+    record = _recorded(world, proposal)[-1]
+    ((created, _),) = [shown["entries"] for shown in record["lines"]]
+    assert (created["identity"], created["count"]) == (CREATED, 1)
+    assert (record["offer"], record["held_match"]) == (
+        "no_create",
+        {
+            "line": None,
+            "match_source": "chosen",
+            "entry": CREATED,
+            "fingerprint": created["fingerprint"],
+            "count": 1,
+        },
+    )
     assert world.decide(held) == (0, "")
     assert _state(world, proposal) == chosen
     for status in ("s", "a"):
         world.refused(_edit(held, _id(held, proposal), status=status))
-    line = _line_with(held, "-")
-    assert line is not None
     world.refused(_edit(held, line, status="m"))
     assert _state(world, proposal) == chosen
 
@@ -333,6 +430,9 @@ def test_a_copy_hides_the_m_that_gives_the_entry_of_a_no_create_row_up(world: Wo
     assert "match kept, not marked" not in again
     assert world.decide(_edit(again, marked, status="-")) == (0, "")
     assert _state(world, proposal) == ("pending", None, None)
+    assert [record["approved"] for record in _recorded(world, proposal)] == [None] * 3
+    # The `m` that this review marked chooses the match no second time.
+    assert "the row no longer holds the match the review showed" in world.refused(again)
 
 
 @pytest.mark.parametrize("copy", [False, True])
@@ -343,8 +443,15 @@ def test_s_gives_the_entry_up_with_the_m_cleared_or_hidden(
     """The same for a row that takes `s`: a copy does not stop it, and the `m` that the
     review marks does not go with it."""
     opened = (world.root / "ledger.beancount").read_text(encoding="utf-8")
-    proposal = world.stage(proposed_account=FOOD)
-    world.update(proposal, status="approved", matched_entry=CREATED, match_source="chosen")
+    proposal = _staged_under(world, offer)
+    if offer == "no_chosen_match":  # which takes no `m`, so the match is set by hand
+        world.update(proposal, status="approved", matched_entry=CREATED, match_source="chosen")
+    else:
+        first = _reviewed(world, proposal, opened, offer, copy=False)
+        line = _line_with(first, "-")
+        assert line is not None
+        assert world.decide(_edit(first, line, status="m")) == (0, "")
+    assert _state(world, proposal) == ("approved", CREATED, "chosen")
     text = _reviewed(world, proposal, opened, offer, copy=copy)
     marked = _line_with(text, "m")
     assert (marked is None) == copy
@@ -362,12 +469,12 @@ def test_s_gives_the_entry_up_with_the_m_cleared_or_hidden(
 def test_the_comment_of_an_unverified_row_names_the_one_way_to_give_its_match_up(
     world: World, offer: str
 ) -> None:
-    """The comment of the specification's C190, with the status set by hand until a run can
-    leave it (#38). The way out that an `approved` row's comment names, to remove the copy, to
-    review again and to clear the `m`, is accepted here and changes nothing."""
+    """The comment of the specification's C190, and of C212 on a trade line, with the status
+    set by hand until a run can leave it (#38). The way out that an `approved` row's comment
+    names, to remove the copy, to review again and to clear the `m`, is accepted here and
+    changes nothing."""
     opened = (world.root / "ledger.beancount").read_text(encoding="utf-8")
-    disposition = "out_of_scope" if offer.startswith("no_create") else "create"
-    proposal = world.stage(disposition=disposition, proposed_account=FOOD)
+    proposal = _staged_under(world, offer)
     world.update(proposal, status="unverified", matched_entry=CREATED, match_source="chosen")
     kept = _state(world, proposal)
 

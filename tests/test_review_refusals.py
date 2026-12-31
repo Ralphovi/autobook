@@ -33,6 +33,7 @@ from tests.test_decide import (
     _edit,
     _facts,
     _id,
+    _message,
     _number,
     _parse,
     _record,
@@ -40,9 +41,7 @@ from tests.test_decide import (
 )
 from tests.test_propose_classify import shown
 from tests.test_review_candidates import (
-    DEPOSIT as OTHER,
-)
-from tests.test_review_candidates import (
+    CREATE,
     EITHER,
     KEPT,
     LEFT,
@@ -53,6 +52,9 @@ from tests.test_review_candidates import (
     _offered,
     _split_in_staging,
     _without_rows,
+)
+from tests.test_review_candidates import (
+    DEPOSIT as OTHER,
 )
 from tests.test_review_candidates import (
     A as SOURCE,
@@ -324,6 +326,13 @@ def test_c340_a_split_left_as_written_is_refused_only_at_a(
 PLACEHOLDERS = ["(split)", "(none)", "(orphaned match)"]
 
 
+def _no_account(world: World, saved: str, line_id: str) -> None:
+    """The file is refused at the line of ``line_id``. All of the message is fixed text, so
+    it does not quote the staged account (R13)."""
+    line = _number(saved, line_id)
+    assert world.refused(saved) == _message(line, "no such account in the ledger")
+
+
 @pytest.mark.parametrize("name", PLACEHOLDERS)
 def test_c360_a_row_whose_account_reads_as_a_placeholder_shows_none(
     world: World, name: str
@@ -333,8 +342,9 @@ def test_c360_a_row_whose_account_reads_as_a_placeholder_shows_none(
     row_id = _id(text, proposal)
 
     assert world.decide(text) == (0, "")
+    assert world.row(proposal)["status"] == "pending"
     assert _account(text, row_id) == "(none)"
-    world.refused(_edit(text, row_id, status="a"))
+    _no_account(world, _edit(text, row_id, status="a"), row_id)
     assert world.decide(_edit(text, row_id, status="a", account=FOOD)) == (0, "")
     row = world.row(proposal)
     assert (row["status"], row["approved_account"]) == ("approved", FOOD)
@@ -349,8 +359,9 @@ def test_c361_a_part_whose_account_reads_as_a_placeholder_shows_none(
     row_id = _id(text, proposal)
 
     assert world.decide(text) == (0, "")
+    assert world.row(proposal)["status"] == "pending"
     assert _account(text, f"{row_id}.1") == "(none)"
-    world.refused(_edit(text, row_id, status="a"))
+    _no_account(world, _edit(text, row_id, status="a"), row_id)
     typed = _edit(_edit(text, row_id, status="a"), f"{row_id}.1", account=FOOD)
     assert world.decide(typed) == (0, "")
     row = world.row(proposal)
@@ -379,9 +390,12 @@ def test_c372_a_review_that_shows_the_placeholder_name_itself_is_still_read(
     row = world.row(proposal)
     assert (row["status"], row["human_correction"]) == ("pending", None)
     approving = _edit(older, row_id, status="a")
-    assert "no such account in the ledger" in world.refused(approving)
+    _no_account(world, approving, row_id)
     assert world.decide(_edit(approving, column, account=FOOD)) == (0, "")
-    assert world.row(proposal)["status"] == "approved"
+    row = world.row(proposal)
+    saved = json.loads(row["approved_splits"])[0]["account"] if split else FOOD.split(":")
+    assert (row["status"], saved) == ("approved", FOOD.split(":"))
+    assert row["approved_account"] == (None if split else FOOD)
 
 
 def test_c374_a_split_written_on_a_row_whose_account_is_named_split_is_read(
@@ -406,9 +420,9 @@ def test_c325_none_typed_over_the_account_of_a_part_still_aborts(world: World) -
     text = world.review()
     row_id = _id(text, proposal)
 
-    assert "a posting needs an account" in world.refused(
-        _edit(text, f"{row_id}.1", account="(none)")
-    )
+    for status in ("?", "a"):
+        saved = _edit(_edit(text, row_id, status=status), f"{row_id}.1", account="(none)")
+        assert "a posting needs an account" in world.refused(saved), status
 
 
 def _asks(books: Books, text: str) -> str:
@@ -447,7 +461,9 @@ def test_c371_the_comment_tells_the_parts_of_a_split_apart(books: Books, name: s
     assert _asks(books, text) == f"a needs {needed} {EITHER}"
     typed = books.type_part(books.mark(text, "SHOP ONE", "a"), "SHOP ONE", 1, FUN)
     books.accepted(books.type_part(typed, "SHOP ONE", 2, FUN))
-    assert books.state("SHOP ONE")[0] == "approved"
+    assert books.state("SHOP ONE") == ("approved", None, None, None)
+    saved = json.loads(books.row("SHOP ONE")["approved_splits"])
+    assert saved == json.loads(_split_in_staging((FUN, 700), (FUN, 300)))
 
 
 @pytest.mark.parametrize("name", PLACEHOLDERS)
@@ -556,6 +572,7 @@ def _refused_beside(books: Books, saved: str, go_on: str) -> None:
     line = _number(saved, books.row_id(saved, ROW))
     message = f"error: review file line {line}: {REGULAR}: {go_on}; nothing was recorded\n"
     books.refused(saved, message)
+    assert books.checked(saved).err == message
 
 
 def _listed_again(books: Books) -> str:
@@ -576,7 +593,7 @@ def test_c364_a_with_an_account_typed_over_is_refused(books: Books) -> None:
 
     again = _listed_again(books)
     books.accepted(books.mark(again, ROW, "a"))
-    assert books.state(ROW)[::2] == ("approved", "search")
+    assert books.state(ROW) == ("approved", books.content_hash("by hand"), "search", None)
 
 
 @pytest.mark.parametrize("confirmed", ["m", "a"])
@@ -595,6 +612,7 @@ def test_c365_a_after_a_confirm_is_refused(books: Books, confirmed: str) -> None
     assert books.state(ROW) == stands
     books.accepted(text)  # its row is `?`
     assert books.state(ROW)[0] == "pending"
+    assert books.approvals(ROW) == {}
     _listed_again(books)
 
 
@@ -617,6 +635,7 @@ def test_c367_a_create_recorded_while_offered_is_not_recorded_again(books: Books
 
     _refused_beside(books, saved, APPROVED)
 
+    assert books.state(ROW) == ("approved", None, None, FOOD)  # the create stays
     books.accepted(text)
     assert books.state(ROW)[0] == "pending"
     _listed_again(books)
@@ -625,6 +644,7 @@ def test_c367_a_create_recorded_while_offered_is_not_recorded_again(books: Books
 def test_c368_a_after_the_match_was_given_up_is_refused(books: Books) -> None:
     text = _only_offered(books)
     books.accepted(books.choose(text, ROW, "by hand"))
+    assert books.state(ROW) == ("approved", books.content_hash("by hand"), "chosen", None)
     books.accepted(text)
     assert books.state(ROW)[:3] == ("pending", None, None)
     _regular_now(books)
@@ -770,6 +790,7 @@ def test_c238_a_beside_an_entry_still_only_offered_is_a_create(
     books: Books, first: str | None, account: str | None
 ) -> None:
     text = _only_offered(books)
+    record = books.baseline(text, ROW)
     if first == "m":
         books.accepted(books.choose(text, ROW, "by hand"))
     elif first == "s":
@@ -778,6 +799,7 @@ def test_c238_a_beside_an_entry_still_only_offered_is_a_create(
     books.accepted(books.mark(text, ROW, "a", account))
 
     assert books.state(ROW) == ("approved", None, None, account or FOOD)
+    assert books.baseline(text, ROW) == {**record, "approved": CREATE}
 
 
 @pytest.mark.parametrize("account", [None, FUN], ids=["as shown", "typed over"])
@@ -810,6 +832,7 @@ def test_c129_a_over_a_match_shown_as_an_ordinary_one_is_a_create(
     books.accepted(books.mark(text, ROW, "a", FUN))
 
     assert books.state(ROW) == ("approved", None, None, FUN)
+    assert books.approvals(ROW) == {text.split()[2]: CREATE}
 
 
 def test_c364_an_edit_that_changes_a_search_is_kept_and_creates_nothing(books: Books) -> None:
@@ -821,6 +844,8 @@ def test_c364_an_edit_that_changes_a_search_is_kept_and_creates_nothing(books: B
     assert KEPT in books.accepted(typed)
 
     assert books.state(ROW) == ("pending", matched, "search", None)
+    assert json.loads(books.row(ROW)["human_correction"])["saved"] == OWN.split(":")
+    assert books.approvals(ROW) == {}
 
 
 def test_c375_m_on_the_entry_is_a_match(books: Books) -> None:
@@ -829,7 +854,7 @@ def test_c375_m_on_the_entry_is_a_match(books: Books) -> None:
 
     books.accepted(books.choose(text, ROW, "by hand"))
 
-    assert books.state(ROW)[::2] == ("approved", "chosen")
+    assert books.state(ROW) == ("approved", books.content_hash("by hand"), "chosen", None)
 
 
 def test_c375_an_a_that_confirms_another_entry_is_a_confirm(books: Books) -> None:
@@ -883,6 +908,7 @@ def test_c375_a_decision_that_creates_nothing_is_recorded(
 
     assert (KEPT in said) == (account is not None)
     assert books.state(ROW) == (status, None, None, None)
+    assert (books.row(ROW)["human_correction"] is not None) == (account is not None)
 
 
 @whatever_became_of_it
@@ -902,6 +928,7 @@ def test_c375_an_a_whose_gate_result_is_new_is_recorded(
     assert (KEPT if typed else LEFT) in books.accepted(saved)
 
     assert books.state(ROW) == ("pending", None, None, None)
+    assert (books.row(ROW)["human_correction"] is not None) == typed
 
 
 @whatever_became_of_it
