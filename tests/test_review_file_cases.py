@@ -24,7 +24,6 @@ from tests.review_file_cases import (
     PENDING_SKIP,
     PRE_MARK,
     REASSERT,
-    STORED_GATE,
     TO_FILE,
     TRADE_COMMENT,
     TRADE_NONE,
@@ -303,21 +302,13 @@ CONTRADICTED: Contradicted = {
     TRADE_NONE: {
         "C239": {"`(none)`, `a` with an account typed over it: exit 5"},
     },
-    STORED_GATE: {
-        "C231": {
-            "proposed to the own account: `?`, `full`, null, the gate's result",
-            "proposed to the own account, `a`: exit 5",
-            "a split proposed: `?`, `(split)`, `full`, null, the gate's result",
-            "a split proposed, `a`: exit 5",
-        },
-    },
 }
 
 NONE_CONTRADICTED: Contradicted = {}
 
 # How many parts no test covers though one could: `untested` or `defect`. #344 waits for
 # them. A test that is written lowers the number; nothing raises it unseen.
-OPEN_PARTS = 377
+OPEN_PARTS = 373
 
 _ISSUE = re.compile(r"#[1-9][0-9]*")
 
