@@ -538,6 +538,14 @@ class Reservation:
 _CLAIMING: Final = ("pending", "approved", "unverified", "applied")
 # Those in which the entry a row created is one: it has been written, or may have been.
 _CREATED: Final = ("unverified", "applied")
+# That the decision on a row, in one of these statuses or ``approved``, makes an entry of its
+# own: the row has no match, but a create disposition or a saved destination. A review saves
+# one on a queued row, or on one whose proposed match it overrode, and leaves the disposition
+# as it was.
+_CREATES: Final = (
+    "matched_entry IS NULL AND (disposition IN ('create', 'create_split')"
+    " OR approved_account IS NOT NULL OR approved_splits IS NOT NULL)"
+)
 
 
 def load_splits(text: str | None) -> tuple[tuple[tuple[str, ...], int], ...]:
@@ -1070,6 +1078,15 @@ class Store:
         )
         return [r[0] for r in rows]
 
+    def ids_creating(self) -> set[str]:
+        """The proposal IDs of the rows whose saved decision makes an entry of their own,
+        written or not. So no other entry of the ledger is their line's."""
+        rows = self._db.execute(
+            f"SELECT proposal_id FROM proposals WHERE status IN (?, ?, ?) AND {_CREATES}",  # noqa: S608
+            ("approved", *_CREATED),
+        )
+        return {r[0] for r in rows}
+
     def claims(self) -> list[tuple[str, str, str, str]]:
         """The claims in force: source account, currency, entry and proposal ID, at most
         one for each row. Claims are per source account and currency (proposal 0005
@@ -1078,17 +1095,13 @@ class Store:
         A row claims the entry it matched (``matched_entry``). A row with no match claims
         the entry it created, by its proposal ID, which is that entry's ``autobook-id``,
         once it is ``applied`` or while it is ``unverified``. The ledger is not read here,
-        so a created row is known by what staging holds: a create disposition, or a saved
-        destination. A review saves one on a queued row, or on one whose proposed match it
-        overrode, and leaves the disposition as it was. The ID of a row that wrote no
-        entry claims nothing, for no entry carries it."""
+        so a created row is known by what staging holds (``_CREATES``). The ID of a row that
+        wrote no entry claims nothing, for no entry carries it."""
         rows = self._db.execute(
-            "SELECT source_account, currency, coalesce(matched_entry, proposal_id),"
+            "SELECT source_account, currency, coalesce(matched_entry, proposal_id),"  # noqa: S608
             " proposal_id FROM proposals"
             " WHERE (matched_entry IS NOT NULL AND status IN (?, ?, ?, ?))"
-            " OR (matched_entry IS NULL AND status IN (?, ?)"
-            "  AND (disposition IN ('create', 'create_split')"
-            "   OR approved_account IS NOT NULL OR approved_splits IS NOT NULL))",
+            f" OR (status IN (?, ?) AND {_CREATES})",
             (*_CLAIMING, *_CREATED),
         )
         return [(r[0], r[1], r[2], r[3]) for r in rows]

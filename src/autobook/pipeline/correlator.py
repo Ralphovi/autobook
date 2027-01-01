@@ -28,6 +28,7 @@ from typing import Final, Literal
 from autobook import contracts
 from autobook.contracts import (
     PROPOSAL_ID,
+    BalanceQuery,
     Bookmark,
     Candidate,
     CoaContract,
@@ -144,6 +145,7 @@ def match_existing(
     claims: Iterable[_Claim],
     unverified: Collection[str],
     multi_currency_sources: Collection[str],
+    passed_over: Callable[[str, Candidate], bool] | None = None,
 ) -> dict[str, MatchResult]:
     """Search the ledger for each line in its source account (proposal 0005 section
     8.2); the results by proposal ID.
@@ -161,6 +163,10 @@ def match_existing(
     row, whose old claims are released: the match is proposed as the row's next revision
     (section 11.2).
 
+    ``passed_over`` tells, of a line's proposal ID and its one candidate, whether the user has
+    asked for another booking (:func:`autobook.pipeline.disposition.passed_over`). Such a line
+    is queued without a reason or a candidate, and the entry stays free for the lines after it.
+
     :raises ValueError: ``existing`` answers no such search for a line that needs one.
     """
     held = set(claims)
@@ -175,7 +181,9 @@ def match_existing(
             )
             continue
         found, reason = _search(line, existing, held, unverified, duplicated)
-        if reason is not None:
+        if found and passed_over and passed_over(line.proposal_id, found):
+            results[line.proposal_id] = MatchResult("queue")
+        elif reason is not None:
             results[line.proposal_id] = MatchResult(
                 "queue", queue_reason=reason, candidate=found
             )
@@ -765,6 +773,7 @@ def ledger_request(
     searches: tuple[ExistingSearch, ...] = (),
     windows: tuple[ScreenWindow, ...] = (),
     whole_windows: tuple[SettlementWindow, ...] = (),
+    balances: tuple[BalanceQuery, ...] = (),
 ) -> ExistingRequest:
     """The request for ``existing``. ``currencies`` are those configured or held."""
     # The configuration takes spellings that are no currency name, such as "X.": no posting
@@ -778,6 +787,7 @@ def ledger_request(
         settlement_accounts=(),
         known_currencies=tuple(known),
         settlement_windows=whole_windows,
+        balance_queries=balances,
     )
 
 
