@@ -7,8 +7,10 @@ What is built: the disposition of pending rows, which ``autobook propose`` runs 
 admission. It makes every ``skipped`` row ``pending`` before that
 (:meth:`autobook.staging.Store.return_skipped`), so that such a row is decided here like any
 other. :func:`load_inputs` reads the rules file and the normaliser profiles, before
-the staging store is opened and the ledger loads; :func:`disposition_rows` decides each
-row it is given and returns what to stage, without writing it
+the staging store is opened and the ledger loads; :func:`reload_rules` reads the rules file
+again under the staging lock, and that content is the one that decides;
+:func:`disposition_rows` decides each row it is given and returns what to stage, without
+writing it
 (:meth:`autobook.staging.Store.classify_row` does). Two parts of step 1 answer admission,
 which compares an account's first statement with the ledger: :func:`claims_before` runs it
 over the older rows of the account alone, and :func:`passed_over` tells whether a row's kept
@@ -161,6 +163,7 @@ __all__ = [
     "disposition_rows",
     "load_inputs",
     "passed_over",
+    "reload_rules",
 ]
 
 # Raise it when the code changes what is decided for a row.
@@ -284,11 +287,7 @@ def load_inputs(knn: KnnThresholds | None) -> Inputs:
 
     :raises InputError: either is there and is not accepted.
     """
-    try:
-        content = _rules_content(rules.default_path())
-        loaded = rules.loads(_NO_RULES if content is None else content)
-    except rules.RulesError as exc:
-        raise InputError(str(exc)) from None
+    loaded, version = _load_rules(knn)
     try:
         profiles = normaliser.load()
     except (ValueError, RecursionError, OverflowError):
@@ -297,7 +296,30 @@ def load_inputs(knn: KnnThresholds | None) -> Inputs:
             "the normaliser profiles or accounts.toml in the user configuration directory "
             "are not accepted; nothing was recorded"
         ) from None
-    return Inputs(loaded, profiles, _classifier_version(content, knn))
+    return Inputs(loaded, profiles, version)
+
+
+def reload_rules(inputs: Inputs, knn: KnnThresholds | None) -> Inputs:
+    """``inputs`` with the rules file read again, and the ``classifier_version`` of what
+    was read. ``autobook propose`` calls it under the staging lock, so that the rules that
+    decide are not those of a ``rules accept`` that still holds its transaction. The
+    normaliser profiles are kept: no Autobook command writes them.
+
+    :raises InputError: the rules file is there and is not accepted.
+    """
+    loaded, version = _load_rules(knn)
+    return replace(inputs, rules=loaded, classifier_version=version)
+
+
+def _load_rules(knn: KnnThresholds | None) -> tuple[rules.Rules, str]:
+    """The rules of one read of the rules file, and the ``classifier_version`` of the same
+    bytes."""
+    try:
+        content = _rules_content(rules.default_path())
+        loaded = rules.loads(_NO_RULES if content is None else content)
+    except rules.RulesError as exc:
+        raise InputError(str(exc)) from None
+    return loaded, _classifier_version(content, knn)
 
 
 def _rules_content(path: Path) -> bytes | None:

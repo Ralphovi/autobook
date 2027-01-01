@@ -671,7 +671,15 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   - It reads the `[knn]` thresholds, the rules file and the normaliser profiles before it
     opens the staging store and before the ledger loads. One that is not accepted ends the
     call with exit 2 and the store untouched (an older one is not upgraded, a missing one
-    is not made); a refused profile is not quoted. The index holds the `corpus` of the loaded
+    is not made); a refused profile is not quoted. It reads the rules file again, first in
+    the transaction of the call, and that read decides every row and is the one
+    `classifier_version` names, so that a `rules accept` that still holds its transaction
+    is not half done in it. A file refused then ends the call with exit 2, nothing
+    recorded and the store made or upgraded. Limits: a `rules accept` whose transaction
+    SQLite itself ended (a full disk) has given the lock up with its block still in the
+    file until it takes the lock again; a block left in the file, by a kill or a call that
+    could not take it back, is read; an editor is bound by no lock; and the profiles are
+    not read again. The index holds the `corpus` of the loaded
     ledger and the rows of staging that review corrected.
   - A `pending` row for which the user typed an account or split that `decide` kept (#317)
     is proposed with it, in place of what the rules and kNN say; only the trade rules are
