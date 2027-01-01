@@ -8,9 +8,10 @@ Design: `docs/design/architecture/05-building-block-view.md` (*Review file*), pr
 record it implies out. It reads nothing and is deterministic. :func:`review_pending`
 feeds it what staging holds and what the loaded ledger holds of each row, and records the
 review; ``autobook review-file`` runs it. Staging records no batch, rule-``auto`` or
-ambiguity gate yet, so every row the command shows is ``?``. It does record the FX-leg
-gate's result, and the file shows it. A row whose proposal the user has typed over has no
-``rule`` or ``knn`` comment.
+ambiguity gate yet, so every row the command shows is ``?``. The FX-leg gate runs again under
+the loaded ledger and configuration: the file shows, offers by and records that one result,
+not the one staging holds of the last ``propose``. :func:`_held_now` names the one exception.
+A row whose proposal the user has typed over has no ``rule`` or ``knn`` comment.
 
 Under each row stand the entries of the ledger that are its match or hold it back, as
 :func:`autobook.pipeline.correlator.find_shown` finds them: the exact-match candidates of
@@ -175,6 +176,8 @@ _NAMED_LINES: Final = 5
 # The queue reason of every trade line, before the IDs of its rules, while no clearing
 # account can be configured (`rules.classify`; #127).
 _TRADE_LINE: Final = "no-clearing-account"
+# That of a kept edit into an account that is not open on the row's date (`rules._unusable`).
+_NOT_OPEN: Final = "account-not-open"
 # The comment of a row without a match under which an entry stands that is no candidate for
 # its match, but moves an account of the row as the other side of a transfer would.
 _OTHER_SIDE: Final = (
@@ -304,7 +307,6 @@ class Confirming:
     change_parts: tuple[int, ...] = ()  # on these posting lines of a proposed split
     own: bool = False  # an account that has to change is one of the user's own
     multi: bool = False  # so a line of a multi-currency source takes none of the user's
-    stale: bool = False  # the FX-leg gate's result is not the one the file shows
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -334,7 +336,7 @@ class ReviewRow:
     trade_match: bool = False  # its proposal is an automatic trade match
     clearing_destination: str | None = None  # a recognised trade line's, fixed
     fx_ground: bool = False  # a section 7 FX confirmation on the row's own ground
-    fx_legs: tuple[FxLeg, ...] = ()
+    fx_legs: tuple[FxLeg, ...] = ()  # what the FX-leg gate holds of the row
     match: Match | None = None
     candidates: tuple[Candidate, ...] = ()
     screens: tuple[Screen, ...] = ()
@@ -724,8 +726,6 @@ def _creates(row: ReviewRow, row_id: str) -> str:
     if not facts.creatable:
         return "this row cannot be created as shown"
     if not facts.change:
-        if facts.stale:
-            return "a leaves the row as it is until `autobook propose` has run again"
         return _BOOKS_AGAIN
     text = f"a needs {_needed(row, row_id)} first"
     if facts.own:
@@ -772,9 +772,13 @@ def _takes_m(row: ReviewRow, line: Candidate, offer: Offer) -> bool:
 
 def _may_be(row: ReviewRow, row_id: str, offer: Offer) -> str | None:
     """The comment of a row that an entry waits to be confirmed for, where its queue reason
-    does not tell of the entry."""
+    does not tell of the entry. Where the FX-leg gate no longer holds the row or the entry,
+    nothing is left to confirm and no line takes `m`: the next `propose` matches the entry by
+    itself, once the source account is configured."""
     if not row.may_be_in_ledger:
         return None
+    if not row.fx_legs and not any(_offers_m(line, offer) for line in row.candidates):
+        return _MAY_BE_IN_LEDGER + (_SEARCH_AGAIN if row.configured else _CONFIGURE)
     taking = [line for line in row.candidates if _takes_m(row, line, offer)]
     way = f"{_m_on(_named(row_id, taking))}; else " if taking else ""
     return f"{_MAY_BE_IN_LEDGER}{way}mark it s, or leave it at ?"
@@ -1142,15 +1146,13 @@ class Books:
 def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
     """What staging holds of the row. It records no batch gate; what is not recorded
     stays unset, so the row is ``?``. What the ledger holds of the row is added by
-    :func:`_with_entries`.
+    :func:`_with_entries`, which also puts the FX-leg gate's result in force in place of the
+    one of the last ``propose``, held here.
 
     ``method`` describes what the classifier proposed. Where the user has typed over that
     (:func:`autobook.staging.holds_typed`), it is left out, so the row has no comment that
     names a rule or a model, and :func:`may_premark` never writes it ``a``."""
-    legs = tuple(
-        FxLeg(":".join(account), currency, result)
-        for account, currency, result in staging.load_fx_gate(pending.fx_gate)
-    )
+    legs = tuple(_leg(*leg) for leg in staging.load_fx_gate(pending.fx_gate))
     method = None if pending.typed else cast("Method | None", pending.method)
     knn: tuple[tuple[str, float], ...] = ()
     if (
@@ -1186,8 +1188,9 @@ def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
         match=None
         if pending.matched_entry is None
         else Match(pending.matched_entry, cast("MatchSource", pending.match_source)),
-        # Any other reason of such a row is the search's or the gate's own, about the entry.
-        # That of a row with a kept edit can go on, with what is known of a transfer.
+        # By the legs the last `propose` stored, whose reason this is. Any other reason of such
+        # a row is the search's or the gate's own, about the entry. That of a row with a kept
+        # edit can go on, with what is known of a transfer.
         may_be_in_ledger=bool(pending.match_held)
         and (bool(legs) or (pending.queue_reason or "").startswith(correlator._NOT_CONFIGURED)),
     )
@@ -1315,6 +1318,16 @@ def _lines(
     return tuple(lines), tuple(screens)
 
 
+def _is_open(account: CoaAccount | None, date: datetime.date) -> bool:
+    """Whether the ledger has the account and it takes postings on ``date``, its first and its
+    last day included."""
+    return (
+        account is not None
+        and account.open <= date
+        and (account.close is None or date <= account.close)
+    )
+
+
 def _unbookable(
     account: CoaAccount | None,
     date: datetime.date,
@@ -1327,22 +1340,78 @@ def _unbookable(
     allows it only where ``declared`` is false (AGENTS.md, *The currency is read*)."""
     if account is None:
         return "no such account in the ledger"
-    if date < account.open or (account.close is not None and date > account.close):
+    if not _is_open(account, date):
         return "the account is not open on the row's date"
     if (account.currencies or declared) and currency not in account.currencies:
         return "the account does not allow the row's currency"
     return None
 
 
-def _confirming(row: ReviewRow, books: Books, known: fx_gate.Accounts) -> Confirming:
-    """What `a` on ``row`` would do, as `decide` judges it now."""
-    chart = {":".join(a.path): a for a in books.coa.accounts}
-    parts = [(p.account, cast("int", p.amount)) for p in row.splits]
-    if not parts and row.destination:
-        parts = [(row.destination, -row.amount)]
-    postings = [(tuple(a.split(":")), row.currency, cents) for a, cents in parts]
-    legs = fx_gate.held_legs(row.source_account, postings, known)
-    excluded = {":".join(leg.account) for leg in legs if leg.result != fx_gate.UNKNOWN_CURRENCY}
+def _proposed(row: ReviewRow) -> list[tuple[str, int]]:
+    """The postings proposed for the row, each an account and its cents."""
+    if row.splits:
+        return [(part.account, cast("int", part.amount)) for part in row.splits]
+    return [(row.destination, -row.amount)] if row.destination else []
+
+
+def _leg(account: Sequence[str], currency: str, result: str) -> FxLeg:
+    return FxLeg(":".join(account), currency, result)
+
+
+def _held_now(
+    row: ReviewRow,
+    recorded: Mapping[str, str | None],
+    chart: Mapping[str, CoaAccount],
+    known: fx_gate.Accounts,
+) -> tuple[FxLeg, ...]:
+    """The legs the FX-leg gate holds of ``row`` (proposal 0005 section 7), on which the
+    comments, the offer and the review record rest. ``row`` has those of the last ``propose``.
+
+    The gate judges every posting proposed for the row, whether its account is open or not,
+    under the ledger and the configuration in force, as `decide` does. So `decide` finds the
+    same legs, and refuses an unchanged `a` into one that Autobook cannot book. Of a row
+    without a proposal, whose destination validation discarded, only the stored legs are left,
+    so their accounts and currencies are judged again.
+
+    The one exception is a kept edit into an account that is not open. `propose` queues the
+    row for that instead of having the gate judge the account. ``recorded`` holds each such
+    account of the last ``propose``, with the result the gate would have had there. While the
+    same accounts are not open, each with the same result, and the gate holds the same legs in
+    the others, the stored legs stand, so that the review does not change without a change.
+    Once any of this has changed, the whole result is shown, for these accounts too."""
+    proposed = _proposed(row)
+    postings = [(account, row.currency, cents) for account, cents in proposed] or [
+        # The amount does not matter, as long as it is not zero.
+        (leg.account, leg.currency, 1)
+        for leg in row.fx_legs
+    ]
+    found = fx_gate.held_legs(
+        row.source_account,
+        [(tuple(account.split(":")), currency, cents) for account, currency, cents in postings],
+        known,
+    )
+    legs = tuple(_leg(leg.account, leg.currency, leg.result) for leg in found)
+    results = {leg.account: leg.result for leg in legs}
+    shut = {
+        account: results.get(account)
+        for account, _ in proposed
+        if not _is_open(chart.get(account), row.date)
+    }
+    others = tuple(leg for leg in legs if leg.account not in shut)
+    # An earlier version told of such an account in the reason, but did not record which one.
+    # Nothing tells it from one closed since, so until the next `propose` each account that is
+    # not open now is taken for one that was not open then.
+    reasons = (row.queue_reason or "").split(correlator._AND)
+    unrecorded = not recorded and _NOT_OPEN in reasons
+    unchanged = others == row.fx_legs and (unrecorded or shut == recorded)
+    return row.fx_legs if unchanged else legs
+
+
+def _confirming(row: ReviewRow, chart: Mapping[str, CoaAccount]) -> Confirming:
+    """What `a` on ``row`` would do, as `decide` judges it now. ``row`` has the FX-leg gate's
+    result in force."""
+    parts = _proposed(row)
+    excluded = {leg.account for leg in row.fx_legs if leg.result != fx_gate.UNKNOWN_CURRENCY}
     change = [
         number
         for number, (account, _) in enumerate(parts, 1)
@@ -1357,8 +1426,6 @@ def _confirming(row: ReviewRow, books: Books, known: fx_gate.Accounts) -> Confir
         change_parts=tuple(change) if row.splits else (),
         own=any(a in chart and chart[a].root in ("assets", "liabilities") for a in changed),
         multi=bool(row.multi_currency),
-        stale={(leg.account, leg.currency, leg.result) for leg in legs}
-        != {(tuple(f.account.split(":")), f.currency, f.result) for f in row.fx_legs},
     )
 
 
@@ -1368,7 +1435,8 @@ def _with_entries(
     pending: Sequence[staging.PendingProposal],
     rows: Sequence[ReviewRow],
 ) -> list[ReviewRow]:
-    """``rows`` with what the loaded ledger holds of each.
+    """``rows`` with what the loaded ledger holds of each, and with the FX-leg gate's result
+    under that ledger and the configuration.
 
     :raises UnshowableRowError: the file cannot show an entry under a row.
     """
@@ -1376,7 +1444,14 @@ def _with_entries(
     for account, configured in books.sources.items():
         currencies.setdefault(account, set()).update(configured)
     known = fx_gate.accounts_of(currencies, books.coa)
+    chart = {":".join(account.path): account for account in books.coa.accounts}
     matched = {p.proposal_id: p.matched_entry for p in pending if p.matched_entry}
+    not_open = {
+        p.proposal_id: {
+            ":".join(account): result for account, _, result in staging.load_not_open(p.fx_gate)
+        }
+        for p in pending
+    }
     found = correlator.find_shown(
         [_transfer_row(p) for p in pending],
         matched,
@@ -1395,12 +1470,17 @@ def _with_entries(
             raise UnshowableRowError(row.proposal_id, entry=True) from None
         matching = [line for line in candidates if line.kind == "m"]
         held = {entry.identity for line in matching for entry in line.entries}
+        legs = _held_now(row, not_open[row.proposal_id], chart, known)
+        # Where staging records no result, the gate has not run on the row.
+        passed = None if row.gates.fx_leg is None else not legs
         row = replace(  # noqa: PLW2901 - the row, completed
             row,
             multi_currency=len(currencies.get(row.source_account, ())) > 1,
             # A section 7 confirmation on the row's own ground: the gate holds its postings,
             # and an entry can be its match (the spec, *Offer*).
-            fx_ground=bool(row.fx_legs and matching),
+            fx_ground=bool(legs and matching),
+            fx_legs=legs,
+            gates=replace(row.gates, fx_leg=passed),
             candidates=candidates,
             screens=screens,
             in_ledger=row.match is not None and row.match.entry not in held and not ledger.lost,
@@ -1410,7 +1490,7 @@ def _with_entries(
             claimed=ledger.claimed,
             configured=row.source_account in books.sources,
         )
-        shown.append(replace(row, confirming=_confirming(row, books, known)))
+        shown.append(replace(row, confirming=_confirming(row, chart)))
     return shown
 
 

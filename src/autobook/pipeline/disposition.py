@@ -208,13 +208,15 @@ class _Gated:
     legs the gate holds of them and whether a deciding rule leads there. Or, of a source
     account that is not configured, the proposal the row keeps (:func:`_kept`), or, of a
     row with a kept edit, that edit (:func:`_edited`), with the engine's code as its
-    ``problem`` where it cannot be booked and the gate does not say so."""
+    ``problem`` where it cannot be booked and the gate does not say so, and its accounts that
+    are ``not_open``, in the form :func:`autobook.staging.dump_fx_gate` takes."""
 
     columns: ProposalColumns
     postings: _Postings
     legs: tuple[fx_gate.Leg, ...]
     deciding: bool
     problem: str | None = None
+    not_open: tuple[tuple[tuple[str, ...], str, str | None], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -721,7 +723,7 @@ def _disposed(
     candidate is its line. ``found``: the search found some entry. ``was_excluded``: the
     row was ``out_of_scope`` before this run. ``taken``: an approved row books its line, so
     it is not one the user has to book by hand, and is never ``out_of_scope``."""
-    legs = _stored_legs(gated.legs)
+    legs = _stored_legs(gated)
     verdict = fx_gate.verdict(gated.legs, deciding=gated.deciding)
     left_out = hold is None or (hold == correlator._NOT_CONFIGURED and was_excluded)
     if verdict is not None and verdict.disposition == "out_of_scope" and left_out and not taken:
@@ -789,7 +791,11 @@ def _edited(
 ) -> _Gated:
     """The kept ``edit`` of a row (:func:`autobook.staging.load_saved`) as its proposal, in
     place of the classifier's, gated as a guess: never one a rule decided. What the engine
-    says of a destination it cannot use queues the row, which keeps it proposed."""
+    says of a destination it cannot use queues the row, which keeps it proposed.
+
+    The gate does not judge an account that is not open. Each such account is recorded, with
+    what the gate would say of it, so that `review-file` can tell whether any of that has
+    changed since."""
     account, splits = edit
     postings = _postings(account, splits, row.amount)
     accounts = {held.path: held for held in coa.accounts}
@@ -813,7 +819,17 @@ def _edited(
         matched_entry=None,
         match_source=None,
     )
-    return _Gated(columns, postings, legs, deciding=False, problem=_joined(*codes))
+    shut = sorted(path for path, found in problems.items() if found == "account-not-open")
+    would_hold = _held_legs(row, [part for part in postings if part[0] in shut], known)
+    results = {leg.account: leg.result for leg in would_hold}
+    return _Gated(
+        columns,
+        postings,
+        legs,
+        deciding=False,
+        problem=_joined(*codes),
+        not_open=tuple((path, row.currency, results.get(path)) for path in shut),
+    )
 
 
 def _record_left(correction: str | None, *, trade_line: bool) -> str | None:
@@ -888,8 +904,10 @@ def _held_legs(
     )
 
 
-def _stored_legs(legs: Iterable[fx_gate.Leg]) -> str:
-    return staging.dump_fx_gate((leg.account, leg.currency, leg.result) for leg in legs)
+def _stored_legs(gated: _Gated) -> str:
+    return staging.dump_fx_gate(
+        ((leg.account, leg.currency, leg.result) for leg in gated.legs), gated.not_open
+    )
 
 
 def _search(

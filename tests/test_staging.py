@@ -937,6 +937,22 @@ def test_the_legs_the_gate_holds_are_read_back_as_written() -> None:
     assert staging.load_fx_gate(None) == ()
 
 
+def test_an_account_recorded_as_not_open_is_no_leg_the_gate_holds() -> None:
+    staging = importlib.import_module("autobook.staging")
+    held = ((("Assets", "Loose"), "EUR", "destination currency unknown"),)
+    not_open = (
+        (("Assets", "Pound"), "EUR", "FX leg"),
+        (("Assets", "Savings"), "EUR", None),  # it would hold nothing there
+    )
+    text = staging.dump_fx_gate(held, not_open)
+    assert staging.load_fx_gate(text) == held
+    assert staging.load_not_open(text) == not_open
+    assert staging.load_not_open(staging.dump_fx_gate(held)) == ()
+    assert staging.load_not_open(None) == ()
+    with pytest.raises(ValueError, match=r"^fx_gate is not a list of legs$"):
+        staging.load_not_open("{}")
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -950,6 +966,8 @@ def test_the_legs_the_gate_holds_are_read_back_as_written() -> None:
         '[{"account": ["Assets", 1], "currency": "EUR", "result": "FX leg"}]',
         '[{"account": ["Assets", "Pound"], "currency": null, "result": "FX leg"}]',
         '[{"account": ["Assets", "Pound"], "currency": "EUR", "result": null}]',
+        '[{"account": ["Assets"], "currency": "EUR", "result": "FX leg", "not_open": 1}]',
+        '[{"account": ["Assets"], "currency": "EUR", "result": 1, "not_open": true}]',
     ],
 )
 def test_another_value_is_not_read_as_no_leg_held(text: str) -> None:
