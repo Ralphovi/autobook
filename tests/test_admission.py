@@ -37,7 +37,7 @@ from tests.fixtures.synthetic import ofx_builder as b
 # Every source account declares its currencies on its `open`, as admission requires, but
 # Assets:Bare, which declares none (Beancount then allows any). Assets:Checking declares
 # GBP too, which its source does not configure.
-LEDGER = """\
+ACCOUNTS = """\
 option "operating_currency" "EUR"
 2020-01-01 open Assets:Checking EUR,GBP
 2020-01-01 open Assets:Bare
@@ -52,6 +52,27 @@ option "operating_currency" "EUR"
 2020-01-01 open Liabilities:Card2 EUR
 2020-01-01 open Expenses:Food
 """
+
+# What the statements here imply each account held before them: a first statement that
+# states a closing balance has to agree with it (proposal 0005 section 5).
+LEDGER = (
+    ACCOUNTS
+    + """\
+2020-01-01 open Equity:Opening
+2020-01-02 * "SYNTHETIC OPENING"
+  Assets:Checking  1000.00 EUR
+  Equity:Opening
+2020-01-02 * "SYNTHETIC OPENING"
+  Assets:Old  1000.00 EUR
+  Equity:Opening
+2020-01-02 * "SYNTHETIC OPENING"
+  Assets:Savings  1000.00 EUR
+  Equity:Opening
+2020-01-02 * "SYNTHETIC OPENING"
+  Assets:Extra  1000.00 EUR
+  Equity:Opening
+"""
+)
 
 SOURCES = """\
 [[sources]]
@@ -189,6 +210,15 @@ class World:
         head = head or 'main = "ledger.beancount"\nowned = "autobook.beancount"\n'
         text = f"[ledger]\n{head}\n{SOURCES}{extra}"
         self.config.write_text(text, encoding="utf-8")
+
+    def book(self, account: str, amount: str, currency: str = "EUR") -> None:
+        """Book ``amount`` to ``account`` long before any statement, so that the ledger
+        holds what a test's statements imply it did before them."""
+        with (self.root / "ledger.beancount").open("a", encoding="utf-8") as ledger:
+            ledger.write(
+                f'2020-01-03 * "SYNTHETIC OPENING"\n  {account}  {amount} {currency}\n'
+                "  Equity:Opening\n"
+            )
 
     def put(self, data: bytes, name: str | None = None) -> str:
         self.count += 1
@@ -1814,6 +1844,9 @@ def test_name_and_memo_are_staged_exactly_as_written_closed_or_unclosed(world: W
     )
     # Unclosed, the next tag follows each at once: no line break of the file's after it.
     assert f"<NAME>{name}<MEMO>{memo}</STMTTRN>".encode() in unclosed
+    # One line of -10.00 to a balance of 985.00: each account held 995.00 before.
+    world.book("Assets:Checking", "-5.00")
+    world.book("Assets:Savings", "-5.00")
 
     result = world.propose(world.put(closed), world.put(unclosed))
 
@@ -1853,6 +1886,7 @@ def test_a_currency_carried_by_every_month_continues_its_chain(world: World) -> 
     usd = [("5.00", "20260228", "USD")]
     feb_usd = file_of(feb(**MULTI, txns=[], balance=None, other_balances=usd))
     mar_usd = file_of(mar(**MULTI, curdef="USD", balance="5.00"))
+    world.book("Assets:Multi", "5.00", "USD")
     for data in (JAN_MULTI_USD, feb_usd, mar_usd):
         world.admit(data)
     assert world.statement(mar_usd)["status"] == "admitted"
@@ -1971,6 +2005,7 @@ def test_lines_whose_sum_exceeds_64_bits_are_still_reconciled_exactly(world: Wor
     # Each amount fits SQLite's INTEGER; February's two lines together do not. March's
     # balance check sums February's staged lines: the sum must not overflow.
     half = "46116860184273879.04"  # 2**62 cents
+    world.book("Assets:Checking", "-1000.00")  # January opens and closes at 0.00
     world.admit(file_of(jan(txns=[], balance="0.00")))
     world.admit(
         file_of(
@@ -2029,6 +2064,7 @@ def test_a_closing_balance_without_an_amount_does_not_move_its_file_ahead(
     first_half = file_of(
         jan(end="20260115", txns=[b.Txn("A-1", "20260105", "-10.00")], balance="100.00")
     )
+    world.book("Assets:Checking", "-890.00")  # the first half opens with 110.00
     result = world.propose(world.put(whole_month), world.put(first_half), as_json=True)
     assert result.code == 7, result.err
     assert [(r["position"], r["status"], r["reason"]) for r in json.loads(result.out)] == [
@@ -2140,6 +2176,7 @@ EMPTY_BALANCE_IN_ANOTHER_CURRENCY = {
 )
 def test_a_balance_without_an_amount_states_no_currency(world: World, stmt: b.Stmt) -> None:
     # Not "balances in more than one currency", and no currency to declare or configure.
+    world.book("Assets:Multi", "1000.00")
     data = file_of(stmt)
     result = world.propose(world.put(data))
     assert result.code == 0, result.err

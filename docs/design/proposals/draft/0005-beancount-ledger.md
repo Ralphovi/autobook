@@ -857,19 +857,25 @@ against the ledger, which leads. The statement's **derived opening
 balance** — its closing balance minus its lines in the balance currency —
 must equal the ledger's balance in the account and currency at the end of
 the day before `coverage_start`, or the statement is rejected whole
-("opening balance does not match the ledger"), with both amounts and the
-difference in its reason and nothing staged; it is checked again when handed
-over again, once the user has corrected the ledger. One adjustment is made,
+("opening balance does not match the ledger") with nothing staged. The reason
+is that fixed sentence; the account, the day, both amounts and the difference
+stand on standard error, not in the recorded reason. It is checked again when
+handed over again, once the user has corrected the ledger. One adjustment is made,
 for an entry the user dated before the period that the bank booked inside
-it: a line of the statement whose only `match_existing` candidate (§8.2) is
-dated before `coverage_start` has that candidate's amount taken out of the
-ledger's balance for the comparison. A line with several such candidates
-adjusts nothing. A first statement without a closing balance cannot be
-checked so; the check runs, with the same rule over both statements' lines,
-when an admitted statement's closing balance first chains back over it, and
-that statement is rejected if it fails. This supersedes D3 of #160's "the
-ledger seeds nothing" for the comparison: the ledger is not an anchor of the
-chain, but a statement that disagrees with it is never admitted.
+it or later: a line dated from `coverage_start` on, of the statement or staged
+from another, whose only `match_existing` candidate (§8.2) is dated before
+`coverage_start` has that candidate's amount taken out of the ledger's balance
+for the comparison. A line with several such candidates adjusts nothing, and
+neither does one whose saved decision asks for another booking than the
+candidate: a line approved to be booked as an entry of its own, or a pending
+one on which the user typed an account that the candidate does not move (§7,
+*A user's edit survives*). A first statement without a closing balance, or
+with one dated after a day that is not covered yet, cannot be checked so; the
+check runs, with the same rule over both statements' lines, when an admitted
+statement's closing balance first chains back over it, and that statement is
+rejected if it fails. This supersedes D3 of #160's "the ledger seeds
+nothing" for the comparison: the ledger is not an anchor of the chain, but a
+statement that disagrees with it is never admitted.
 
 **Cash-statement corrections are rejected.** A bank, card or settlement
 statement holding a line the OFX marks as correcting or reversing another
@@ -3016,8 +3022,8 @@ printed with exactly two decimals from integer cents.
   statement before the bookmark.
 - **The first statement of an account** — no bookmark yet — is admitted only
   if its opening balance agrees with the ledger's balance the day before it
-  starts (§5, *Opening against the ledger*): a disagreement rejects it, with
-  the difference, before any line is staged. Its days are then checked
+  starts (§5, *Opening against the ledger*): a disagreement rejects it, the
+  difference shown on standard error, before any line is staged. Its days are then checked
   against the ledger as it stands when it completes: step 7 compares the
   ledger's balance on its closing date, including every entry the user
   wrote before Autobook, with the bank's. This is how **catching up** works. When the user
@@ -4338,7 +4344,8 @@ What misreports silently if this is subtly wrong:
     another currency than its chain's is rejected at admission; both until
     the version gate is built (#46).
   - There is no ledger seeding: a source's first statement records
-    `not_possible`/`no_predecessor` (§5, *No predecessor*), and a periodless
+    `not_possible`/`no_predecessor` (§5, *No predecessor*; the ledger is only
+    compared with, *Opening against the ledger*), and a periodless
     chain cannot start from an earlier statement than the first admitted one
     ("periodless statement out of order").
   - No gap can be declared (§5, *No predecessor*).
