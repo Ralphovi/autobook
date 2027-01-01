@@ -99,6 +99,7 @@ def answer(
             settlement_accounts=(),
             known_currencies=(),
             settlement_windows=(),
+            balance_queries=(),
         )
     )
     parsed = contracts.parse_existing(contracts.serialise_existing(existing))
@@ -694,12 +695,12 @@ def document(tmp_path: Path) -> dict[str, Any]:
     return contracts.serialise_existing(answer(reading))
 
 
-def test_the_document_is_version_4_and_carries_both_lists(tmp_path: Path) -> None:
+def test_the_document_is_version_5_and_carries_both_lists(tmp_path: Path) -> None:
     found = document(tmp_path)
     file, first = place(tmp_path, "autobook.beancount", "2026-02-28")
     _, second = place(tmp_path, "autobook.beancount", "2026-03-31")
 
-    assert found["version"] == 4
+    assert found["version"] == 5
     assert found["bookmarks"] == [
         {
             "account": ["Aktiva", "Bank", "Girokonto"],

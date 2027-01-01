@@ -78,6 +78,7 @@ def ask(
             settlement_accounts=settlement,
             known_currencies=known,
             settlement_windows=windows,
+            balance_queries=(),
         )
     )
 
@@ -460,6 +461,7 @@ INPUTS: dict[str, tuple[Any, ...]] = {
     "settlement_accounts": (),
     "known_currencies": (),
     "settlement_windows": (),
+    "balance_queries": (),
 }
 
 
@@ -482,6 +484,7 @@ def test_every_new_request_input_is_required(omitted: str) -> None:
         ("known_currencies", ("eur",), "not a currency name"),
         ("known_currencies", "EUR", "expected a tuple"),
         ("settlement_windows", (GIRO,), "expected a SettlementWindow"),
+        ("balance_queries", (GIRO,), "expected a BalanceQuery"),
     ],
 )
 def test_a_request_input_of_the_wrong_shape_is_refused(
