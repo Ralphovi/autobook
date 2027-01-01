@@ -14,6 +14,7 @@ fail a test, not the collection.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import os
 import re
@@ -21,7 +22,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -1430,6 +1431,91 @@ def test_a_faulty_input_makes_no_store(world: World, spoil: Any, named: str) -> 
     assert result.code == 2
     assert named in result.err
     assert not world.store.parent.exists()
+
+
+# --- 11a. the rules file is read again under the staging lock (#361) -----------------------
+
+
+def _once_the_lock_is_held(
+    monkeypatch: pytest.MonkeyPatch, change: Callable[[], None]
+) -> list[bool]:
+    """Run ``change`` in the next staging transaction, once ``BEGIN IMMEDIATE`` has
+    succeeded and before the body of the transaction runs: what another run did to the
+    rules file between ``propose``'s first read and the lock. The list returned is empty
+    until it has run."""
+    staging = importlib.import_module("autobook.staging")
+    transaction = staging.Store.transaction
+    ran: list[bool] = []
+
+    @contextlib.contextmanager
+    def changed(store: Any) -> Iterator[Any]:
+        with transaction(store) as held:
+            if not ran:
+                ran.append(True)
+                change()
+            yield held
+
+    monkeypatch.setattr(staging.Store, "transaction", changed)
+    return ran
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "decided"),
+    [
+        pytest.param(RULES, BUNDLE, ("queue", "no-match", None, None), id="a-rule-lost"),
+        pytest.param(
+            BUNDLE, RULES, ("create", None, "Expenses:Food", "grocer"), id="a-rule-gained"
+        ),
+    ],
+)
+def test_the_rules_file_as_it_stands_under_the_lock_decides(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    before: str,
+    after: str,
+    decided: tuple[str, str | None, str | None, str | None],
+) -> None:
+    columns = ("disposition", "queue_reason", "proposed_account", "rule_id")
+    world.rules(before)
+    ran = _once_the_lock_is_held(monkeypatch, lambda: world.rules(after))
+
+    world.proposed(world.statement(("GROCER ONE", "-10.00")))
+
+    assert ran
+    first = world.row("GROCER ONE")
+    assert tuple(first[c] for c in columns) == decided
+    # A run on the file as it now stands stores what this one stored, the version included.
+    world.again()
+    assert world.row("GROCER ONE") == first
+
+
+@pytest.mark.parametrize("ledger_loads", [True, False], ids=["ledger", "no-ledger"])
+@pytest.mark.parametrize(
+    "spoil", [_bad_rules, _public_rules, _dangling_rules, _rules_out_of_reach]
+)
+def test_a_rules_file_refused_under_the_lock_records_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch, spoil: Any, ledger_loads: bool
+) -> None:
+    staging = importlib.import_module("autobook.staging")
+    staging.open_store().close()
+    empty = world.snapshot()
+    files = world.statement(("GROCER ONE", "-10.00"))
+    if not ledger_loads:
+        world.ledger.write_text("this is no ledger\n", encoding="utf-8")
+    ran = _once_the_lock_is_held(monkeypatch, lambda: spoil(world))
+
+    late = world.propose(files)
+
+    assert ran
+    assert (late.code, late.out) == (2, "")
+    # No statement, row, hold or owned-file binding.
+    assert world.snapshot() == empty
+    # The reason is the one given for such a file at the first read, which the next run
+    # makes; the rules file's, whether the ledger loads or not.
+    early = world.propose(files)
+    assert (early.code, late.err) == (2, early.err)
+    assert "rules file" in late.err or "rule[1]" in late.err
+    assert "load error" not in late.err
 
 
 # --- 12. the review file ------------------------------------------------------------------
