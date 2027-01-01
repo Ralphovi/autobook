@@ -107,6 +107,7 @@ __all__ = [
     "holds_typed",
     "load_correction",
     "load_fx_gate",
+    "load_not_open",
     "load_saved",
     "load_splits",
     "new_proposal_id",
@@ -295,7 +296,8 @@ CREATE TABLE owned_file (
 """
 
 # Version 6: what the FX-leg gate found of a proposal (proposal 0005 section 7). `fx_gate` is
-# the legs it holds, a JSON list: `[]` where it ran and held none, NULL where it never ran.
+# the legs it holds, a JSON list: `[]` where it ran and held none, NULL where it never ran;
+# and, marked, the accounts of a kept edit that are not open, which it did not judge.
 # `match_held` is 1 where an entry in the ledger may be the row's line and only the user can
 # say so, so that no create may stand beside it. Additive only: an older row has neither.
 _SCHEMA_6: Final = """
@@ -572,38 +574,88 @@ def dump_splits(postings: Iterable[tuple[tuple[str, ...], int]]) -> str:
     )
 
 
-def dump_fx_gate(legs: Iterable[tuple[tuple[str, ...], str, str]]) -> str:
+def dump_fx_gate(
+    legs: Iterable[tuple[tuple[str, ...], str, str]],
+    not_open: Iterable[tuple[tuple[str, ...], str, str | None]] = (),
+) -> str:
     """The stored form of ``fx_gate``, which :func:`load_fx_gate` reads: each leg's account
-    path, currency and result. The same legs in the same order give the same text."""
-    return json.dumps(
-        [
-            {"account": list(account), "currency": currency, "result": result}
-            for account, currency, result in legs
-        ]
-    )
+    path, currency and result. The same legs in the same order give the same text.
+
+    ``not_open`` are the accounts of a kept edit that were not open, so that the gate did not
+    judge them, each with the currency and the result it would have had there, or None. They
+    are no legs: each is marked ``not_open``, and :func:`load_not_open` reads them."""
+    held = [
+        {"account": list(account), "currency": currency, "result": result}
+        for account, currency, result in legs
+    ]
+    marked = [
+        {"account": list(account), "currency": currency, "result": result, "not_open": True}
+        for account, currency, result in not_open
+    ]
+    return json.dumps([*held, *marked])
 
 
 def load_fx_gate(text: str | None) -> tuple[tuple[tuple[str, ...], str, str], ...]:
-    """The legs of ``fx_gate``; empty for NULL.
+    """The legs of ``fx_gate``, those that the gate holds; empty for NULL.
 
     :raises ValueError: the value is not the form :func:`dump_fx_gate` writes. Where
         :func:`load_splits` reads such a value as no posting, this does not read it as "no
         leg is held".
     """
+    return tuple(
+        (account, currency, result)
+        for account, currency, result, not_open in _fx_gate(text)
+        if not not_open
+    )
+
+
+def load_not_open(text: str | None) -> tuple[tuple[tuple[str, ...], str, str | None], ...]:
+    """The accounts of ``fx_gate`` that were not open (:func:`dump_fx_gate`); empty for NULL,
+    and for a row that an earlier version staged, which did not record them.
+
+    :raises ValueError: as :func:`load_fx_gate`.
+    """
+    return tuple(
+        (account, currency, result)
+        for account, currency, result, not_open in _fx_gate(text)
+        if not_open
+    )
+
+
+def _fx_gate(text: str | None) -> list[tuple[tuple[str, ...], str, Any, bool]]:
+    """Each account of ``fx_gate``, with its currency, its result and whether it is marked
+    ``not_open``. Only then can the result be None."""
     try:
         stored = json.loads(text or "[]")
-        legs = [(leg["account"], leg["currency"], leg["result"]) for leg in stored]
+        found = [
+            (each["account"], each["currency"], each["result"], each.get("not_open", False))
+            for each in stored
+        ]
     except (ValueError, TypeError, KeyError):
         raise ValueError("fx_gate is not a list of legs") from None
     sound = type(stored) is list and all(
         type(account) is list
         and account
-        and all(type(part) is str for part in (*account, *more))
-        for account, *more in legs
+        and all(type(part) is str for part in (*account, currency))
+        and type(not_open) is bool
+        and (type(result) is str or (not_open and result is None))
+        for account, currency, result, not_open in found
     )
     if not sound:
         raise ValueError("fx_gate is not a list of legs")
-    return tuple((tuple(account), currency, result) for account, currency, result in legs)
+    return [
+        (tuple(account), currency, result, not_open)
+        for account, currency, result, not_open in found
+    ]
+
+
+def _other_legs(stored: str | None, found: str | None) -> bool:
+    """Whether the gate holds other legs in ``found`` than in ``stored``, or ``stored`` is a
+    value that cannot be read."""
+    try:
+        return load_fx_gate(stored) != load_fx_gate(found)
+    except ValueError:
+        return True
 
 
 def load_correction(text: str | None) -> dict[str, Any]:
@@ -1482,13 +1534,14 @@ class Store:
         ``revision`` goes up by one where ``disposition``, ``queue_reason``,
         ``proposed_account``, ``proposed_splits``, ``method``, ``rule_id``,
         ``matched_entry`` or ``match_source`` differs from what is stored, NULL included,
-        or ``fx_gate`` or ``match_held`` does: an approval binds to those. For these two a
-        NULL is the same as ``[]`` and as 0, so that a row first gated after an upgrade,
-        with nothing held, stays as it was. For the same reason ``match_held`` does not count
-        on a row the gate never saw: ``decide`` reads it from the row, whatever the review
-        showed. ``confidence``, which a review shows too, the two versions and
-        ``human_correction``, which no review shows, are written without it: a review that
-        shows an older confidence can still approve the row."""
+        or the legs of ``fx_gate`` (:func:`load_fx_gate`) or ``match_held`` do: an approval
+        binds to those. For these two a NULL is the same as ``[]`` and as 0, so that a row
+        first gated after an upgrade, with nothing held, stays as it was. For the same reason
+        ``match_held`` does not count on a row the gate never saw: ``decide`` reads it from
+        the row, whatever the review showed. ``confidence``, which a review shows too, the two
+        versions, ``human_correction`` and what ``fx_gate`` records of accounts that are not
+        open (:func:`load_not_open`), which no review shows, are written without it: a review
+        that shows an older confidence can still approve the row."""
         bound = (
             columns.disposition,
             columns.queue_reason,
@@ -1499,13 +1552,15 @@ class Store:
             columns.matched_entry,
             columns.match_source,
         )
+        (stored,) = self._db.execute(
+            "SELECT fx_gate FROM proposals WHERE proposal_id = ?", (proposal_id,)
+        ).fetchone()
         self._db.execute(
             # Each expression of an UPDATE reads the row as it was before.
             "UPDATE proposals SET revision = revision + (disposition IS NOT ?"
             "  OR queue_reason IS NOT ? OR proposed_account IS NOT ?"
             "  OR proposed_splits IS NOT ? OR method IS NOT ? OR rule_id IS NOT ?"
-            "  OR matched_entry IS NOT ? OR match_source IS NOT ?"
-            "  OR coalesce(fx_gate, '[]') IS NOT coalesce(?, '[]')"
+            "  OR matched_entry IS NOT ? OR match_source IS NOT ? OR ?"
             "  OR (fx_gate IS NOT NULL"
             "   AND coalesce(match_held, 0) IS NOT coalesce(?, 0))),"
             " disposition = ?, queue_reason = ?, proposed_account = ?,"
@@ -1515,7 +1570,7 @@ class Store:
             " WHERE proposal_id = ?",
             (
                 *bound,
-                columns.fx_gate,
+                _other_legs(stored, columns.fx_gate),
                 columns.match_held,
                 *bound,
                 columns.fx_gate,

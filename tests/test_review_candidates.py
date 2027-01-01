@@ -24,12 +24,13 @@ import re
 import subprocess
 import sys
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.test_propose_classify import Result, marked, rule, shown, trade
+from tests.test_propose_classify import Result, marked, rule, shown, split_rule, trade
 from tests.test_propose_correlate import OPENED, Ledger
 
 A = "Assets:Checking"
@@ -63,6 +64,11 @@ NOT_OPEN = "the account is not open on the row's date"
 KEPT = "not approved, its edit is kept"
 QUEUED = "queued, its source or clearing account cannot book it"
 LEFT = "left as it was, the FX-leg gate's result is not the one the review showed"
+
+# A result of the FX-leg gate.
+FX = "FX leg"
+TWO = "two currencies"
+UNKNOWN = "destination currency unknown"
 
 HELD = (
     "#   an entry already in the ledger may be this line, so a is refused, whatever the account"
@@ -105,7 +111,7 @@ class Books(Ledger):
     """:class:`Ledger` with M configured, and what a test of candidate lines does."""
 
     def __init__(self, root: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        self.opens: dict[str, str] = {}
+        self.opens: dict[str, str | None] = {}  # None: the ledger has no such account
         super().__init__(root, capsys)
         self.configure(A, B, M, currencies={M: ("EUR", "GBP")})
         default = root / "xdg-config" / "autobook" / "config.toml"
@@ -118,9 +124,8 @@ class Books(Ledger):
         assert not booked
         opened = OPENED
         for account, currencies in self.opens.items():
-            opened, found = re.subn(
-                rf"(?m)^(2020-01-01 open {account})\b.*$", rf"\1 {currencies}", opened
-            )
+            line = "" if currencies is None else rf"\1 {currencies}"
+            opened, found = re.subn(rf"(?m)^(2020-01-01 open {account})\b.*$", line, opened)
             assert found == 1
         self.ledger.write_text(opened + "".join(self.entries), encoding="utf-8")
 
@@ -315,6 +320,15 @@ class Books(Ledger):
         )
         found: dict[str, Any] = json.loads(review["baselines"])[self.proposal(memo)]
         return found
+
+    def gate_result(self, text: str, memo: str) -> list[tuple[str, str, str]]:
+        """What the review ``text`` records as the FX-leg gate's result on the row: each
+        leg's account, currency and result."""
+        (review,) = self.sql(
+            "SELECT gate_results FROM reviews WHERE review_id = ?", text.split()[2]
+        )
+        legs = json.loads(review["gate_results"])[self.proposal(memo)]
+        return [(":".join(leg["account"]), leg["currency"], leg["result"]) for leg in legs]
 
     def approvals(self, memo: str) -> dict[str, Any]:
         """The approvals of the row that are not null, by review ID."""
@@ -1859,8 +1873,8 @@ def _split_in_staging(*parts: tuple[str, int]) -> str:
         ("a closed account", f"a needs another account {EITHER}", (5, NOT_OPEN), (0, "")),
         (
             "proposed to an account of any currency since",
-            "a leaves the row as it is until `autobook propose` has run again",
-            (0, LEFT),
+            "a books the line again",
+            (0, ""),
             (0, KEPT),
         ),
         (
@@ -2199,6 +2213,540 @@ def test_a_held_row_is_not_sent_to_m_where_the_entry_has_a_copy(world: Books) ->
     assert f"{HELD}: mark it s, or leave it at ?" in world.comments(text, "SHOP ONE")
     assert OTHER_SIDE not in world.comments(text, "SHOP ONE")  # no `a` books here
     world.refused(world.choose(text, "SHOP ONE", "by hand"), GONE)
+
+
+# --- the FX-leg gate's result in force ------------------------------------------------------
+
+
+def _guessed(world: Books, target: str, *booked: str) -> None:
+    """SHOP ONE, which a rule that only proposes leads to ``target``, and as many entries
+    that fit its line as there are narrations ``booked``."""
+    world.rules(rule("shop", "SHOP", target) + "auto = false\n")
+    for narration in booked:
+        world.paid(narration)
+    world.spent("SHOP ONE")
+
+
+def _shows(world: Books, text: str, offer: str, *legs: tuple[str, str]) -> None:
+    """The review gives SHOP ONE this offer, and its comment and its record name these legs
+    that the gate holds, each an account and its result, and no other."""
+    assert world.baseline(text, "SHOP ONE")["offer"] == offer
+    said = "; ".join(f"{account} EUR: {result}" for account, result in legs)
+    comments = [c for c in world.comments(text, "SHOP ONE") if c.startswith("#   FX gate:")]
+    assert comments == ([f"#   FX gate: {said}"] if legs else [])
+    recorded = [(account, "EUR", result) for account, result in legs]
+    assert world.gate_result(text, "SHOP ONE") == recorded
+
+
+def test_a_row_the_gate_no_longer_holds_is_offered_as_any_other(world: Books) -> None:
+    """No leg is left for ``m`` to confirm: the entries are ordinary candidates again."""
+    world.reopen(DEPOSIT, "")
+    _guessed(world, DEPOSIT, "first", "second")
+    queued = f"{UNKNOWN}; ambiguous match"
+    assert world.row("SHOP ONE")["queue_reason"] == queued
+    _shows(world, world.review(), "full", (DEPOSIT, UNKNOWN))
+    world.reopen(DEPOSIT, "EUR")
+
+    text = world.review()
+
+    _shows(world, text, "no_chosen_match")
+    # Staging's reason of the last `propose` stands.
+    assert world.comments(text, "SHOP ONE") == ["#   rule shop", f"#   queued: {queued}"]
+    for narration in ("first", "second"):
+        world.refused(world.choose(text, "SHOP ONE", narration), NOT_OFFERED)
+    assert world.accepted(world.mark(text, "SHOP ONE", "a")) == ""
+    assert world.state("SHOP ONE") == ("approved", None, None, DEPOSIT)
+
+
+def _ambiguous_shop(world: Books, target: str = DEPOSIT) -> None:
+    """SHOP ONE with two entries that fit, and a proposal that the gate does not hold."""
+    _guessed(world, target, "first", "second")
+    row = world.row("SHOP ONE")
+    assert (row["fx_gate"], row["queue_reason"]) == ("[]", "ambiguous match")
+    _shows(world, world.review(), "no_chosen_match")
+
+
+@pytest.mark.parametrize("stored", ["[]", None], ids=["held nothing", "never ran"])
+def test_a_row_the_gate_now_holds_takes_m(world: Books, stored: str | None) -> None:
+    """Also one that a version without the gate staged."""
+    _ambiguous_shop(world)
+    world.set("SHOP ONE", fx_gate=stored)
+    world.reopen(DEPOSIT, "")
+
+    text = world.review()
+
+    _shows(world, text, "full", (DEPOSIT, UNKNOWN))
+    confirms = world.m_on(text, "SHOP ONE", "first", "second")
+    assert f"{OFFERED}{confirms}" in world.comments(text, "SHOP ONE")
+    # The user saw the result, so `a` approves the account as it does after a `propose`.
+    assert world.checked(world.mark(text, "SHOP ONE", "a")).code == 0
+    world.accepted(world.choose(text, "SHOP ONE", "second"))
+    entry = world.content_hash("second")
+    assert world.state("SHOP ONE") == ("approved", entry, "chosen", None)
+
+
+def _excluded_since(world: Books, change: str) -> tuple[str, str]:
+    """Change the chart or the configuration so that the gate excludes an account: the
+    account and the result."""
+    match change:
+        case "other currency":
+            world.reopen(DEPOSIT, "GBP")
+        case "closed too":
+            world.entries.append(f"2026-01-04 close {DEPOSIT}\n")
+            world.reopen(DEPOSIT, "GBP")
+        case "configured with two":
+            world.configure(A, B, M, currencies={B: ("EUR", "GBP"), M: ("EUR", "GBP")})
+            return B, TWO
+    return DEPOSIT, FX
+
+
+EXCLUDING = ["other currency", "closed too", "configured with two"]
+
+
+@pytest.mark.parametrize("change", EXCLUDING)
+def test_a_into_an_account_the_gate_now_excludes_is_refused(world: Books, change: str) -> None:
+    """Also where the account is closed since: `propose` has not queued the row for that,
+    and the review shows what `decide` refuses it for."""
+    _ambiguous_shop(world, B if change == "configured with two" else DEPOSIT)
+    leg = _excluded_since(world, change)
+
+    text = world.review()
+
+    _shows(world, text, "full", leg)
+    world.refused(world.mark(text, "SHOP ONE", "a"), EXCLUDED)
+    world.accepted(world.choose(text, "SHOP ONE", "first"))
+    entry = world.content_hash("first")
+    assert world.state("SHOP ONE") == ("approved", entry, "chosen", None)
+
+
+def test_a_rule_that_decides_is_offered_as_a_guess_until_propose(world: Books) -> None:
+    """Only `propose` puts a row out of scope, for which no review lists it."""
+    world.rules(rule("shop", "SHOP", DEPOSIT))
+    world.paid("first")
+    world.paid("second")
+    world.spent("SHOP ONE")
+    world.reopen(DEPOSIT, "GBP")
+
+    text = world.review()
+
+    _shows(world, text, "full", (DEPOSIT, FX))
+    world.refused(world.mark(text, "SHOP ONE", "a"), EXCLUDED)
+    world.propose_again()
+    world.assert_out_of_scope("SHOP ONE")
+
+
+def test_a_into_an_account_closed_since_is_refused_for_that(world: Books) -> None:
+    """Its currency is only unknown, which the user may accept, but it takes no posting."""
+    _ambiguous_shop(world)
+    world.entries.append(f"2026-01-04 close {DEPOSIT}\n")
+    world.reopen(DEPOSIT, "")
+
+    text = world.review()
+
+    _shows(world, text, "full", (DEPOSIT, UNKNOWN))
+    world.refused(world.mark(text, "SHOP ONE", "a"), NOT_OPEN)
+
+
+@pytest.mark.parametrize("change", ["no currency", *EXCLUDING])
+def test_a_part_the_gate_now_holds_is_named(world: Books, change: str) -> None:
+    target = B if change == "configured with two" else DEPOSIT
+    world.rules(split_rule("shop", "SHOP", FOOD, target) + "auto = false\n")
+    world.paid("first")
+    world.paid("second")
+    world.spent("SHOP ONE")
+    row = world.row("SHOP ONE")
+    assert (row["fx_gate"], row["queue_reason"]) == ("[]", "ambiguous match")
+    assert row["proposed_splits"] is not None
+    if change == "no currency":
+        world.reopen(DEPOSIT, "")
+        leg = (DEPOSIT, UNKNOWN)
+    else:
+        leg = _excluded_since(world, change)
+
+    text = world.review()
+
+    _shows(world, text, "full", leg)
+    if change != "no currency":
+        world.refused(world.mark(text, "SHOP ONE", "a"), EXCLUDED)
+    world.accepted(world.choose(text, "SHOP ONE", "first"))
+    assert world.state("SHOP ONE")[2] == "chosen"
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["an account", "a split"])
+def test_a_matched_row_shows_the_gates_result_in_force(world: Books, split: bool) -> None:
+    """C231: the configuration gives the account of the matched entry a second currency.
+    `propose` writes no proposal on a matched row, so it is set with SQL."""
+    world.write("by hand", f"{A}  -10.00 EUR", f"{B}  10.00 EUR")
+    world.spent("SHOP ONE")
+    row = world.row("SHOP ONE")
+    assert (row["match_source"], row["fx_gate"]) == ("search", "[]")
+    if split:
+        world.set("SHOP ONE", proposed_splits=_split_in_staging((FOOD, 700), (B, 300)))
+    else:
+        world.set("SHOP ONE", proposed_account=B)
+    _excluded_since(world, "configured with two")
+
+    text = world.review()
+
+    row_id = world.row_id(text, "SHOP ONE")
+    assert shown(text)[row_id] == ("?", "(split)" if split else B)
+    _shows(world, text, "full", (B, TWO))
+    assert world.baseline(text, "SHOP ONE")["held_match"] is None
+    account = f"another account on {row_id}.2" if split else "another account"
+    confirms = world.m_on(text, "SHOP ONE", "by hand")
+    assert world.comments(text, "SHOP ONE")[-1] == (
+        f"{OFFERED}{confirms}; a needs {account} first and then at most queues this row"
+    )
+    saved = world.mark(text, "SHOP ONE", "a")
+    world.refused(saved, EXCLUDED)
+    typed = (
+        world.type_part(saved, "SHOP ONE", 2, FUN)
+        if split
+        else world.mark(text, "SHOP ONE", "a", FUN)
+    )
+    assert KEPT in world.accepted(typed)
+    assert world.state("SHOP ONE")[0] == "pending"
+
+
+@pytest.mark.parametrize(
+    ("currencies", "legs"),
+    [("GBP", [(DEPOSIT, FX)]), ("", [(DEPOSIT, UNKNOWN)]), ("EUR", [])],
+    ids=["unchanged", "no currency since", "the line's since"],
+)
+def test_a_row_without_a_proposal_is_gated_on_its_stored_legs(
+    world: Books, currencies: str, legs: list[tuple[str, str]]
+) -> None:
+    """Validation discarded the destination, and the legs are all staging keeps of it."""
+    world.reopen(DEPOSIT, "GBP")
+    _guessed(world, DEPOSIT, "first", "second")
+    row = world.row("SHOP ONE")
+    assert (row["proposed_account"], row["proposed_splits"]) == (None, None)
+    assert json.loads(row["fx_gate"])
+    world.reopen(DEPOSIT, currencies)
+
+    text = world.review()
+
+    _shows(world, text, "full" if legs else "no_chosen_match", *legs)
+    choice = world.choose(text, "SHOP ONE", "first")
+    if legs:
+        world.accepted(choice)
+    else:
+        world.refused(choice, NOT_OFFERED)
+
+
+def _put(world: Books, states: str) -> None:
+    """DEPOSIT, or B and DEPOSIT, is each "open" or "closed" on the day of the line, and its
+    ``open`` names the currency given or "none", or the configuration lists "two" for B. Or
+    DEPOSIT is "gone" from the ledger."""
+    listed: dict[str, tuple[str, ...]] = {M: ("EUR", "GBP")}
+    world.entries = [entry for entry in world.entries if " close " not in entry]
+    parts = states.split(", ")
+    for account, state in zip((B, DEPOSIT)[-len(parts) :], parts, strict=True):
+        condition, _, currency = state.partition(" ")
+        if condition == "closed":
+            world.entries.append(f"2026-01-04 close {account}\n")
+        if currency == "two":
+            listed[account] = ("EUR", "GBP")
+        named = {"two": "EUR", "none": ""}.get(currency, currency)
+        world.opens[account] = None if condition == "gone" else named
+    world.configure(A, B, M, currencies=listed)
+    world.write_ledger()
+
+
+def _keep(world: Books, states: str, *, earlier: bool = False) -> None:
+    """SHOP ONE with two entries that fit and an edit that `decide` kept, into DEPOSIT or a
+    split between B and DEPOSIT, proposed once these are in the ``states``. ``earlier``: as a
+    version staged it that did not record which accounts were not open."""
+    _ambiguous_shop(world, FOOD)
+    text = world.review()
+    typed = (
+        world.write_split(text, "SHOP ONE", ("7,00", B), ("3,00", DEPOSIT))
+        if "," in states
+        else world.mark(text, "SHOP ONE", "a", DEPOSIT)
+    )
+    assert KEPT in world.accepted(typed)
+    _put(world, states)
+    world.propose_again()
+    row = world.row("SHOP ONE")
+    assert "account-not-open" in row["queue_reason"].split("; ")
+    if earlier:
+        staging = importlib.import_module("autobook.staging")
+        held = staging.load_fx_gate(row["fx_gate"])
+        world.set("SHOP ONE", fx_gate=staging.dump_fx_gate(held))
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["as staged now", "before an upgrade"])
+@pytest.mark.parametrize(
+    ("states", "legs"),
+    [
+        ("closed GBP", []),
+        ("closed two, closed GBP", []),
+        ("closed two, gone", []),
+        ("closed two, open none", [(DEPOSIT, UNKNOWN)]),
+        ("closed two, open GBP", [(DEPOSIT, FX)]),
+    ],
+)
+def test_a_kept_edit_into_an_account_not_open_is_reviewed_as_proposed(
+    world: Books, states: str, legs: list[tuple[str, str]], earlier: bool
+) -> None:
+    """`propose` queues the row for such an account instead of having the gate judge it.
+    Without a change since, the review names no leg there either, and `decide`, which judges
+    the account, leaves the row."""
+    _keep(world, states, earlier=earlier)
+
+    text = world.review()
+
+    _shows(world, text, "full" if legs else "no_chosen_match", *legs)
+    assert LEFT in world.accepted(world.mark(text, "SHOP ONE", "a"))
+    before = world.row("SHOP ONE")
+    world.propose_again()
+    assert world.row("SHOP ONE")["revision"] == before["revision"]
+    assert world.review().splitlines()[1:] == text.splitlines()[1:]
+
+
+@pytest.mark.parametrize(
+    ("states", "since", "legs"),
+    [
+        # A part closed only since, beside one that was closed already.
+        ("closed EUR, open EUR", "closed EUR, closed GBP", [(DEPOSIT, FX)]),
+        ("closed two, open EUR", "closed two, closed GBP", [(DEPOSIT, FX), (B, TWO)]),
+        ("closed two, open GBP", "closed two, closed GBP", [(DEPOSIT, FX), (B, TWO)]),
+        # A part that was open at the time.
+        ("closed EUR, open EUR", "closed EUR, open GBP", [(DEPOSIT, FX)]),
+        ("closed two, open EUR", "closed two, open GBP", [(DEPOSIT, FX), (B, TWO)]),
+        ("closed two, open none", "closed two, open EUR", [(B, TWO)]),
+        ("closed two, open GBP", "closed two, gone", [(B, TWO)]),
+        # An account that was not open: open again, or of another currency.
+        ("closed GBP", "open GBP", [(DEPOSIT, FX)]),
+        ("gone", "open GBP", [(DEPOSIT, FX)]),
+        ("closed EUR", "closed GBP", [(DEPOSIT, FX)]),
+        ("closed GBP", "closed none", [(DEPOSIT, UNKNOWN)]),
+        ("closed GBP", "closed EUR", []),
+    ],
+)
+def test_a_kept_edit_is_judged_whole_once_anything_of_it_changes(
+    world: Books, states: str, since: str, legs: list[tuple[str, str]]
+) -> None:
+    """Also in the accounts that were not open at the time, so that `decide`, which judges
+    every account, finds the same result and refuses what it excludes."""
+    _keep(world, states)
+    _put(world, since)
+
+    text = world.review()
+
+    _shows(world, text, "full" if legs else "no_chosen_match", *legs)
+    excluded = any(result != UNKNOWN for _, result in legs)
+    world.refused(world.mark(text, "SHOP ONE", "a"), EXCLUDED if excluded else NOT_OPEN)
+    choice = world.choose(text, "SHOP ONE", "first")
+    if legs:
+        world.accepted(choice)
+    else:
+        world.refused(choice, NOT_OFFERED)
+
+
+@pytest.mark.parametrize(
+    ("states", "since", "legs"),
+    [
+        ("closed GBP", "open GBP", [(DEPOSIT, FX)]),
+        ("closed two, open EUR", "closed two, open GBP", [(DEPOSIT, FX), (B, TWO)]),
+        ("closed two, open GBP", "closed two, closed GBP", [(DEPOSIT, FX), (B, TWO)]),
+        # The known limit.
+        ("closed EUR, open EUR", "closed EUR, closed GBP", []),
+        ("closed EUR", "closed GBP", []),
+    ],
+)
+def test_a_change_is_noticed_before_the_first_propose_after_an_upgrade(
+    world: Books, states: str, since: str, legs: list[tuple[str, str]]
+) -> None:
+    """But for the last two. Nothing in staging tells an account that is closed only since, or
+    closed with another currency only since, from one that `propose` found so, whose review
+    must not change. Nothing is approved there either."""
+    _keep(world, states, earlier=True)
+    _put(world, since)
+
+    text = world.review()
+
+    _shows(world, text, "full" if legs else "no_chosen_match", *legs)
+    unchanged = world.mark(text, "SHOP ONE", "a")
+    if legs:
+        world.refused(unchanged, EXCLUDED)
+    else:
+        assert LEFT in world.accepted(unchanged)
+        assert world.state("SHOP ONE")[0] == "pending"
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["another currency", "an upgrade"])
+def test_a_propose_that_holds_the_same_legs_leaves_a_review_valid(
+    world: Books, earlier: bool
+) -> None:
+    """What the gate would say of an account that is not open is recorded, but no review binds
+    to it. With a new revision, `decide` would refuse the file with all its decisions."""
+    _keep(world, "closed EUR", earlier=earlier)
+    before = world.row("SHOP ONE")
+    text = world.review()
+    if not earlier:
+        _put(world, "closed GBP")
+
+    world.propose_again()
+
+    assert world.row("SHOP ONE") | {"fx_gate": None} == before | {"fx_gate": None}
+    assert KEPT in world.accepted(world.mark(text, "SHOP ONE", "a", INCOME))
+
+
+def test_a_stored_result_that_cannot_be_read_counts_as_another(world: Books) -> None:
+    world.spent("SHOP ONE")
+    before = world.row("SHOP ONE")
+    world.set("SHOP ONE", fx_gate="[")
+
+    world.propose_again()
+
+    assert world.row("SHOP ONE") == before | {"revision": before["revision"] + 1}
+
+
+@pytest.mark.parametrize(
+    ("stored", "currencies", "passed"),
+    [("[]", "EUR", True), ("[]", "GBP", False), (None, "EUR", None)],
+    ids=["holds nothing", "holds the row", "never ran"],
+)
+def test_the_mark_goes_by_the_gates_result_in_force(
+    world: Books,
+    monkeypatch: pytest.MonkeyPatch,
+    stored: str | None,
+    currencies: str,
+    passed: bool | None,
+) -> None:
+    """No review marks a row ``a`` yet, since staging records no batch, rule or ambiguity gate
+    (#46). So the row is taken as the command gives it to the renderer, and those are added."""
+    world.rules(rule("shop", "SHOP", DEPOSIT))
+    world.spent("SHOP ONE")
+    assert world.row("SHOP ONE")["disposition"] == "create"
+    world.set("SHOP ONE", fx_gate=stored)
+    world.reopen(DEPOSIT, currencies)
+    review_file = importlib.import_module("autobook.pipeline.review_file")
+    write = review_file.write_review_file
+    rows: list[Any] = []
+
+    def written(review_id: str, given: Sequence[Any]) -> Any:
+        rows.extend(given)
+        return write(review_id, given)
+
+    monkeypatch.setattr(review_file, "write_review_file", written)
+
+    world.review()
+
+    (row,) = rows
+    assert row.gates.fx_leg is passed
+    gates = replace(row.gates, batch=True, auto=True, unambiguous=True)
+    assert review_file.may_premark(replace(row, gates=gates)) is (passed is True)
+
+
+def test_one_entry_the_gate_no_longer_keeps_apart_waits_for_propose(world: Books) -> None:
+    """``match_held`` still bars ``a``, and the gate holds nothing that ``m`` could confirm."""
+    world.reopen(DEPOSIT, "")
+    _guessed(world, DEPOSIT, "by hand")
+    row = world.row("SHOP ONE")
+    assert (row["match_held"], row["queue_reason"]) == (1, UNKNOWN)
+    world.reopen(DEPOSIT, "EUR")
+
+    text = world.review()
+
+    _shows(world, text, "no_chosen_match")
+    assert world.comments(text, "SHOP ONE") == [
+        "#   rule shop",
+        f"#   queued: {UNKNOWN}",
+        f"{HELD}: run `autobook propose`, which searches the ledger for this line again, and"
+        " review again",
+    ]
+    world.refused(world.choose(text, "SHOP ONE", "by hand"), NOT_OFFERED)
+    world.refused(world.mark(text, "SHOP ONE", "a"), TO_CONFIRM)
+    world.propose_again()
+    row = world.row("SHOP ONE")
+    entry = world.content_hash("by hand")
+    assert (row["disposition"], row["matched_entry"]) == ("match_existing", entry)
+
+
+def test_one_entry_of_a_source_not_configured_is_sent_to_the_configuration(
+    world: Books,
+) -> None:
+    """`propose` searches for no line of such a source, so running it alone does not help."""
+    several: dict[str, tuple[str, ...]] = {M: ("EUR", "GBP")}
+    world.reopen(DEPOSIT, "")
+    _guessed(world, DEPOSIT, "by hand")
+    assert world.row("SHOP ONE")["match_held"] == 1
+    world.reopen(DEPOSIT, "EUR")
+    world.configure(B, M, currencies=several)
+
+    text = world.review()
+
+    _shows(world, text, "no_chosen_match")
+    assert world.comments(text, "SHOP ONE")[-1] == (
+        f"{HELD}: to confirm the entry, configure the source account again, run"
+        " `autobook propose` and review again"
+    )
+    world.refused(world.choose(text, "SHOP ONE", "by hand"), NOT_OFFERED)
+    world.refused(world.mark(text, "SHOP ONE", "a"), TO_CONFIRM)
+
+    # As the comment says.
+    world.configure(A, B, M, currencies=several)
+    world.propose_again()
+    assert world.row("SHOP ONE")["matched_entry"] == world.content_hash("by hand")
+
+
+def test_one_entry_that_is_itself_only_offered_still_takes_m(world: Books) -> None:
+    """The gate no longer holds the row, but the entry moves an account it would hold."""
+    world.reopen(DEPOSIT, "")
+    _guessed(world, DEPOSIT)
+    world.write("by hand", f"{A}  -10.00 EUR", f"{M}  10.00 EUR")
+    world.propose_again()
+    assert world.row("SHOP ONE")["match_held"] == 1
+    world.reopen(DEPOSIT, "EUR")
+
+    text = world.review()
+
+    _shows(world, text, "fx_confirmation")
+    confirms = world.m_on(text, "SHOP ONE", "by hand")
+    assert world.comments(text, "SHOP ONE")[-1] == (
+        f"{HELD}: {confirms}; else mark it s, or leave it at ?"
+    )
+    world.accepted(world.choose(text, "SHOP ONE", "by hand"))
+
+
+def test_one_entry_the_gate_no_longer_holds_of_a_source_not_configured(world: Books) -> None:
+    """The row has no leg of its own, only the entry moves an account the gate would hold."""
+    world.spent("SHOP ONE")
+    world.configure(B, M, currencies={M: ("EUR", "GBP")})
+    world.write("by hand", f"{A}  -10.00 EUR", f"{M}  10.00 EUR")
+    world.propose_again()
+    row = world.row("SHOP ONE")
+    assert (row["fx_gate"], row["match_held"]) == ("[]", 1)
+    text = world.review()
+    confirms = world.m_on(text, "SHOP ONE", "by hand")
+    assert f"{HELD}: {confirms}; else mark it s, or leave it at ?" in world.comments(
+        text, "SHOP ONE"
+    )
+    world.configure(B, M, currencies={M: ("EUR",)})
+
+    text = world.review()
+
+    assert world.comments(text, "SHOP ONE")[-1] == (
+        f"{HELD}: to confirm the entry, configure the source account again, run"
+        " `autobook propose` and review again"
+    )
+    world.refused(world.choose(text, "SHOP ONE", "by hand"), NOT_OFFERED)
+
+
+def test_a_row_the_gate_still_holds_is_not_sent_to_propose(world: Books) -> None:
+    """Its one entry is gone since, so no line takes ``m``, but the leg is still there."""
+    world.reopen(DEPOSIT, "")
+    _guessed(world, DEPOSIT, "by hand")
+    assert world.row("SHOP ONE")["match_held"] == 1
+    world.delete(0)
+
+    text = world.review()
+
+    assert world.gate_result(text, "SHOP ONE") == [(DEPOSIT, "EUR", UNKNOWN)]
+    told = [c for c in world.comments(text, "SHOP ONE") if c.startswith(HELD)]
+    assert told == [f"{HELD}: mark it s, or leave it at ?"]
 
 
 # --- 10. an account typed over ---------------------------------------------------------------
