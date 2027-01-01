@@ -408,8 +408,11 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     currency never get the same entry. It applies the account's bookmark itself: an entry
     dated on or before it is a candidate only if the bookmark lists it as in transit, by
     its `autobook-id` or its content hash (proposal 0005 §11.3). Every line of a source
-    account with more than one currency is queued, whatever the ledger holds (§7). Any
-    other line is queued, not matched, if several candidates are left, or a content hash
+    account with more than one currency is queued, whatever the ledger holds (§7). Nor
+    does `propose` match a line whose source account is not configured, is not open on the
+    line's date, or does not declare its currency (*Classification cascade*, below). Such a
+    line claims nothing, so it takes the entry from no other line. Any other line is
+    queued, not matched, if several candidates are left, or a content hash
     (in a claim or in the bookmark's list) leaves open which of several identical entries
     it names; if a candidate, claimed or not, has an `autobook-id` that is on more than one
     entry (an entry copied with its ID), or is claimed by another row that is `unverified`;
@@ -697,8 +700,11 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     and what the pairing and the screen say of the row, or would say of one that they do not
     decide. A row without a typed account is told less: a reason of the search can hide a
     pending transfer there.
-  - It queues, whatever was decided, a row of a source account that is not configured or
-    has more than one currency.
+  - It queues, whatever was decided, a row of a source account that is not configured, has
+    more than one currency, is not open on the line's date, or does not declare the line's
+    currency. The last two are checked on every run against the ledger as loaded then, not
+    only at admission, and an `open` that names no currency declares none. The search
+    matches none of these rows, also where one entry fits (#373).
   - The **FX-leg gate** (`pipeline/fx_gate`, #128) keeps a line's amount out of an account
     whose currency is another, or may be another. It looks at every posting a row would
     get, also where validation discarded them, for a currency or for another part of a
@@ -723,11 +729,13 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     after `decide` is not seen; clearing accounts are not held (#127); a row approved
     before the gate, or before the line that would hold it was there, stays approved.
   - Before it classifies, `propose` searches the ledger for every pending row but a trade
-    line, finding its own earlier matches again from nothing. A row of a source that is not
-    configured is never matched: its search only tells whether an entry may be its line, so
-    that `decide` creates nothing beside one the gate holds and `propose` does not ask the
-    user to book it twice. It then pairs the transfers over the pending and approved rows,
-    which replaces `transfers_pending`, and screens the creates that remain. A matched or
+    line, finding its own earlier matches again from nothing. A row that its source account
+    holds (above) is never matched and claims nothing, and a match the search gave it before
+    is dropped. Its search only tells whether an entry may be its line, so that `decide`
+    creates nothing beside one the gate holds and `propose` does not ask the user to book it
+    twice, and what a row with a typed account is told of the entry. It then pairs the
+    transfers over the pending and approved rows, which replaces `transfers_pending`, and
+    screens the creates that remain. A matched or
     queued result writes `disposition`, `queue_reason`, `matched_entry` and
     `match_source` to staging; a change of any raises the `revision`. No column of an
     approved row and no `pending` row with a `chosen` or `rebound` match is written. An
@@ -743,8 +751,13 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     review shows under the row. `a` with an account typed over it that no search covers
     (an expense account) is still approved as a create, which apply has to search again
     (#38). An account typed over in the review is searched in the ledger only by the next
-    `propose`, and only where `decide` keeps the edit. A new
-    line with an earlier date can take a match nobody has confirmed. The other side of a
+    `propose`, and only where `decide` keeps the edit. A row queued because its source
+    account is not open on the line's date, or does not declare its currency, is matched
+    again only by the next `propose` after the ledger is put back: where the user puts it
+    back and then marks the row `a` without that run, `decide` approves a create beside the
+    entry that fits. The review lists the entry under the row and warns of it, and apply has
+    to search again (#38). A new line with an earlier date can take a match nobody has
+    confirmed. The other side of a
     transfer can still be proposed as a `create` where the first side matched an entry
     that the other side's search does not
     find (one the user booked as an expense, or dated more than five days from the other
