@@ -51,24 +51,17 @@ is the driver's, and a user can run the same commands by hand.
 By hand, the review file must be private to the user (mode `0600`, no access
 control list): it holds counterparty names, which every other user of the
 machine could otherwise read, and `autobook decide` refuses a file that group or
-others have access to (exit 5; proposal 0005 §12). Under the usual umask `022` a
-plain redirection makes the file `0644`. This creates it private, in a subshell,
-so that the shell keeps its umask:
+others have access to (exit 5; proposal 0005 §12).
 
-```sh
-(umask 077 && autobook review-file > FILE)
-```
-
-`FILE` must be a new file, because a redirection keeps the mode of an existing
-one. For a file that exists already, run `chmod 600 FILE`; if others could write
-to it, delete it and create it again. Keep the file in `$XDG_RUNTIME_DIR`. Where
-that is unset, or on a file system `decide` refuses, first make a fresh directory
-of the user's own with mode `0700`, on tmpfs, ext2/3/4, xfs or btrfs. That list
-is closed on purpose: saving the file is the approval, so a type is accepted only
-once it is established that the mode and the ACL describe its permissions. A type
-that is not on the list is refused, which does not mean that it is known to be
-unsafe. The command below makes such a directory in `/dev/shm`, normally a tmpfs,
-and enters it:
+So the file goes in a directory of the user's own with mode `0700`, on tmpfs,
+ext2/3/4, xfs or btrfs; no other user can reach a file in there, whatever its
+mode. That list of file systems is closed on purpose: saving the file is the
+approval, so a type is accepted only once it is established that the mode and
+the ACL describe its permissions. A type that is not on the list is refused,
+which does not mean that it is known to be unsafe. Keep the file in
+`$XDG_RUNTIME_DIR`. Where that is unset, or on a file system `decide` refuses,
+first make a fresh directory of that kind. The command below makes one in
+`/dev/shm`, normally a tmpfs, and enters it:
 
 ```sh
 DIR=$(mktemp -d /dev/shm/review.XXXXXX) && chmod 700 "$DIR" && cd "$DIR"
@@ -77,12 +70,24 @@ DIR=$(mktemp -d /dev/shm/review.XXXXXX) && chmod 700 "$DIR" && cd "$DIR"
 Where that fails, or `decide` refuses that file system too, put a directory on
 one it accepts in the place of `/dev/shm`. Do not leave it out: `mktemp -d` alone
 takes `$TMPDIR`, which can be on any file system. Never put the file directly in
-`/tmp` or `/dev/shm`, nor in a shared or synced folder.
+`/tmp` or `/dev/shm`, nor in a shared or synced folder. The `chmod 700` is there
+because a default access control list of a directory overrides the umask, and
+the mode `mktemp` asks for.
 
-A default access control list of a directory overrides the umask, and the mode
-`mktemp` asks for; hence the `chmod 700`. Even then no other user can reach a
-file in a `0700` directory, but `decide` may refuse the file. Check it before
-editing it: `autobook decide --check --from FILE` records nothing, and
+Then create the file in that directory. Under the usual umask `022` a plain
+redirection makes it `0644`. This creates it `0600`, unless a default access
+control list of the directory overrides the umask; the subshell leaves the
+shell's own umask as it is:
+
+```sh
+(umask 077 && autobook review-file > FILE)
+```
+
+`FILE` must be a new file, because a redirection keeps the mode of an existing
+one. For a file that exists already, run `chmod 600 FILE`; if others could write
+to it, delete it and create it again. Where a default access control list has
+overridden the umask, `decide` may refuse the file. Check it before editing it:
+`autobook decide --check --from FILE` records nothing, and
 `autobook review-file --help` says what to do about a refusal. After the edit,
 run `autobook decide --from FILE`, then delete the file, and the directory if one
 was made.

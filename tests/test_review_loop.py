@@ -160,6 +160,25 @@ def test_review_file_help_says_how_to_create_the_file_private(shell: Shell) -> N
     assert "keep it private: see its --help" in _collapsed(shell.help())
 
 
+def _above_the_command(shell: Shell) -> str:
+    """What ``review-file --help`` says before the line with the command."""
+    above, found, _ = shell.help("review-file").partition(COMMAND)
+    assert found
+    return _collapsed(above)
+
+
+def test_review_file_help_names_the_private_directory_before_the_command(shell: Shell) -> None:
+    # The command can be copied on first sight, so what it rests on stands above it.
+    above = _above_the_command(shell)
+    assert "a directory of your own with mode 0700" in above
+
+
+def test_review_file_help_qualifies_the_0600_before_the_command(shell: Shell) -> None:
+    above = _above_the_command(shell)
+    assert "default ACL of the directory overrides the umask" in above
+    assert "This command makes it 0600, unless a default ACL" in above
+
+
 def test_review_file_help_gives_no_command_against_the_file_system(shell: Shell) -> None:
     # No change to the file's mode or ACL clears that refusal.
     text = _collapsed(shell.help("review-file"))

@@ -147,8 +147,14 @@ row offers it.
 
 The file holds counterparty names and entries of your ledger, so it must be
 private to you: mode 0600 and no access control list (ACL). `autobook decide
---from FILE` refuses one that group or others have access to. Under the usual
-umask 022 a plain `> FILE` makes it 0644. This command makes it 0600:
+--from FILE` refuses one that group or others have access to.
+
+Create FILE in a directory of your own with mode 0700 on tmpfs, ext2/3/4, xfs
+or btrfs, such as $XDG_RUNTIME_DIR if that is set, never in a shared or synced
+folder. No other user can reach a file in there, whatever its mode.
+
+Under the usual umask 022 a plain `> FILE` makes it 0644. This command makes it
+0600, unless a default ACL of the directory overrides the umask:
 
   (umask 077 && autobook review-file > FILE)
 
@@ -156,12 +162,7 @@ FILE must be a new file, as a redirection keeps the mode of an existing one.
 For a file that exists already, run `chmod 600 FILE`; if others could write to
 it, delete it and create it again.
 
-Create it in a directory of your own with mode 0700 on tmpfs, ext2/3/4, xfs or
-btrfs, such as $XDG_RUNTIME_DIR if that is set, never in a shared or synced
-folder. No other user can reach a file in there, whatever its mode.
-
-A default ACL of the directory overrides the umask, so check the file before
-you edit it. This records nothing:
+Check the file before you edit it. This records nothing:
 
   autobook decide --check --from FILE
 
