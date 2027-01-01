@@ -1660,6 +1660,19 @@ take out what a row without a kept edit no longer needs (*A kept edit*, below).
   upgraded, and a missing one is not made. A refused rules file is told in the
   engine's own words, which quote no pattern, account or amount; for a refused profile
   the normaliser's words, which can quote paths and patterns, are not passed on.
+- **The rules file, read again under the staging lock** (#361). First in the transaction
+  of the call, before the ledger loads, `propose` reads it again. That read decides every
+  row of the call and is the one `classifier_version` names; the first read decides none.
+  `rules accept` holds the lock from before its append until its records are committed or
+  its block is taken back (*`autobook rules accept`*), so no such call that still holds its
+  transaction is half done in what is read. A file that is there and is not accepted
+  then is exit 2 in the same words, whether or not the ledger loads, with nothing
+  recorded; opening the store has by then made or upgraded it. The normaliser profiles are
+  not read again: no Autobook command writes them. Limits: a `rules accept` whose
+  transaction SQLite itself ended (a full disk) has given the lock up with its block still
+  in the file until it takes the lock again for the take-back, and a `propose` in that gap
+  can read the block. A block left in the file, by a kill or by a call that could not take
+  it back, is read with the rest of the file. An editor is bound by no lock.
 - **The cascade.** Each row goes through `rules.classify` with its kNN result and, as
   `not_auto`, the stale rules of the store (`rule_staleness.stale_from`). The kNN index is
   built only where the configuration sets `[knn]` (ch.8 section 8.8), from the `corpus`
@@ -3201,8 +3214,10 @@ autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -
 
 It reads the configuration (`$XDG_CONFIG_HOME/autobook/config.toml`, or `--config`), the
 rules file and the normaliser profiles, opens the staging store
-(`$XDG_DATA_HOME/autobook/staging.sqlite3`), checks that the store belongs to the
-configuration's owned file, binding one that is unbound (*One store per owned file*),
+(`$XDG_DATA_HOME/autobook/staging.sqlite3`), begins the transaction of the call and reads
+the rules file again under its lock (*Disposition*, *As built*), checks that the store
+belongs to the configuration's owned file, binding one that is unbound (*One store per
+owned file*),
 loads the ledger the configuration names through the reader as `export` does (for the
 `coa`, the `corpus` and `existing`), admits each `FILE` as *Admission and dedup* describes,
 makes the `skipped` rows `pending` again, and then, for the pending rows, searches the
@@ -3247,9 +3262,10 @@ never the ledger. It starts no editor or other program.
   to another owned file, for a ledger that does not load (provisional, above), and for one
   the search or the screen cannot be answered from (*Disposition*). In
   exit 2 the store's rows are left as they were (an older store may already have been
-  upgraded, *Staging store*, but not where the configuration, the rules file or a profile
-  is refused). On a refused store nothing is printed on
-  standard output, with `--json` too.
+  upgraded, *Staging store*, but not where the configuration, or the rules file or a
+  profile at its first read, is refused; a rules file refused only when it is read again
+  under the lock leaves the store made or upgraded). On a refused store nothing is printed
+  on standard output, with `--json` too.
 
 ### `autobook export`
 
