@@ -110,6 +110,7 @@ def ask(
             settlement_accounts=(),
             known_currencies=(),
             settlement_windows=(),
+            balance_queries=(),
         )
     )
 

@@ -120,6 +120,7 @@ class World:
                 settlement_accounts=(),
                 known_currencies=("EUR", "USD"),
                 settlement_windows=settlement,
+                balance_queries=(),
             )
         )
 

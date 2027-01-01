@@ -478,6 +478,13 @@ def test_decide_on_a_new_unbound_store_does_not_bind_it(
     cli = importlib.import_module("autobook.cli")
     statement = tmp_path / "jan.ofx"
     statement.write_bytes(base.JAN)
+    # What JAN implies the account held before it (proposal 0005 section 5).
+    with (tmp_path / "ledger.beancount").open("a", encoding="utf-8") as ledger:
+        ledger.write(
+            "2020-01-01 open Equity:Synthetic\n"
+            '2020-01-02 * "SYNTHETIC OPENING"\n'
+            "  Assets:Checking  1000.00 EUR\n  Equity:Synthetic\n"
+        )
     assert cli.main(["propose", "--config", str(first), str(statement)]) == 0
     capsys.readouterr()
     assert cli.main(["propose", "--config", str(other), str(statement)]) == 2

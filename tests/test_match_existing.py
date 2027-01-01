@@ -252,6 +252,7 @@ class World:
                 settlement_accounts=(),
                 known_currencies=("EUR", "USD"),
                 settlement_windows=(),
+                balance_queries=(),
             )
         )
         # A directive that does not count would let a bookmark test pass for no reason.
@@ -1015,6 +1016,27 @@ def test_a_create_that_wrote_nothing_yet_claims_nothing(world: World) -> None:
     assert world.claims() == []
 
 
+@pytest.mark.parametrize("status", ["approved", "unverified", "applied"])
+@pytest.mark.parametrize(
+    "says",
+    [{"disposition": "create"}, {"approved_account": FOOD}],
+    ids=["disposition", "account"],
+)
+def test_a_decided_row_without_a_match_creates_an_entry(
+    world: World, status: str, says: dict[str, str]
+) -> None:
+    creating, undecided, matched = world.stage(*((day(n), "-42.90") for n in range(3)))
+    world.set(creating, status=status, **says)
+    world.set(undecided, status="pending", **says)
+    world.set(matched, status=status, matched_entry="1" * 64, match_source="search", **says)
+
+    store = staging.open_store()
+    try:
+        assert store.ids_creating() == {creating}
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize("status", ["unverified", "applied"])
 def test_a_row_that_is_neither_matched_nor_a_create_claims_nothing(
     world: World, status: str
@@ -1307,6 +1329,7 @@ def test_a_line_near_an_end_of_the_calendar_is_searched(
             settlement_accounts=(),
             known_currencies=("EUR",),
             settlement_windows=(),
+            balance_queries=(),
         )
     )
     (candidate,) = existing.candidates[0].candidates
