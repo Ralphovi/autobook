@@ -934,6 +934,10 @@ which leaves the line to classification.
 - Every line of a source account with more than one currency is queued, whatever the
   ledger holds, and claims nothing. Either leg of a conversion looks like an ordinary
   line, so the user decides each one (proposal 0005 §7).
+- `propose` matches no line of a source account that is not configured, or that the
+  ledger, as loaded now, does not open on the line's date or does not declare the line's
+  currency for: such a line claims nothing (*Disposition*, **Holds**). It is still
+  searched, to tell whether an entry may be the line.
 - The candidates of any other line are the `existing` candidates of its source account
   within ±5 days, less those the account's bookmark in the line's currency rules out and
   those another row claims. The bookmark rules out every entry dated on or before it,
@@ -1628,9 +1632,11 @@ take out what a row without a kept edit no longer needs (*A kept edit*, below).
 
 - **The order** (proposal 0005 §7). (1) *Search* (*Correlator*): the rows above, without
   trade lines, each for its account, currency and amount within ±5 days, cut to the
-  calendar. A row of a source account that is not configured is never matched and claims
-  nothing: its search only tells whether an entry may be its line (`match_held`, *FX-leg
-  gate*). An earlier `search` match of
+  calendar. A row that its source account holds (**Holds** 1 to 3, below: not
+  configured, more than one currency, or not open on the line's date or for its currency)
+  is never matched and claims nothing: its search only tells whether an entry may be its
+  line (`match_held`, *FX-leg gate*), and what a row with a kept edit is told of it. An
+  earlier `search` match of
   any row above is dropped first, and the claims of those rows are left out, so their
   matches are found again from nothing and the result does not depend on an earlier run;
   so a new line with an earlier date can take a match nobody has confirmed. One candidate
@@ -1696,9 +1702,10 @@ take out what a row without a kept edit no longer needs (*A kept edit*, below).
   and NULL for a rule. `pre_markable` has no column: the stale set, a rule's `auto` and the
   ambiguity flag of a row that is proposed are not recorded, and take effect once
   pre-marking is built (#46).
-- **Holds** replace the disposition and the reason of a row that is not matched and keep
-  the proposal. The first that applies counts. (1) The source account is not configured,
-  though staging holds admitted
+- **Holds** replace the disposition and the reason and keep the proposal. No held row is
+  matched: one held by (1) to (3) is matched with nothing (*The order*, above), and a trade
+  line is not searched. The first that applies counts. (1) The source account is not
+  configured, though staging holds admitted
   statements for it: "the source account is not configured". A proposal such a row already
   has is left as it is, since the ledger is read for the configured sources only; the gate
   looks at it all the same. An `out_of_scope` one is classified again instead, since a
@@ -1737,12 +1744,13 @@ take out what a row without a kept edit no longer needs (*A kept edit*, below).
     ("destination currency unknown; account-not-open"): the user can accept an unknown
     currency, but `decide` refuses the file for a closed account. Only
     `currency-not-allowed` is left out for an account that the gate itself holds.
-  - The search runs for it too, once the lines before it are settled. One entry that fits
-    and moves **every** account that the edit moves, **net**, is the match, as for any row,
-    and the record stays in case the entry goes. (An account whose parts cancel out is not
-    moved, so no entry has to move it.) This goes before `account-not-open`: where the
-    account was closed after the entry and before the line's date, the booking exists and
-    nothing is created. An entry that does not move them all is not taken: the row is
+  - The search runs for it too, once the lines before it are settled. Where no hold of its
+    source account applies, one entry that fits and moves **every** account that the edit
+    moves, **net**, is the match, as for any row, and the record stays in case the entry
+    goes. (An account whose parts cancel out is not moved, so no entry has to move it.)
+    This goes before `account-not-open`: where the account was closed after the entry and
+    before the line's date, the booking exists and nothing is created. An entry that does
+    not move them all is not taken: the row is
     `queue` with the edit proposed, no `matched_entry` and no `match_held`, and it is not
     eligible for the pairing. It claims nothing, so the entry is free for the lines after
     it. That holds also for an entry that the FX-leg gate would hold or that moves more than
@@ -1761,7 +1769,7 @@ take out what a row without a kept edit no longer needs (*A kept edit*, below).
     | a hold of the source account, or else what the gate holds | the hold's reason, or the gate's |
     | the typed account cannot be booked | the engine's code |
     | one entry fits and does not move what the user typed | "the ledger already holds an entry of this amount that does not move the typed account" |
-    | one entry fits and moves it, but the row is not matched, as its source account is not configured or has more than one currency | "the ledger already holds an entry of this amount that moves the typed account" |
+    | one entry fits and moves it, but the row is not matched, as a hold of its source account applies (**Holds** 1 to 3) | "the ledger already holds an entry of this amount that moves the typed account" |
     | several entries fit | "ambiguous match" |
     | an entry has a fault: its `autobook-id` is on another one too, an `unverified` row claims it, or it is trade evidence | the search's reason, by itself where the one entry that fits has it |
     | an entry that moves what the user typed is the match of another line, and nobody has confirmed that | "an entry of this amount that moves the typed account is matched to another line" |
@@ -1776,8 +1784,8 @@ take out what a row without a kept edit no longer needs (*A kept edit*, below).
       a later line with that edit is the same transfer or another one, amount and date do not
       tell. So the later line is told of the entry, but it is paired and reserves its other
       side as if it were not.
-    - A row that the pairing and the screen do not decide (the search or the gate queued it,
-      or its source account is not configured) is told what they **would** say if it alone
+    - A row that the pairing and the screen do not decide (the search, the gate or a hold
+      of its source account queued it) is told what they **would** say if it alone
       were let in, with every other row as this run has it. An account that is not configured
       then comes last in the configuration order. Where the pairing would keep the row, it
       has nothing to say: the other side carries the reason.
