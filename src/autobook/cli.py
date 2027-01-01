@@ -1,10 +1,11 @@
 """The ``autobook`` command (ch.5 section 5.5; proposal 0005 sections 4.2 and 4.3).
 
 Built so far: ``autobook export``, which prints the reader's ``coa`` and
-``corpus`` contracts and is read-only, ``autobook propose``, which admits OFX
-statements into the staging store (:mod:`autobook.pipeline.admission`), returns the
-skipped rows to pending, then searches the ledger for the pending rows, classifies them,
-pairs their transfers and screens their creates (:mod:`autobook.pipeline.disposition`),
+``corpus`` contracts and is read-only, ``autobook propose``, which returns the
+skipped rows to pending, admits OFX statements into the staging store
+(:mod:`autobook.pipeline.admission`), then searches the ledger for the pending rows,
+classifies them, pairs their transfers and screens their creates
+(:mod:`autobook.pipeline.disposition`),
 ``autobook review-file``, which writes the review file of the pending queue, under each row
 the ledger's entries that match it or hold it back, and records the review in staging
 (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which checks that
@@ -546,8 +547,8 @@ def _admit(
     inputs: disposition.Inputs,
     handed: list[admission.Handed],
 ) -> tuple[list[admission.Outcome], tuple[int, int]]:
-    """Admit the files and propose for the pending rows, the skipped ones made pending
-    again, in the one transaction of the call (decision D4, until the writer lock of #38):
+    """Make the skipped rows pending again, admit the files and propose for the pending
+    rows, in the one transaction of the call (decision D4, until the writer lock of #38):
     begun before the first staging read, committed once at the end. Whatever raises inside,
     the ledger that does not load included, leaves the store as it was. Returns what
     admission decided and :func:`~autobook.staging.out_of_scope_count`."""
@@ -560,8 +561,23 @@ def _admit(
         coa, corpus, reading = _read_ledger(
             config.main, [source.account for source in config.sources]
         )
-        outcomes = admission.admit_statements(store, config, coa, handed)
-        store.return_skipped()  # `s` means "not now"
+        existing = functools.partial(_existing, reading)
+        # `s` means "not now". Before admission, which asks what these rows match too.
+        store.return_skipped()
+        claims_before = functools.partial(
+            disposition.claims_before,
+            store=store,
+            config=config,
+            coa=coa,
+            corpus=corpus,
+            inputs=inputs,
+            existing=existing,
+        )
+        passed_over = functools.partial(
+            disposition.passed_over, store=store, coa=coa, inputs=inputs
+        )
+        books = admission.Books(coa, existing, claims_before, passed_over)
+        outcomes = admission.admit_statements(store, config, books, handed)
         # Every pending row, this call's or an earlier one's, on the same load.
         classified = disposition.disposition_rows(
             store.open_proposals(),
@@ -570,7 +586,7 @@ def _admit(
             coa=coa,
             corpus=corpus,
             inputs=inputs,
-            existing=functools.partial(_existing, reading),
+            existing=existing,
         )
         for proposal_id, columns in classified.items():
             store.classify_row(proposal_id, columns)

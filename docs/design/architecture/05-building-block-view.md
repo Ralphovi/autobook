@@ -118,22 +118,23 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
   earlier GnuCash design (`type`, `placeholder`, `commodity`, `fraction`) and is
   refused.
 - `existing` is `{"contract", "version", "root_names", "files", "errors", "ids",
-  "candidates", "screen", "settlement", "bookmarks", "invalid_bookmarks"}`,
-  version 4. It answers a typed request
+  "candidates", "screen", "settlement", "bookmarks", "invalid_bookmarks",
+  "balances"}`, version 5. It answers a typed request
   the pipeline builds: **searches** `(account, currency, amount_cents, date_from,
   date_to)`, one per searched leg, **screen windows** `(account, currency, sign,
   date_from, date_to)`, the **clearing accounts** (active and retired), the
-  **settlement accounts**, the **known currencies** and **settlement windows**
-  `(account, date_from, date_to)`, with inclusive dates. None of these has a
+  **settlement accounts**, the **known currencies**, **settlement windows**
+  `(account, date_from, date_to)`, with inclusive dates, and **balance queries**
+  `(account, currency, through)`. None of these has a
   default, since a list left out would flag fewer trades. An `amount_cents` is
   not zero and lies within ±2^63. `sign` is the direction of the searched
   account's own movement, `"debit"` out of it (negative) or `"credit"` into it
   (positive). A request's currency is a currency name as a ledger file spells it,
   and its account components contain no `:`, since the reader joins them with
   one. Version 1 had no `settlement` section and no trade-evidence flag,
-  version 2 no bookmarks, and version 3 neither the content hash of an entry in
-  `ids`, nor the date of an occurrence, nor the `loaded_*` fields of a bookmark;
-  all are refused.
+  version 2 no bookmarks, version 3 neither the content hash of an entry in
+  `ids`, nor the date of an occurrence, nor the `loaded_*` fields of a bookmark,
+  and version 4 no balance queries and no `balances`; all are refused.
   - `ids`, `candidates`, `screen` and `settlement` list transactions only,
     whatever their flag, including those a user's plugin adds. The loader's
     padding transactions are in none: each has the file and line of a `pad`
@@ -237,6 +238,14 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
     window is narrowed by them, which is the pipeline's step (built for the
     `match_existing` search and the screen of creates: *Correlator*, section
     5.2).
+  - `balances` has one `{"query", "balance_cents"}` per balance query, in the
+    request's order. `query` is the `account`, `currency` and `through` date
+    asked for. `balance_cents` is the signed balance of that account and currency
+    at the end of `through`, summed as a bookmark's `loaded_balance_cents` is:
+    every transaction up to that day, the loader's padding included, posting to
+    the account itself, not to one below it; an account without postings has 0.
+    It is `null` where it cannot be given exactly in whole cents, which does not
+    fail the request.
   - An `entry` has every field the content hash covers: `date`, `flag`, `payee`,
     `narration`, `tags`, `links` and `postings` (`account`, `flag`, `units`,
     `cost`, `price`). The entry's `flag`, `payee` and `narration` are `null` where
@@ -277,7 +286,7 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
 |----------|-----------|---------|-------|
 | `corpus` | ledger package → pipeline | One row per historical transaction with exactly two postings, one of them in a configured source account, both in the same currency, neither with a cost or a price, and none in a commodity the ledger declares as a security (proposal 0005 §4.4; the wire format is unchanged, only eligibility): `(raw memo, amount_cents, sign, source_account, destination_account, post_date)`, every one with provenance `observed`. `corrected` rows never come from the ledger; the pipeline adds them from staging. | Implemented, version 1, unchanged; read from the ledger since B0 |
 | `coa` | ledger package → pipeline | The live account list. Per account: the path (a component list); the root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, whatever the ledger's root names are); the date of its `open` directive; the date of its `close` directive, or null; the currencies its `open` directive allows (empty means any). | Implemented, version 2 (B0) |
-| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its claim key (the `autobook-id` if it has one, else the content hash), its **content hash** and its review fingerprint (what approvals bind to, proposal 0005 §18.1), claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search; for every settlement account also its settlement-window evidence: every entry in the window moving that account, trade evidence or ordinary, at any amount, claim-blind, independent of the exact-match filter (proposal 0005 §18.1). The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1).  Also, per source account and per searched destination leg into one of the user's accounts (unimported ones included), the raw, claim-blind movements for §7's amount-independent transfer screen in each line's window, in that account's own sign and currency, as a list of occurrences (each with its `autobook-id`, fingerprint, date and the ID's ledger-wide count; proposal 0005 §4.4). Per statement account and currency, the bookmark, with what the load holds of its reconciled period, and every `autobook-reconciled` directive that does not count, with the reason (proposal 0005 §11.3).| Version 4 implemented: IDs, candidates with their trade-evidence flag, screen, settlement-window evidence, bookmarks and invalid bookmarks, root names, files and errors |
+| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its claim key (the `autobook-id` if it has one, else the content hash), its **content hash** and its review fingerprint (what approvals bind to, proposal 0005 §18.1), claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search; for every settlement account also its settlement-window evidence: every entry in the window moving that account, trade evidence or ordinary, at any amount, claim-blind, independent of the exact-match filter (proposal 0005 §18.1). The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1).  Also, per source account and per searched destination leg into one of the user's accounts (unimported ones included), the raw, claim-blind movements for §7's amount-independent transfer screen in each line's window, in that account's own sign and currency, as a list of occurrences (each with its `autobook-id`, fingerprint, date and the ID's ledger-wide count; proposal 0005 §4.4). Per statement account and currency, the bookmark, with what the load holds of its reconciled period, and every `autobook-reconciled` directive that does not count, with the reason (proposal 0005 §11.3). For each balance query, the account's balance at the end of the day asked for (admission's check of a first statement against the ledger, proposal 0005 §5).| Version 5 implemented: IDs, candidates with their trade-evidence flag, screen, settlement-window evidence, bookmarks and invalid bookmarks, balances, root names, files and errors |
 | `apply-in` | pipeline → ledger package | Approved rows: `proposal_id`, disposition, source and destination accounts (or split specification), `amount_cents`, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided and its canonical identity; and every check input apply, read-back and recovery need, all journaled: approval baselines, FX gate inputs and results, the clearing-account registry, the claims and claim fingerprints the screens rely on, the holds in force and the closing-balance inputs (proposal 0005 §4.4, which points to the `apply-in` specification for the field-by-field list). | Designed, not implemented |
 | `positions` (S2) | ledger package → pipeline | Per investment account and commodity: units on a date, lots with cost and date, the booking method, each commodity's ISIN and any declared `ofx-secid:`. With S2, `apply-in` also carries units, commodity, cost or price and the lots reduced (proposal 0005 §4.4, §18). | Planned with S2 |
 | `apply-out` | ledger package → pipeline | Per row `{proposal_id, entry, status}`, where `applied` is reported only after the read-back and every assertion have passed; per batch the assertion results. | Designed, not implemented |
@@ -494,7 +503,11 @@ recorded and no line staged, if:
   admitted balances over admitted coverage alone, which can hold the
   source; proposal 0005 §5);
 - it overlaps an admitted statement, on the days both cover (proposal 0005
-  §5), in a way the overlap rule cannot resolve (proposal 0002 §3.4).
+  §5), in a way the overlap rule cannot resolve (proposal 0002 §3.4);
+- no admitted statement of the source states a balance in its currency that can
+  anchor a check, earlier or later, the account has no bookmark in it, and its
+  opening balance, derived from its closing balance, is not the ledger's (the
+  **opening against the ledger**, proposal 0005 §5; *As built*, below).
 
 Every statement gets a `statements` row, keyed by the checksum of the OFX file,
 so handing over a file that was already **admitted** changes nothing. A
@@ -555,8 +568,9 @@ the same-date comparison only, as the admitted ones agree among themselves). Tha
 admitted statements and lines of each source once more, however many statements the file
 holds, and compares with the nearest admitted balance.
 A rejection records a fixed, value-free
-reason: never a memo, name, account or institution ID, amount or path. What is built, in the
-order the checks run:
+reason: never a memo, name, account or institution ID, amount or path. Standard error holds no
+such value either, with one exception, the opening against the ledger below. What is built, in
+the order the checks run:
 
 - the file: copies of one file with different producers or originals ("one file, two
   producers", "one file, two originals"), parse failure, OFX 2.x, another header,
@@ -638,7 +652,8 @@ order the checks run:
   each proposal once however many statements hold it; on the days this statement covers the
   overlap rule has made them its own. There
   is no ledger seeding and no declared gap: a source's first statement records
-  `no_predecessor`;
+  `no_predecessor`, and the ledger is only compared with (*opening against the ledger*,
+  below);
 - **the pair rule**, once the statement's own check has not failed: in each currency, any two
   dated closing balances with every day after the earlier one's through the later one's
   covered (this statement's days included) must differ by the lines on those days, from
@@ -655,11 +670,46 @@ order the checks run:
   periodless chain's", "periodless statement out of order" (a closing date not after the
   predecessor's, so also one before the source's first), "line before the previous
   statement's closing date", and a check from the predecessor's closing balance that fails
-  ("previous statement not admitted, or lines do not reconcile", without a hold).
+  ("previous statement not admitted, or lines do not reconcile", without a hold). Its first
+  statement alone is compared with the ledger (below).
   `coverage_start` is the day after the predecessor's closing date. A source with no admitted
   statement starts its chain only from a call in which all its files are admitted, and none
   from a call holding a rejected file attributed to no single source; what is withdrawn takes
   with it the holds raised only against it.
+- **opening against the ledger** (#355), after every rule above, so that a statement they
+  reject keeps their reason and holds. A statement is judged if it states a dated closing
+  balance, no admitted statement of the source states a balance in that currency that can
+  anchor a check (whenever it is dated), the account has no bookmark in that currency, and
+  every day from its `coverage_start` through the balance's date is covered in it.
+  `coverage_start` is here the first day of the unbroken coverage that holds the statement,
+  so a first closing balance that chains back over statements without one is checked with
+  their lines too. The closing balance less every line from that day through its date must
+  be the ledger's balance in the account and currency at the end of the day before (the
+  `existing` contract's `balances`: pad-filled amounts count, another currency and a
+  sub-account do not; before the first day of the calendar it is zero). The bookmark is
+  looked for before any line is searched. One adjustment is made, for an entry the user dated
+  before `coverage_start` and the bank booked on that day or later: where it is the only
+  candidate of a line dated from that day on, its amount is taken out of the ledger's
+  balance, once, however many lines it fits. The lines are those of the source in that
+  currency, the statement's own and those staged already, also one dated after the balance.
+  What the user has decided on a staged line stands, as it does for `propose`. One approved
+  to be booked as an entry of its own (`Store.ids_creating`) takes nothing out. One that is
+  still pending with an account or split typed on it (*A kept edit*, *Disposition*) takes out
+  only an entry that moves every account typed (`disposition.passed_over`). Either leaves the
+  entry to another line. The lines are searched as `match_existing` searches any, with the
+  known currencies of `propose`, and for a source with several currencies too. An entry that
+  an older line holds stays in the balance. What the older lines hold is what `propose`'s own
+  search leaves claimed once it has gone through the older pending rows
+  (`disposition.claims_before`): a row that it queues or passes over, or whose match the
+  FX-leg gate drops, holds nothing here either. Nothing is matched or claimed by this. A
+  failure is
+  "opening balance does not match the ledger", or "the ledger's balance is not a whole number
+  of cents" where the contract gives no balance; neither holds the source, nothing is staged,
+  and the file is judged again when handed over again. The record of an admitted statement's
+  check is unchanged (`not_possible`): the ledger is no anchor. For these two reasons alone,
+  standard error also names, in brackets after the reason, the ledger account and the day
+  and, for a mismatch, both balances and their difference, since the user needs them to
+  correct the ledger. The recorded reason and `--json` hold none of them.
 
 Before any file is judged, a source whose `periodless` setting differs from the one recorded
 on its admitted statements refuses the run with exit code 3 (proposal 0005 §9.3), and nothing
@@ -1551,7 +1601,7 @@ this call's statements or an earlier one's, but a row whose `match_source` is `c
 search finds, the `revision` (*Revisions*, below) and `human_correction`, the last only to
 take out what a row without a kept edit no longer needs (*A kept edit*, below).
 
-- **A skipped row returns** (proposal 0005 §7: `s` means "not now"). Before the step,
+- **A skipped row returns** (proposal 0005 §7: `s` means "not now"). Before admission,
   `propose` makes every `skipped` row `pending` again, whatever its `disposition`, with a
   new revision, so a review that shows the older one is stale (exit 3). Its `matched_entry`
   and `match_source` are cleared: it claimed nothing while it was skipped. From there it is
@@ -3174,9 +3224,13 @@ never the ledger. It starts no editor or other program.
   message names the record's or argument's position and never the checksum or the producer
   string.
 - Standard error carries one line per rejected file: `file N: rejected: REASON`, with the
-  argument position and the fixed reason only. Standard output carries `file N: admitted` or
-  `skipped` for the rest, or with `--json` one document, a list of `{position, checksum, status,
-  reason}`.
+  argument position and the fixed reason, followed in brackets at most by argument positions
+  or statement checksums. The one exception is the two reasons of the opening against the
+  ledger (*Admission and dedup*, above), whose brackets name the ledger account and the day,
+  and for a mismatch the ledger's balance, the statement's opening balance and their
+  difference; never a memo, name, institution ID or path. Standard output carries `file N:
+  admitted` or `skipped` for the rest, or with `--json` one document, a list of `{position,
+  checksum, status, reason}`.
 - While pending rows are `out_of_scope` (*FX-leg gate*), standard error also says how many
   bank lines Autobook cannot book and the user has to book by hand, and in a second note
   how many of them may be in the ledger already: the numbers only.

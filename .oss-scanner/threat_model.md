@@ -213,7 +213,12 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     digits taken from the producer strings), and so is every line of standard error `propose` writes about a statement
     (its argument position and the reason, followed at most by argument positions or by the
     checksums of statements it does not reconcile with): a memo, name, account or institution ID, amount or
-    path never reaches either, or a stored reason. The store directory is mode 0700 and the
+    path never reaches either, or a stored reason. **One exception**, on standard error only:
+    after "opening balance does not match the ledger" the line names the ledger account, the
+    day, the ledger's balance, the statement's derived opening balance and their difference,
+    and after "the ledger's balance is not a whole number of cents" the account and the day,
+    since the user needs them to correct the ledger. The stored reason and `--json` hold none
+    of them, and no memo, name, institution ID or path is shown. The store directory is mode 0700 and the
     file 0600, and a store with wider permissions, another owner or an unknown schema version is
     refused. There is no writer lock yet (#38): one call is one SQLite `BEGIN IMMEDIATE`
     transaction, committed once or not at all; a recheck's rewritten record and a periodless
@@ -249,7 +254,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     - a missing predecessor, a failed balance check, a failed recheck or conflicting
       closing balances, an overlap that does not match both ways (where only the
       memo-format version differs, reported as "memo format changed", §4.6 rule 7), and
-      the periodless rules (all below).
+      the periodless rules (all below);
+    - an opening balance that does not match the ledger (**opening against the ledger**,
+      below).
   - The **coverage check** and the **balance check** are separate (proposal 0005 §5),
     and both are judged **per currency**: a statement covers a day only in the
     currencies it carries (its `CURDEF`, or the currency of a balance with a usable
@@ -279,11 +286,26 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     overlap rule matched it. A line this statement omits is therefore never supplied by
     another export of the same days. A mismatch rejects the statement. Where the check
     cannot run, it is recorded as **not possible**, not failed, and the statement is
-    admitted: no closing balance, an undated one, no admitted balance that can anchor
-    it (a source's first statement in a currency, periodless or not; one that ends
-    before the earliest admitted one starts; one whose earlier statements state no
-    dated balance), or an uncovered day that only defers (above). Every admitted
-    statement records how its check ended.
+    admitted unless the ledger disagrees with it (*Opening against the ledger*, below):
+    no closing balance, an undated one, no admitted balance that can anchor it (a
+    source's first statement in a currency, periodless or not; one that ends before the
+    earliest admitted one starts; one whose earlier statements state no dated balance),
+    or an uncovered day that only defers (above). Every admitted statement records how
+    its check ended.
+  - **Opening against the ledger** (proposal 0005 §5). Where no admitted statement of the
+    source states a balance in the statement's currency that can anchor a check, and the
+    account has no bookmark in it, the statement's closing balance less its lines, back to
+    the first day of the unbroken coverage, must be the ledger's balance at the end of the
+    day before, or the statement is rejected whole and nothing is staged. An entry dated
+    before that first day is taken out of the ledger's balance where it is the only
+    `match_existing` candidate of a line dated from that day on, of this statement or
+    staged already: the bank booked it later. A staged line whose saved decision asks for
+    another booking than the entry takes nothing out: one approved to be booked as an entry
+    of its own, or a pending one on which the user typed an account that the entry does not
+    move. The comparison runs after every other admission rule, and only where the statement
+    states a dated closing balance and every day up to it is covered. The check of an
+    admitted statement still records that it was not possible: the ledger is compared with
+    and is no anchor.
   - **Out of order:** each admitted statement whose check the new one changes is checked
     again. A failing recheck rejects the new statement and holds the source, because
     either file may be the wrong one. A recheck that lacks coverage is recorded as not
@@ -1419,11 +1441,14 @@ that their financial data stays on their machine.
     after the earlier through the later, every one of them covered, do not make up); or
     a periodless statement is admitted onto anything but its chain's latest statement,
     or with a failed check against it, or a periodless chain starts from a call that
-    did not admit all its files. Not a finding: a statement admitted with its check
+    did not admit all its files; or a statement is admitted whose opening balance
+    disagrees with the ledger where the admission bullet (*Opening against the ledger*)
+    compares them. Not a finding: a statement admitted with its check
     recorded as **not possible** for a reason the admission bullet lists, among them a
     source's first statement (periodless or not) and an uncovered day further back in
     the chain or after its period end, whose closing-balance assertion is then deferred
-    until the day is covered; nor two closing balances on different dates that differ
+    until the day is covered; the account, day and amounts that standard error names for
+    a rejected opening balance; nor two closing balances on different dates that differ
     by what the lines between them sum to, or that have a day between them not yet
     covered (the pair is compared once it is);
   - a reason to reject is turned into a line-level fix: on a source whose IDs are

@@ -114,6 +114,7 @@ def conflict(raiser: bytes, one: bytes, other: bytes) -> tuple[str, str, set[str
 def test_a_predecessor_arriving_later_rewrites_the_check_in_its_own_transaction(
     world: World,
 ) -> None:
+    world.book("Assets:Checking", "-15.00")  # FEB opens with 985.00
     world.admit(FEB)
     assert recorded(world, FEB) == NO_PREDECESSOR
 
@@ -133,6 +134,7 @@ def test_a_predecessor_arriving_later_rewrites_the_check_in_its_own_transaction(
 def test_the_earlier_statement_stays_admitted_when_a_gap_appears_behind_it(
     world: World,
 ) -> None:
+    world.book("Assets:Checking", "-35.00")  # MAR opens with 965.00
     world.admit(MAR)
     assert recorded(world, MAR) == NO_PREDECESSOR
     world.admit(JAN)  # February is still missing
@@ -148,6 +150,7 @@ def test_the_earlier_statement_stays_admitted_when_a_gap_appears_behind_it(
 def test_a_single_uncovered_day_leaves_the_check_not_possible(world: World) -> None:
     # January's statement ends on the 30th: the 31st, one day, is covered by nothing.
     short = st("20260101", "20260130", "985.00", line("20260105", "-15.00"))
+    world.book("Assets:Checking", "-15.00")  # FEB opens with 985.00
     world.admit(FEB)
     world.admit(short)
     assert recorded(world, short) == NO_PREDECESSOR
@@ -266,8 +269,10 @@ def test_the_retry_ends_once_a_pass_admits_nothing(world: World) -> None:
 MAR_OFF = st("20260301", "20260331", "950.00", line("20260305", "-5.00"))
 
 
-def _gap_between(world: World, later: bytes) -> None:
-    """``later`` (March) and January admitted, February missing."""
+def _gap_between(world: World, later: bytes, adjustment: str = "-45.00") -> None:
+    """``later`` (March) and January admitted, February missing. ``adjustment`` brings the
+    ledger to the balance ``later`` opens with: MAR_OFF's is 955.00."""
+    world.book("Assets:Checking", adjustment)
     world.admit(later)
     world.admit(JAN)
     assert recorded(world, later) == UNCOVERED
@@ -306,6 +311,7 @@ def test_every_admitted_statement_whose_recheck_fails_is_named(world: World) -> 
     # neighbouring balances that disagree (March and April agree); April fails its recheck
     # against January, and is named as well.
     april = st("20260401", "20260430", "945.00", line("20260410", "-5.00"))
+    world.book("Assets:Checking", "-50.00")  # April opens with 950.00
     rest_of_march = st("20260311", "20260331", None)
     early_march = st("20260301", "20260310", "950.00", asof="20260320")
     for data in (april, rest_of_march, early_march, JAN):
@@ -341,7 +347,7 @@ def test_a_failed_own_check_holds_only_through_the_scan_over_admitted_coverage(
     world: World, march: str, held: bool
 ) -> None:
     later = st("20260301", "20260331", march, line("20260305", "-5.00"))
-    _gap_between(world, later)
+    _gap_between(world, later, "-45.00" if held else "-40.00")
     wrong = st("20260201", "20260228", "960.00", line("20260203", "-20.00"))
     assert reasons(world, wrong) == [OWN_CHECK]
     assert holds(world) == ([conflict(wrong, wrong, later)] if held else [])
@@ -367,6 +373,7 @@ NEXT_TEN = st(
 def test_a_rejected_file_is_compared_over_admitted_coverage(
     world: World, closes: str, balance: str, against: bytes | None
 ) -> None:
+    world.book("Assets:Checking", "-890.00")  # FIRST_TEN opens with 110.00
     world.admit(FIRST_TEN)
     world.admit(NEXT_TEN)
     # Rejected by the overlap rule: it lacks the line of the 5th.
@@ -390,6 +397,7 @@ def test_a_rejected_file_is_compared_over_admitted_coverage(
 def test_a_refused_file_is_compared_over_admitted_coverage_too(
     world: World, rejected: bytes
 ) -> None:
+    world.book("Assets:Checking", "-890.00")  # FIRST_TEN opens with 110.00
     world.admit(FIRST_TEN)
     world.admit(NEXT_TEN)
     assert world.propose(world.put(rejected)).code == 7
@@ -447,6 +455,8 @@ def test_the_holds_of_a_rejected_file_do_not_depend_on_where_it_sorts_in_the_cal
     together: bool,
 ) -> None:
     assert checksum(EARLY_LINE) < checksum(SAME_DAY)  # the one call's order on one day
+    # The first one admitted opens with 95.00 (LAST_DAYS) or 110.00 (FIRST_TEN).
+    world.book("Assets:Checking", "-905.00" if before[0] == LAST_DAYS else "-890.00")
     for data in before:
         world.admit(data)
     if together:
@@ -502,6 +512,7 @@ def test_a_pair_rule_rejection_names_only_what_the_call_ends_holding_it_against(
     together: bool,
 ) -> None:
     assert checksum(UNRECONCILED) < checksum(ITS_DAY)  # the one call's order on one day
+    world.book("Assets:Checking", "-920.00")  # CLOSES opens with 80.00
     for data in (CLOSES, UNSTATED, OPENS):
         world.admit(data)
     if together:
@@ -529,6 +540,7 @@ def test_a_periodless_source_has_only_the_same_date_comparison(world: World) -> 
     second = old(
         ("20260213", "-5.00"), ("20260218", "-1.00"), closes="20260220", balance="94.00"
     )
+    world.book("Assets:Old", "-890.00")  # ``first`` opens with 110.00
     assert reasons(world, first, second) == [None, None]
     rejected = old(
         ("20260205", "-10.00"), ("20260213", "-5.00"), closes="20260215", balance="80.00"
@@ -554,6 +566,8 @@ def test_each_currency_has_its_own_chain(world: World) -> None:
     e3 = eur("03", "31", "85.00", line("20260310", "-5.00"))
     u1 = usd("04", "30", "500.00")
     u3 = usd("06", "30", "450.00", line("20260610", "-30.00"))
+    world.book("Assets:Multi", "90.00")  # what e3 opens with
+    world.book("Assets:Multi", "480.00", "USD")  # and u3
     world.admit(e3)
     world.admit(u3)
     world.admit(u1)  # May is missing in USD
@@ -583,6 +597,8 @@ def test_a_day_covered_in_another_currency_is_not_covered_in_this_one(world: Wor
     e1 = eur("01", "31", "100.00")
     u2 = usd("02", "28", "500.00")  # February is covered in USD only
     e3 = eur("03", "31", "95.00", line("20260310", "-5.00"))
+    world.book("Assets:Multi", "100.00")  # what e3 opens with
+    world.book("Assets:Multi", "500.00", "USD")  # and u2
     for data in (e3, u2, e1):
         world.admit(data)
     assert recorded(world, e3) == UNCOVERED
@@ -592,6 +608,7 @@ def test_a_day_covered_in_another_currency_is_not_covered_in_this_one(world: Wor
 
 def test_a_line_in_another_currency_is_not_in_this_currencys_sum(world: World) -> None:
     e1 = eur("01", "31", "100.00")
+    world.book("Assets:Multi", "100.00")  # what e1 opens with
     world.admit(e1)
     dollars = b.Txn("L-USD", "20260215", "-7.00", currency="USD")
     e2 = eur("02", "28", "90.00", line("20260210", "-10.00"), dollars)
@@ -608,6 +625,8 @@ def test_a_currency_a_statement_only_observes_covers_no_day_and_adds_no_line(
     dollars = b.Txn("L-USD", "20260215", "-7.00", currency="USD")
     e2 = eur("02", "28", "90.00", line("20260210", "-10.00"), dollars)
     u3 = usd("03", "31", "488.00", line("20260310", "-5.00"))
+    world.book("Assets:Multi", "493.00", "USD")  # what u3 opens with
+    world.book("Assets:Multi", "100.00")  # and e2
     for data in (u3, u1, e2):
         world.admit(data)
     assert recorded(world, e2) == NO_PREDECESSOR
@@ -721,6 +740,7 @@ def test_a_periodless_chain_resumes_once_the_missing_statement_is_admitted(
 
 
 def test_a_periodless_statement_before_the_sources_first_is_out_of_order(world: World) -> None:
+    world.book("Assets:Old", "-10.00")  # P2 opens with 990.00
     world.admit(P2)
     assert reasons(world, P1) == [OUT_OF_ORDER]
     assert holds(world) == []
