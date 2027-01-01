@@ -500,7 +500,8 @@ def _propose(args: argparse.Namespace) -> int:
         try:
             config = configuration.load(args.config)
             # Before the store is opened, which makes or upgrades it, and before the ledger
-            # loads: a rules file or a profile that is refused leaves the store as it was.
+            # loads: a rules file or a profile that is refused here leaves the store as it
+            # was. `_admit` reads the rules file again, and decides by that read.
             inputs = disposition.load_inputs(config.knn)
             store = staging.open_store()
         except (
@@ -513,6 +514,7 @@ def _propose(args: argparse.Namespace) -> int:
             outcomes, unbookable = _admit(store, config, inputs, handed)
         except (
             configuration.ConfigError,
+            disposition.InputError,
             staging.StoreError,
             _Refused,
             admission.GateRefused,  # raised in the transaction, which rolls back
@@ -555,6 +557,11 @@ def _admit(
     from autobook.pipeline import disposition  # noqa: PLC0415 - see `main`
 
     with store.transaction():
+        # Under the lock, which `rules accept` holds from before its append until its
+        # records are committed or the block is taken back: what was read before the lock
+        # may hold a rule that was never accepted, or lack one accepted since (#361). First,
+        # so that a refused rules file is told before the ledger's plugins run.
+        inputs = disposition.reload_rules(inputs, config.knn)
         # Before the ledger is loaded and any row is read: a store of another owned
         # file is refused, and an unbound one is bound if the call commits.
         store.bind_owned_file(config.owned)
