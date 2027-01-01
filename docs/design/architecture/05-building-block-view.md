@@ -1014,6 +1014,17 @@ reason, or does not decide it:
   whole, with any line that only its rows would reserve.
 - The reservations are computed anew from the rows on each run, in the caller's
   transaction, so a re-pairing moves one and leaves none behind.
+- Last, `propose` looks at the rows this leaves without a reason, with a proposal or
+  without. Where a held row's own posting is an *FX leg* or *two currencies* into another
+  of the user's accounts (*FX-leg gate*), every line that moves that account the same way
+  as the held row does, in or out, is queued ("counterpart not bookable") within ±5 days,
+  in whatever currency and at whatever amount, also where the line has its own other side
+  in a third account (proposal 0005 §7). The two are no pair, and only the directions and
+  dates are compared: no rate is read out of the amounts. Such a line reserves nothing
+  in `transfers_pending`. But no other row's result changes by it: a line that it would
+  have reserved stays "pending transfer", for the two may be one transfer all the same.
+  A line that is queued already, by the pairing, the search or the gate, keeps its
+  result; a row with a kept edit is told of this as well (*Disposition*).
 
 A `match_existing` row is never paired or queued. Two staged sides of one transfer
 are caught only if each is proposed into the other's account, or if a kept row's
@@ -1644,10 +1655,11 @@ take out what a row without a kept edit no longer needs (*A kept edit*, below).
   it would itself reserve the line of an approved row, whatever account that one is
   approved to: booking both would move that account twice for one line. Such a pending row
   reserves nothing, and the other rows are paired without it. A reason of the pairing
-  itself, such as "transfer amounts disagree", comes first. (4) *Screen* the
-  pending rows left create-eligible: a finding replaces `create` with `queue` and the
-  screen's reason, and keeps the proposal and the reservations. An approved row is not
-  screened here; apply screens again (#38).
+  itself, such as "transfer amounts disagree", comes first. Last, a row that is still to be
+  booked and may be the other side of one the gate holds is queued (*Correlator*). (4)
+  *Screen* the pending rows left create-eligible: a finding replaces `create` with `queue`
+  and the screen's reason, and keeps the proposal and the reservations. An approved row is
+  not screened here; apply screens again (#38).
 - **The ledger.** `cli.py` hands the step `Reading.existing` of its one load, which it asks
   for the search and again for the screen's windows. A request it cannot answer (a sum
   that cannot be added exactly, or an entry it cannot carry, such as one with an unbooked
@@ -1844,6 +1856,21 @@ add up to zero in one move nothing there.
   a changed rule or chart takes it out. Every `propose` that leaves such rows says on
   standard error how many bank lines the user has to book by hand, and separately how
   many an entry in the ledger may already be; nothing lists them.
+- **The other side in another currency.** An *FX leg* or *two currencies* into an imported
+  account says that money arrives there or leaves it, but no amount on this statement
+  tells which line of that account is the other side. So every line of that account
+  within ±5 days that moves it the same way is queued, "counterpart not bookable", and
+  keeps its proposal where it has one (*Correlator*, above): the entry the user writes
+  by hand books both sides, and neither line is to be proposed as a create beside it.
+  The way is that of the net amount the held row posts there. For a row that goes there
+  whole that means a line of the opposite sign, but a split can also take money out of
+  the account on a payment. Where a source that is not configured any more left the leg
+  without its postings, the opposite sign counts. This goes by the held row's own
+  postings, a discarded destination's among them, not by those of an entry that may be
+  its line. A leg of *unknown* currency names no imported account. A held row whose line
+  an approved row books holds nothing. Once no leg leads there any more, the next
+  `propose` decides those lines as before. A line whose result changes gets a new
+  revision, so no review written before can approve it.
 - **A held line booked from its other side.** The rule or guess that leads a line into a
   held account may be wrong, and the line be the other side of a transfer that a row of
   another account books. Where that row is pending, it is queued ("counterpart not
