@@ -159,7 +159,7 @@ _LOST_MATCH: Final = (
 # such as one booked after `propose` ran, and the ways out of it (:func:`_booked_beside`):
 # `m`, or the removal of a copy that is in its way; the search of the next `propose`, which
 # matches no line of a source with several currencies, none of a source that is not
-# configured and no trade line; or else `s`.
+# configured, none that its source account cannot take and no trade line; or else `s`.
 _BOOKED_BESIDE: Final = (
     "an entry already in the ledger may be this line, and creating the row books it again: "
 )

@@ -1229,6 +1229,118 @@ def test_a_source_account_the_ledger_changed_since_admission_is_checked_again(
     assert {row["queue_reason"] for row in world.rows().values()} == {None}
 
 
+# A row that its source account cannot book is matched with nothing (#373).
+
+CHECKING = "2020-01-01 open Assets:Checking EUR\n"
+CLOSED = CHECKING + "2026-01-02 close Assets:Checking\n"
+NOT_OPEN = "the source account is not open on the line's date"
+NO_CURRENCY = "the source account does not declare the line's currency"
+# Two other lines, so that the line after them is dated 3 January.
+EARLIER = (("CORNER SHOP", "-1.00"), ("PAPER SHOP", "-2.00"))
+
+
+def booked_by_hand(world: World, opened: str, *paid: tuple[str, str]) -> None:
+    """The ledger with ``opened`` as what opens and closes Assets:Checking, and a payment of
+    10.00 from it for each of ``paid``, a day and a destination. No history, so that the
+    account can open late."""
+    entries = [
+        f'{day} * "BY HAND"\n  Assets:Checking  -10.00 EUR\n  {target}  10.00 EUR\n'
+        for day, target in paid
+    ]
+    world.ledger.write_text(
+        ACCOUNTS.replace(CHECKING, opened) + "\n".join(entries), encoding="utf-8"
+    )
+
+
+def matched(row: dict[str, Any]) -> tuple[str, str | None, bool]:
+    """A row's disposition, its reason and whether it has a match."""
+    return row["disposition"], row["queue_reason"], row["matched_entry"] is not None
+
+
+@pytest.mark.parametrize(
+    ("opened", "reason"),
+    [
+        pytest.param(CLOSED, NOT_OPEN, id="closed"),
+        pytest.param("2020-01-01 open Assets:Checking\n", NO_CURRENCY, id="no-currency"),
+    ],
+)
+def test_a_source_account_that_cannot_book_the_line_takes_no_match(
+    world: World, opened: str, reason: str
+) -> None:
+    files = world.statement(*EARLIER, ("GROCER", "-10.00"))
+    world.proposed(files)
+    assert matched(world.row("GROCER")) == ("create", None, False)
+
+    booked_by_hand(world, opened, ("2026-01-01", "Expenses:Food"))
+    world.proposed(files)
+    held = world.row("GROCER")
+    assert matched(held) == ("queue", reason, False)
+    assert (held["match_source"], held["proposed_account"]) == (None, "Expenses:Food")
+    # And an `a` does not approve it.
+    decided = world.decide(marked(world.review(), held, "a"))
+    assert decided.code == 0, decided.err
+    assert world.row("GROCER")["status"] == "pending"
+
+    # Once the ledger is put back, the row is matched again.
+    booked_by_hand(world, CHECKING, ("2026-01-01", "Expenses:Food"))
+    world.proposed(files)
+    assert matched(world.row("GROCER")) == ("match_existing", None, True)
+
+
+def test_a_line_on_the_day_the_source_account_closes_is_still_matched(world: World) -> None:
+    files = world.statement(*EARLIER, ("GROCER", "-10.00"))
+    world.proposed(files)
+    booked_by_hand(
+        world,
+        CHECKING + "2026-01-03 close Assets:Checking\n",
+        ("2026-01-01", "Expenses:Food"),
+    )
+    world.proposed(files)
+    assert matched(world.row("GROCER")) == ("match_existing", None, True)
+
+
+def test_a_line_that_cannot_be_booked_takes_the_entry_from_no_later_one(world: World) -> None:
+    files = world.statement(
+        ("GROCER ONE", "-10.00"), ("PAPER SHOP", "-2.00"), ("GROCER TWO", "-10.00")
+    )
+    world.proposed(files)
+    booked_by_hand(
+        world, "2026-01-02 open Assets:Checking EUR\n", ("2026-01-02", "Expenses:Food")
+    )
+    world.proposed(files)
+    assert matched(world.row("GROCER ONE")) == ("queue", NOT_OPEN, False)
+    assert matched(world.row("GROCER TWO")) == ("match_existing", None, True)
+
+
+def test_a_kept_edit_of_a_source_account_that_is_closed_is_not_matched(world: World) -> None:
+    """It is still told of the entry that moves what was typed."""
+    files = world.statement(*EARLIER, ("GROCER", "-10.00"))
+    world.proposed(files)
+    # `s` keeps what was typed, and the next `propose` returns the row to pending with it.
+    typed = marked(world.review(), world.row("GROCER"), "s", "Expenses:Fees")
+    decided = world.decide(typed)
+    assert decided.code == 0, decided.err
+    world.proposed(files)
+    assert world.row("GROCER")["proposed_account"] == "Expenses:Fees"
+
+    booked_by_hand(world, CLOSED, ("2026-01-01", "Expenses:Fees"))
+    world.proposed(files)
+    held = world.row("GROCER")
+    told = "the ledger already holds an entry of this amount that moves the typed account"
+    assert matched(held) == ("queue", f"{NOT_OPEN}; {told}", False)
+    assert held["proposed_account"] == "Expenses:Fees"
+
+
+def test_a_row_that_cannot_be_booked_is_not_told_of_an_ambiguous_match(world: World) -> None:
+    files = world.statement(*EARLIER, ("GROCER", "-10.00"))
+    world.proposed(files)
+    booked_by_hand(
+        world, CLOSED, ("2026-01-01", "Expenses:Food"), ("2026-01-02", "Expenses:Food")
+    )
+    world.proposed(files)
+    assert matched(world.row("GROCER")) == ("queue", NOT_OPEN, False)
+
+
 # --- 10. a source that left the configuration ---------------------------------------------
 
 

@@ -21,8 +21,9 @@ edit leaves an entry to other lines. In order (proposal 0005 section 7):
    found, of any row given, is dropped first and found again or not. One candidate is
    ``match_existing``, with no proposal; a row the search queues is classified all the
    same, to show a proposal, and keeps the search's reason, unless the gate holds it. A
-   row of a source account that is not configured is never matched and claims nothing: its
-   search only tells whether an entry may be its line.
+   row that its source account holds (the first three holds, below) is never matched and
+   claims nothing: its search only tells whether an entry may be its line, and what a row
+   with a kept edit is told of it.
 2. **Classify** every row that is not matched through the rules file and then kNN
    (:func:`autobook.pipeline.rules.classify`). A decided row is ``create`` or
    ``create_split``; any other is ``queue``, with the engine's code and the rule IDs as
@@ -169,7 +170,7 @@ __all__ = [
 ]
 
 # Raise it when the code changes what is decided for a row.
-CLASSIFIER_VERSION: Final = 5
+CLASSIFIER_VERSION: Final = 6
 
 # Answers one request of the `existing` contract, on the load of the ``coa`` and the
 # ``corpus``.
@@ -221,12 +222,12 @@ class _Gated:
 
 @dataclass(frozen=True)
 class _Searched:
-    """What the ledger search says, by proposal ID. ``matches`` holds the rows of the
-    configured sources whose match, if they have one, stands, and every row with a kept edit
-    that is told of an entry, whose reason holds each text. The others are of any source:
-    ``found``, the rows with any candidate; ``unconfirmed``, those of them with one that only
-    the user can confirm; and ``gate_held``, those of these where the FX-leg gate is why.
-    ``claims`` are those in force with the matches, as :meth:`Store.claims` gives them.
+    """What the ledger search says, by proposal ID. ``matches`` holds the rows that can be
+    matched (:func:`_search`) and whose match, if they have one, stands, and every row with a
+    kept edit that is told of an entry, whose reason holds each text. The others are of any
+    source: ``found``, the rows with any candidate; ``unconfirmed``, those of them with one
+    that only the user can confirm; and ``gate_held``, those of these where the FX-leg gate is
+    why. ``claims`` are those in force with the matches, as :meth:`Store.claims` gives them.
 
     Two more are of rows with a kept edit only. ``elsewhere`` holds those with an entry that
     moves what the user typed and is the match of another line of this run: such a row is
@@ -477,11 +478,15 @@ def _run_search(
     trade_lines = _trade_lines(lines, inputs, coa)
     edits = _kept_edits(rows, trade_lines)
     to_search = [row for row in rows if row.proposal_id not in trade_lines]
+    # A row that its source account holds cannot be booked there, so it takes no entry.
+    matchable = {
+        row.proposal_id for row in to_search if _hold(row, configured, currencies, coa) is None
+    }
     searched = _search(
         to_search,
         open_rows,
         store,
-        configured,
+        matchable,
         currencies,
         existing,
         held_back,
@@ -914,7 +919,7 @@ def _search(
     rows: Sequence[UnclassifiedProposal],
     open_rows: Iterable[UnclassifiedProposal],
     store: Store,
-    configured: Sequence[str],
+    matchable: Set[str],
     currencies: Mapping[str, Set[str]],
     existing: Existing,
     held_back: Callable[[str, Candidate], bool],
@@ -928,8 +933,9 @@ def _search(
     A match that ``held_back`` refuses is dropped, and the rows that could take the entry
     are searched again without that one, so that it claims nothing. Such a row is
     ``unconfirmed`` where the others leave an entry that fits. So is one the search queued
-    over one candidate that ``held_back`` refuses or that moves several currencies. A row of
-    a source account that is not configured is searched too, but matched with nothing.
+    over one candidate that ``held_back`` refuses or that moves several currencies. Only a row
+    of ``matchable``, those that no hold of their source account applies to (:func:`_hold`),
+    is matched and claims: any other is searched too, but matched with nothing.
 
     An ``edited`` row, one with a kept edit, is searched by itself, once the lines before it
     are settled (:func:`_batches`). One candidate that ``passed_over`` refuses is no match,
@@ -966,7 +972,7 @@ def _search(
     ) -> dict[str, correlator.MatchResult]:
         return correlator.match_existing(some, answered, claims, unverified, several, over)
 
-    to_match = [line for line in lines.values() if line.source_account in configured]
+    to_match = [line for line in lines.values() if line.proposal_id in matchable]
     for batch in _batches(to_match, edited):
         to_match = batch
         while to_match:
@@ -999,8 +1005,8 @@ def _search(
     for pid, line in lines.items():
         match = matches.get(pid)
         if match is None:
-            # Dropped, or of a source that is not configured. Each by itself: two of them can
-            # wait for one entry, and neither claims it.
+            # Dropped, or not matchable. Each by itself: two of them can wait for one entry,
+            # and neither claims it.
             match = search([line])[pid]
         if match.disposition is None:
             continue
