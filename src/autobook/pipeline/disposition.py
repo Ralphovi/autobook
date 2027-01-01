@@ -39,6 +39,8 @@ edit leaves an entry to other lines. In order (proposal 0005 section 7):
    counts as a counterpart wherever the row leads, for its rule or guess may be the one
    that is wrong. An approved row is the user's decision: its reservations stand whatever
    the pairing says of it, and a pending row that would book the same movement is queued.
+   Of the rows that would still be booked then, one that may be the other side of a held
+   row, in whatever currency, is queued too (:func:`_other_sides`).
 4. **Screen** the creates that remain against the entries Autobook has booked
    (:func:`autobook.pipeline.correlator.screen_creates`).
 
@@ -167,7 +169,7 @@ __all__ = [
 ]
 
 # Raise it when the code changes what is decided for a row.
-CLASSIFIER_VERSION: Final = 4
+CLASSIFIER_VERSION: Final = 5
 
 # Answers one request of the `existing` contract, on the load of the ``coa`` and the
 # ``corpus``.
@@ -567,6 +569,7 @@ def disposition_rows(
     told = edits.keys() - matched
     reasons = _transfer_reasons(
         _transfer_rows(records, results, held, gate_held, taken, currencies),
+        _other_sides(records, {pid: gated(pid) for pid in gate_held.keys() - taken}),
         told,
         taken,
         searched.free,
@@ -1393,8 +1396,40 @@ def _transfer_row(
     )
 
 
+def _other_sides(records: Collection[ProposalRecord], held: Mapping[str, _Gated]) -> set[str]:
+    """Those of the ``records`` that may be the other side of a transfer that Autobook cannot
+    book (proposal 0005 section 7): the lines, within the window, of each account that a leg
+    of a ``held`` row leads into, unless its currency is only unknown, that move the account
+    the way the row does. Currencies and amounts are not compared, for no rate can be read
+    out of two amounts."""
+    lines: dict[str, list[ProposalRecord]] = {}
+    for record in records:
+        lines.setdefault(record.source_account, []).append(record)
+    found: set[str] = set()
+    for record in records:
+        if record.proposal_id not in held:
+            continue
+        gated = held[record.proposal_id]
+        for leg in gated.legs:
+            if not fx_gate.excludes((leg,)):
+                continue
+            # A split can take money out of an account though the line itself is a payment, so
+            # the net amount tells, not the line's sign. That sign is all there is to go by
+            # where a kept leg has no posting left (:func:`_kept`).
+            moved = sum(cents for path, cents in gated.postings if path == leg.account)
+            moved = moved or -record.amount
+            found |= {
+                line.proposal_id
+                for line in lines.get(":".join(leg.account), ())
+                if line.amount * moved > 0
+                and abs(line.post_date - record.post_date) <= correlator._WINDOW
+            }
+    return found
+
+
 def _transfer_reasons(
     rows: Sequence[correlator.TransferRow],
+    other_sides: Set[str],
     told: Set[str],
     taken: Set[str],
     free: Mapping[str, Set[_EntryKey]],
@@ -1405,7 +1440,8 @@ def _transfer_reasons(
     existing: Existing,
 ) -> dict[str, str]:
     """Why the pairing, or else the screen, queues each of the ``pending`` ``rows`` that it
-    queues, by proposal ID. The pairing replaces ``transfers_pending``.
+    queues, by proposal ID. The pairing replaces ``transfers_pending``. ``other_sides`` is
+    :func:`_other_sides`'.
 
     ``told`` holds the rows with a kept edit that are not matched. The user can approve one of
     them whatever it is queued for, so it is told what each of the two says of it, or would say
@@ -1413,11 +1449,11 @@ def _transfer_reasons(
     This gives it no reservation, takes none away and changes nothing of another row."""
     # Before the pairing itself, for each time it runs it replaces the reservations.
     left_out = {
-        row.proposal_id: _if_let_in(row, rows, configured, currencies, store)
+        row.proposal_id: _if_let_in(row, rows, other_sides, configured, currencies, store)
         for row in rows
         if row.proposal_id in told and not row.eligible
     }
-    paired = _pair(rows, configured, currencies, store, told)
+    paired = _pair(rows, other_sides, configured, currencies, store, told)
     pending = [row for row in rows if row.status == "pending"]
     screened = _screen(
         pending,
@@ -1443,6 +1479,7 @@ def _transfer_reasons(
 
 def _pair(
     rows: Sequence[correlator.TransferRow],
+    other_sides: Set[str],
     configured: Sequence[str],
     currencies: Mapping[str, Set[str]],
     store: Store,
@@ -1454,6 +1491,10 @@ def _pair(
     it says: no queue result can be written to it. So its reservations stand, and a
     pending row that would book one movement with it, because either expects the other's
     line, is queued. That row reserves nothing, so the others are paired without it.
+
+    Last, a pending row of ``other_sides`` that nothing has queued is "counterpart not
+    bookable" and reserves nothing. No other row's result changes by that: a line it would
+    have reserved stays queued, for the row may still be that line's other side.
 
     It gives a row one reason, but one of the ``told`` gets every one (:func:`_beside`)."""
     unmapped = currencies.keys() - set(configured)
@@ -1487,18 +1528,22 @@ def _pair(
         paired = correlator.correlate_transfers(rows, configured, unmapped, store)
     for proposal_id in behind:
         paired[proposal_id] = correlator.PairResult("queue", correlator._PENDING_TRANSFER)
+    kept = standing | {pid for pid, result in paired.items() if result.outcome == "create"}
+    for proposal_id in other_sides & (decidable - approved):
+        # Also one without a proposal, which has no outcome here.
+        if paired[proposal_id].queue_reason is None:
+            paired[proposal_id] = correlator.PairResult("queue", correlator._NOT_BOOKABLE)
     store.replace_reservations(
         reservation
         for proposal_id, reserved in sorted(reserves.items())
         if proposal_id in standing or paired[proposal_id].outcome == "create"
         for reservation in reserved
     )
-    kept = standing | {pid for pid, result in paired.items() if result.outcome == "create"}
     unmatched = [row for row in rows if not row.matched]
     for row in rows:
         if row.proposal_id in told:
             own = paired[row.proposal_id]
-            more = _beside(row, unmatched, reserves, kept, decidable)
+            more = _beside(row, unmatched, other_sides, reserves, kept, decidable)
             paired[row.proposal_id] = replace(
                 own, queue_reason=_joined(own.queue_reason, *more)
             )
@@ -1536,16 +1581,18 @@ def _moves_less(
 def _beside(
     row: correlator.TransferRow,
     unmatched: Sequence[correlator.TransferRow],
+    other_sides: Set[str],
     reserves: Mapping[str, Sequence[Reservation]],
     kept: Set[str],
     decidable: Set[str],
 ) -> Iterator[str]:
     """What the one reason that the pairing gives ``row`` can hide, by the pairing's own
-    rules. "Counterpart not bookable": a row that is not decided would book its line, or the
-    line it would book is one that the gate holds. "Pending transfer": a row that is to be
-    booked, one of ``kept``, would book its line, or the line it would book is approved. The
-    pairing keeps no row of which either is true. ``unmatched`` are the rows without an entry;
-    ``row`` can be among them, but is never its own other side."""
+    rules. "Counterpart not bookable": a row that is not decided would book its line, the
+    line it would book is one that the gate holds, or it is one of ``other_sides``. "Pending
+    transfer": a row that the pairing keeps, one of ``kept``, would book its line, or the
+    line it would book is approved. No row of which either is true is to be booked.
+    ``unmatched`` are the rows without an entry; ``row`` can be among them, but is never its
+    own other side."""
     mine = {(row.source_account, row.currency): [row]}
     lines: dict[tuple[str, str], list[correlator.TransferRow]] = {}
     for other in unmatched:
@@ -1569,7 +1616,7 @@ def _beside(
         )
     }
     held = {r.proposal_id for r in unmatched if r.gate_held and r.source_account not in sides}
-    if leading - decidable or expected & held:
+    if leading - decidable or expected & held or row.proposal_id in other_sides:
         yield correlator._NOT_BOOKABLE
     if leading & kept or expected & approved:
         yield correlator._PENDING_TRANSFER
@@ -1578,6 +1625,7 @@ def _beside(
 def _if_let_in(
     row: correlator.TransferRow,
     rows: Sequence[correlator.TransferRow],
+    other_sides: Set[str],
     configured: Sequence[str],
     currencies: Mapping[str, Set[str]],
     store: Store,
@@ -1593,7 +1641,7 @@ def _if_let_in(
         else replace(each, eligible=each.eligible and each.source_account in configured)
         for each in rows
     ]
-    paired = _pair(asked, order, currencies, store, {row.proposal_id})
+    paired = _pair(asked, other_sides, order, currencies, store, {row.proposal_id})
     return paired[row.proposal_id].queue_reason
 
 

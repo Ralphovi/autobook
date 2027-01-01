@@ -707,12 +707,18 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     entry in the ledger may already be are counted apart, and a line that an approved row
     books from its other side is queued instead: one line for each approved row, and a held
     one only where no better one is there. Any other held row is queued, and `decide`
-    refuses `a` on an excluded leg (*Review file*, below). A row with one candidate whose
-    postings, or its own, the gate holds, or that moves more than one currency, is not
-    matched; `decide` refuses to create beside that entry. Limits: a row with several
-    candidates can be created beside them, which the review shows under it; apply does not
-    run the gate yet (#38), so a change of the ledger after `decide` is not seen; clearing
-    accounts are not held (#127); a row approved before the gate stays approved.
+    refuses `a` on an excluded leg (*Review file*, below). An excluded leg into another of
+    the user's accounts also queues every line of that account within five days that moves
+    it the same way, in or out, as the row's net amount there, in any currency and at any
+    amount, as "counterpart not bookable", so that the other side of the transfer is not
+    proposed as a create beside the entry the user writes by hand; no rate is read out of
+    the two amounts. A line that has a result of its own keeps it, and a matched one stays
+    matched. A row with one candidate whose postings, or its own, the gate holds, or that
+    moves more than one currency, is not matched; `decide` refuses to create beside that
+    entry. Limits: a row with several candidates can be created beside them, which the
+    review shows under it; apply does not run the gate yet (#38), so a change of the ledger
+    after `decide` is not seen; clearing accounts are not held (#127); a row approved
+    before the gate, or before the line that would hold it was there, stays approved.
   - Before it classifies, `propose` searches the ledger for every pending row but a trade
     line, finding its own earlier matches again from nothing. A row of a source that is not
     configured is never matched: its search only tells whether an entry may be its line, so
