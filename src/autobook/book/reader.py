@@ -91,6 +91,8 @@ from autobook.contracts import (
     _SHA256,
     _SUM_CONTEXT,
     PROPOSAL_ID,
+    BalanceQuery,
+    BalanceResult,
     Bookmark,
     BookmarkFault,
     Candidate,
@@ -314,6 +316,7 @@ class Reading:
             ),
             bookmarks=_with_loaded(bookmarks, self._entries, rows),
             invalid_bookmarks=invalid,
+            balances=_balances(self._entries, request.balance_queries),
         )
 
     def _load_error(self) -> LedgerLoadError:
@@ -1350,6 +1353,28 @@ def _moved_cents(
     except decimal.DecimalException:
         return None
     return int(cents) if cents == cents.to_integral_value() else None
+
+
+# --- balances ----------------------------------------------------------------------
+
+
+def _balances(
+    entries: Iterable[data.Directive], queries: tuple[BalanceQuery, ...]
+) -> tuple[BalanceResult, ...]:
+    """The balance each query asks for: over every transaction up to its day, the loader's
+    padding included, summed as a bookmark's is (:func:`_moved_cents`)."""
+    transactions = [entry for entry in entries if isinstance(entry, data.Transaction)]
+    return tuple(
+        BalanceResult(
+            query,
+            _moved_cents(
+                (entry for entry in transactions if entry.date <= query.through),
+                SEPARATOR.join(query.account),
+                query.currency,
+            ),
+        )
+        for query in queries
+    )
 
 
 # --- helpers -----------------------------------------------------------------------

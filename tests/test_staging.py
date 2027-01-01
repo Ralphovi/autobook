@@ -255,6 +255,8 @@ def test_separate_currency_statements_of_one_month_are_both_admitted(
 ) -> None:
     euros = st("20260301", "20260331", SHOP, balance="90.00", **POUNDS)
     pounds = st("20260301", "20260331", SHOP, balance="40.00", curdef="GBP", **POUNDS)
+    world.book("Assets:Pounds", "100.00")  # what each of the two opens with
+    world.book("Assets:Pounds", "50.00", "GBP")
     admit(world, *((euros, pounds) if first == "EUR" else (pounds, euros)))
     assert proposals(world) == 2
     assert set(keys(world, euros)).isdisjoint(keys(world, pounds))
@@ -529,6 +531,7 @@ def test_a_periodless_chain_refuses_a_known_bank_id_on_a_new_day(world: World) -
     first = st(
         "20260110", "20260131", bank("F-1", "20260110", "-5.00"), balance="95.00", **CHAINED
     )
+    world.book("Assets:Chained", "100.00")  # what ``first`` opens with
     admit(world, first)
     again = st(
         "20260210", "20260228", bank("F-1", "20260210", "-5.00"), balance="90.00", **CHAINED
@@ -621,6 +624,7 @@ FEBRUARY = st("20260201", "20260228", txn("20260210", "-15.00"), balance="1000.0
 
 def test_the_balance_check_counts_each_overlapped_line_once(world: World) -> None:
     newer = late_march(SHOP, CAFE, APRIL, balance="928.00")
+    world.book("Assets:Checking", "15.00")  # FEBRUARY opens with 1015.00
     admit(world, FEBRUARY, MARCH, newer)
     row = world.statement(newer)
     assert (row["balance_check"], row["balance_anchor"], row["opening_balance"]) == (
@@ -637,11 +641,13 @@ def test_a_line_dropped_from_the_newer_export_is_not_supplied_by_the_older(
     world: World,
 ) -> None:
     # Its balance is the one the older export's line would make add up.
+    world.book("Assets:Checking", "15.00")  # FEBRUARY opens with 1015.00
     admit(world, FEBRUARY, MARCH)
     assert propose(world, late_march(SHOP, APRIL, balance="928.00")) == INCOMPLETE
 
 
 def test_a_later_statement_counts_a_line_two_exports_hold_once(world: World) -> None:
+    world.book("Assets:Checking", "15.00")  # FEBRUARY opens with 1015.00
     admit(world, FEBRUARY, MARCH, exported_again(MARCH))
     # Anchored on February, its interval crosses March, which two statements hold.
     both = st("20260325", "20260430", SHOP, CAFE, APRIL, balance="928.00")
