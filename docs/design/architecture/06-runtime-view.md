@@ -236,7 +236,20 @@ Admission is then the first thing `autobook propose` does with each OFX file.
    after that as-of date or its period end or before its period start, or
    with a time of day on `DTSTART` other than `000000`, or on `DTEND` or
    `DTASOF` other than `000000` or `235959`, or without a usable `DTSTART`
-   or `DTEND`, is rejected (proposal 0005 §5).
+   or `DTEND`, is rejected (proposal 0005 §5). Last, where the statement states
+   a closing balance, no admitted statement states one in that currency that
+   can anchor a check and the account has no bookmark in it, the statement is
+   compared with the ledger instead (**opening against the ledger**, proposal
+   0005 §5): the closing balance less the lines back to the first day of the
+   unbroken coverage must be the ledger's balance the day before, or the
+   statement is rejected. A payment that the user dated before that first day
+   and the bank booked on it or later is first taken out of the ledger's
+   balance: an entry that is the only `match_existing` candidate of a line
+   dated from that day on, unless the user has decided in review that the line
+   is another booking. While a day up to the balance's date is not covered (the
+   balance is dated after the period), nothing is compared and the statement is
+   admitted; the next statement whose balance can be compared is judged over the
+   whole run.
 6. Record the statement with status `admitted`, together with its producer
    string and original checksum if the driver gave them (a file whose
    original checksum an admitted statement of the same source and currency already carries

@@ -9,7 +9,10 @@ admission. It makes every ``skipped`` row ``pending`` before that
 other. :func:`load_inputs` reads the rules file and the normaliser profiles, before
 the staging store is opened and the ledger loads; :func:`disposition_rows` decides each
 row it is given and returns what to stage, without writing it
-(:meth:`autobook.staging.Store.classify_row` does). In order (proposal 0005 section 7):
+(:meth:`autobook.staging.Store.classify_row` does). Two parts of step 1 answer admission,
+which compares an account's first statement with the ledger: :func:`claims_before` runs it
+over the older rows of the account alone, and :func:`passed_over` tells whether a row's kept
+edit leaves an entry to other lines. In order (proposal 0005 section 7):
 
 1. **Search.** Each row but a trade line is searched in the ledger
    (:func:`autobook.pipeline.correlator.match_existing`); an earlier match the search
@@ -154,8 +157,10 @@ __all__ = [
     "Existing",
     "InputError",
     "Inputs",
+    "claims_before",
     "disposition_rows",
     "load_inputs",
+    "passed_over",
 ]
 
 # Raise it when the code changes what is decided for a row.
@@ -229,6 +234,20 @@ class _Searched:
     claims: list[correlator._Claim]
     elsewhere: set[str]
     free: dict[str, set[_EntryKey]]
+
+
+@dataclass(frozen=True)
+class _Run:
+    """The search run over some open rows, and what it was run with: the gate's answer for
+    each row, by proposal ID; the trade lines, which it left out; each kept edit; and the
+    configured source accounts and the currencies of every source account, colon-form."""
+
+    searched: _Searched
+    gated: Callable[[str], _Gated]
+    trade_lines: set[str]
+    edits: dict[str, tuple[str | None, str | None]]
+    configured: list[str]
+    currencies: dict[str, set[str]]
 
 
 _Rank = tuple[int, bool, bool]  # of `_fits`, the best first
@@ -307,8 +326,10 @@ def _classifier_version(content: bytes | None, knn: KnnThresholds | None) -> str
     return f"{CLASSIFIER_VERSION}-{digest[:_DIGEST_DIGITS]}"
 
 
-def disposition_rows(
-    rows: Iterable[UnclassifiedProposal],
+def claims_before(
+    account: str,
+    currency: str,
+    first: datetime.date,
     store: Store,
     *,
     config: Config,
@@ -316,28 +337,67 @@ def disposition_rows(
     corpus: CorpusContract,
     inputs: Inputs,
     existing: Existing,
-) -> dict[str, ProposalColumns]:
-    """What to stage for each of ``rows``, by proposal ID, in the steps of the module
-    docstring. ``rows`` are :meth:`~autobook.staging.Store.open_proposals`; ``existing``
-    can be asked more than once, and what it raises is passed on. Replaces
-    ``transfers_pending`` and writes nothing else; the caller holds the store's
-    transaction.
+) -> list[correlator._Claim]:
+    """The claims in force when the search of :func:`disposition_rows`, given every open
+    row, comes to the lines of ``account`` in ``currency`` dated ``first``: those of the rows
+    that are not open, and those of the entries it has matched to the older open rows of that
+    account and currency.
 
-    The kNN index, built only where the configuration sets its thresholds, holds the
-    ``corpus`` and the rows of staging the user corrected, under one normaliser version.
-
-    A row of a source account that is not configured keeps a proposal it already has:
-    the ledger is read for the configured sources only, so their history is not there to
-    propose it again. The gate looks at it all the same.
-
-    An ``out_of_scope`` row is one of the ``rows`` like any ``pending`` one: it is searched,
-    classified and gated again on every run, also where its source account is no longer
-    configured. A rule put it there, not that history, and no review lists it, so an
-    outdated proposal would hide it for good.
-
-    Each result holds the ``human_correction`` the row is to keep (:func:`_record_left`).
+    It is that search, over the older rows alone: what a row matches depends on the rows
+    searched before it only. Writes nothing; what ``existing`` raises is passed on.
     """
-    rows = list(rows)
+    open_rows = store.open_proposals()
+    older = [
+        row
+        for row in open_rows
+        if (row.source_account, row.currency) == (account, currency) and row.post_date < first
+    ]
+    if not older:
+        return _claims_left(store, open_rows)
+    run = _run_search(
+        older,
+        open_rows,
+        store,
+        config=config,
+        coa=coa,
+        corpus=corpus,
+        inputs=inputs,
+        existing=existing,
+    )
+    return run.searched.claims
+
+
+def passed_over(
+    proposal_id: str,
+    candidate: Candidate,
+    store: Store,
+    *,
+    coa: CoaContract,
+    inputs: Inputs,
+) -> bool:
+    """Whether the search of :func:`disposition_rows`, given every open row, passes the row's
+    one ``candidate`` over for its kept edit. False for a row without one, for a trade line,
+    whose edit goes, and for a line that is no open row. Writes nothing."""
+    row = next((row for row in store.open_proposals() if row.proposal_id == proposal_id), None)
+    if row is None:
+        return False
+    trade_lines = _trade_lines({proposal_id: _line(row, inputs.normaliser)}, inputs, coa)
+    return _passes_over(row, _kept_edits([row], trade_lines).get(proposal_id), candidate)
+
+
+def _run_search(
+    rows: Sequence[UnclassifiedProposal],
+    open_rows: Sequence[UnclassifiedProposal],
+    store: Store,
+    *,
+    config: Config,
+    coa: CoaContract,
+    corpus: CorpusContract,
+    inputs: Inputs,
+    existing: Existing,
+) -> _Run:
+    """Step 1 for ``rows``, which are the ``open_rows`` or some of them (:func:`_search`),
+    with the gate's answer for each row it finds an entry for."""
     profiles = inputs.normaliser
     not_auto = rule_staleness.stale_from(
         inputs.rules, store.rule_records(), store.rule_corrections()
@@ -388,45 +448,67 @@ def disposition_rows(
             or gated(proposal_id).legs
         )
 
-    def passed_over(proposal_id: str, candidate: Candidate) -> bool:
-        """Whether the row has a kept edit and the candidate does not move every account
-        that the edit moves, net, so that it is not the booking the user asked for."""
-        if proposal_id not in edits:
-            return False
-        moved = {m.account for m in candidate.net_movements if Decimal(m.amount) != 0}
-        typed: dict[tuple[str, ...], int] = {}
-        for account, cents in gated(proposal_id).postings:
-            typed[account] = typed.get(account, 0) + cents
-        return not {account for account, cents in typed.items() if cents} <= moved
-
-    # Whether a trade rule matches hangs on the trade rules alone, so nothing else is
-    # classified before the search.
-    trades = replace(
-        inputs.rules, rules=tuple(r for r in inputs.rules.rules if r.tier == "trade")
-    )
-    trade_lines = {
-        proposal_id
-        for proposal_id, line in lines.items()
-        if trades.rules and rules.classify(line, trades, coa).trade_line
-    }
-    edits = {
-        row.proposal_id: edit
-        for row in rows
-        if row.proposal_id not in trade_lines
-        and (edit := staging.load_saved(row.stored.human_correction)) is not None
-    }
+    trade_lines = _trade_lines(lines, inputs, coa)
+    edits = _kept_edits(rows, trade_lines)
     to_search = [row for row in rows if row.proposal_id not in trade_lines]
     searched = _search(
         to_search,
-        rows,
+        open_rows,
         store,
         configured,
         currencies,
         existing,
         held_back,
         edits.keys(),
-        passed_over,
+        lambda pid, candidate: _passes_over(by_id[pid], edits.get(pid), candidate),
     )
+    return _Run(searched, gated, trade_lines, edits, configured, currencies)
+
+
+def disposition_rows(
+    rows: Iterable[UnclassifiedProposal],
+    store: Store,
+    *,
+    config: Config,
+    coa: CoaContract,
+    corpus: CorpusContract,
+    inputs: Inputs,
+    existing: Existing,
+) -> dict[str, ProposalColumns]:
+    """What to stage for each of ``rows``, by proposal ID, in the steps of the module
+    docstring. ``rows`` are :meth:`~autobook.staging.Store.open_proposals`; ``existing``
+    can be asked more than once, and what it raises is passed on. Replaces
+    ``transfers_pending`` and writes nothing else; the caller holds the store's
+    transaction.
+
+    The kNN index, built only where the configuration sets its thresholds, holds the
+    ``corpus`` and the rows of staging the user corrected, under one normaliser version.
+
+    A row of a source account that is not configured keeps a proposal it already has:
+    the ledger is read for the configured sources only, so their history is not there to
+    propose it again. The gate looks at it all the same.
+
+    An ``out_of_scope`` row is one of the ``rows`` like any ``pending`` one: it is searched,
+    classified and gated again on every run, also where its source account is no longer
+    configured. A rule put it there, not that history, and no review lists it, so an
+    outdated proposal would hide it for good.
+
+    Each result holds the ``human_correction`` the row is to keep (:func:`_record_left`).
+    """
+    rows = list(rows)
+    run = _run_search(
+        rows,
+        rows,
+        store,
+        config=config,
+        coa=coa,
+        corpus=corpus,
+        inputs=inputs,
+        existing=existing,
+    )
+    searched, gated, trade_lines, edits = run.searched, run.gated, run.trade_lines, run.edits
+    configured, currencies = run.configured, run.currencies
+    by_id = {row.proposal_id: row for row in rows}
     matched = {pid for pid, match in searched.matches.items() if match.claim_key is not None}
     # The postings of each row that the gate holds, its own or its one candidate's.
     gate_held = {
@@ -722,6 +804,45 @@ def _record_left(correction: str | None, *, trade_line: bool) -> str | None:
     return json.dumps(left) if left else None
 
 
+def _trade_lines(lines: Mapping[str, rules.Row], inputs: Inputs, coa: CoaContract) -> set[str]:
+    """Those of the ``lines`` that a trade rule matches. That hangs on the trade rules alone,
+    so nothing else is classified before the search."""
+    trades = replace(
+        inputs.rules, rules=tuple(r for r in inputs.rules.rules if r.tier == "trade")
+    )
+    return {
+        proposal_id
+        for proposal_id, line in lines.items()
+        if trades.rules and rules.classify(line, trades, coa).trade_line
+    }
+
+
+def _kept_edits(
+    rows: Iterable[UnclassifiedProposal], trade_lines: Set[str]
+) -> dict[str, tuple[str | None, str | None]]:
+    """The kept edit of each of the ``rows`` that has one. A trade line has none."""
+    return {
+        row.proposal_id: edit
+        for row in rows
+        if row.proposal_id not in trade_lines
+        and (edit := staging.load_saved(row.stored.human_correction)) is not None
+    }
+
+
+def _passes_over(
+    row: UnclassifiedProposal, edit: tuple[str | None, str | None] | None, candidate: Candidate
+) -> bool:
+    """Whether the row has a kept ``edit`` and the candidate does not move every account
+    that the edit moves, net, so that it is not the booking the user asked for."""
+    if edit is None:
+        return False
+    moved = {m.account for m in candidate.net_movements if Decimal(m.amount) != 0}
+    typed: dict[tuple[str, ...], int] = {}
+    for account, cents in _postings(*edit, row.amount):
+        typed[account] = typed.get(account, 0) + cents
+    return not {account for account, cents in typed.items() if cents} <= moved
+
+
 def _postings(account: str | None, splits: str | None, amount: int) -> _Postings:
     """The destination postings of a line of ``amount`` cents, from the two columns that
     staging holds them in."""
@@ -772,8 +893,9 @@ def _search(
     whatever ``held_back`` says of it: the row claims nothing, and is never ``unconfirmed``
     for it, since the user can create beside it. What the row is told of the entries comes
     last, once every match stands (:func:`_entries_told`)."""
+    claims = _claims_left(store, open_rows)
     if not rows:
-        return _Searched({}, set(), set(), set(), [], set(), {})
+        return _Searched({}, set(), set(), set(), claims, set(), {})
     lines = {
         row.proposal_id: correlator.Line(
             row.proposal_id, row.source_account, row.post_date, row.amount, row.currency
@@ -792,26 +914,20 @@ def _search(
     )
     known = set().union(*currencies.values())
     answered = existing(correlator.ledger_request(known, searches=searches))
-    rechosen = {row.proposal_id for row in open_rows}
-    claims = [claim for claim in store.claims() if claim[3] not in rechosen]
     unverified = set(store.ids_with_status("unverified"))
     matches: dict[str, correlator.MatchResult] = {}
     dropped: set[str] = set()
 
-    def search(some: Iterable[correlator.Line]) -> dict[str, correlator.MatchResult]:
-        return correlator.match_existing(some, answered, claims, unverified, several)
-
-    def left(pid: str, match: correlator.MatchResult) -> correlator.MatchResult:
-        """``match``, but for one that the row's edit passes over: the row claims nothing."""
-        if match.candidate is None or not passed_over(pid, match.candidate):
-            return match
-        return correlator.MatchResult("queue")
+    def search(
+        some: Iterable[correlator.Line], over: Callable[[str, Candidate], bool] | None = None
+    ) -> dict[str, correlator.MatchResult]:
+        return correlator.match_existing(some, answered, claims, unverified, several, over)
 
     to_match = [line for line in lines.values() if line.source_account in configured]
     for batch in _batches(to_match, edited):
         to_match = batch
         while to_match:
-            matches |= {pid: left(pid, hit) for pid, hit in search(to_match).items()}
+            matches |= search(to_match, passed_over)
             refused = {
                 line.proposal_id
                 for line in to_match
@@ -858,6 +974,14 @@ def _search(
         edited, unconfirmed, lines, matches, answered, claims, unverified, passed_over
     )
     return _Searched(matches | told, found, unconfirmed, gate_held, claims, elsewhere, free)
+
+
+def _claims_left(
+    store: Store, open_rows: Iterable[UnclassifiedProposal]
+) -> list[correlator._Claim]:
+    """The claims in force but for those of the ``open_rows``, which are searched again."""
+    rechosen = {row.proposal_id for row in open_rows}
+    return [claim for claim in store.claims() if claim[3] not in rechosen]
 
 
 def _batches(

@@ -14,7 +14,7 @@ integer ``version``; a reader accepts only a name and version it knows::
 
     {"contract": "corpus", "version": 1, "rows": [...]}
     {"contract": "coa", "version": 2, "accounts": [...]}
-    {"contract": "existing", "version": 4, "root_names": {...}, "files": [...], ...}
+    {"contract": "existing", "version": 5, "root_names": {...}, "files": [...], ...}
 
 Three rules hold for every contract. ``parse_*`` rejects a document that breaks
 one with :class:`ContractError`, and so does building a contract object directly,
@@ -59,6 +59,8 @@ __all__ = [
     "EXISTING_VERSION",
     "PROPOSAL_ID",
     "ROOTS",
+    "BalanceQuery",
+    "BalanceResult",
     "Bookmark",
     "BookmarkFault",
     "Candidate",
@@ -116,8 +118,8 @@ EXISTING_NAME: Final = "existing"
 # Version 2 added each candidate's trade_evidence flag and the settlement section;
 # version 3 added the bookmarks and the invalid bookmarks; version 4 added the content
 # hash of each entry in ids, each occurrence's date and, per bookmark, what the load
-# holds of its reconciled period.
-EXISTING_VERSION: Final = 4
+# holds of its reconciled period; version 5 added the balance queries and their answers.
+EXISTING_VERSION: Final = 5
 
 # An ``autobook-id`` of this form is Autobook's; any other value belongs to the
 # user. Match it with ``fullmatch``.
@@ -330,6 +332,23 @@ class SettlementWindow:
 
 
 @dataclass(frozen=True)
+class BalanceQuery:
+    """What is the balance of ``account`` in ``currency`` at the end of ``through``?
+
+    Of the account itself, none below it.
+    """
+
+    account: tuple[str, ...]
+    currency: str
+    through: datetime.date
+
+    def __post_init__(self) -> None:
+        _account(self.account, "account")
+        _currency(self.currency, "currency")
+        _plain_date(self.through, "through")
+
+
+@dataclass(frozen=True)
 class ExistingRequest:
     """What the pipeline asks, and what the reader needs to flag trade evidence.
 
@@ -344,6 +363,7 @@ class ExistingRequest:
     settlement_accounts: tuple[tuple[str, ...], ...]
     known_currencies: tuple[str, ...]
     settlement_windows: tuple[SettlementWindow, ...]
+    balance_queries: tuple[BalanceQuery, ...]
 
     def __post_init__(self) -> None:
         _items(self.searches, "searches", ExistingSearch)
@@ -352,6 +372,7 @@ class ExistingRequest:
         _accounts(self.settlement_accounts, "settlement_accounts")
         _currencies(self.known_currencies, "known_currencies")
         _items(self.settlement_windows, "settlement_windows", SettlementWindow)
+        _items(self.balance_queries, "balance_queries", BalanceQuery)
 
 
 # --- existing: the answer (reader -> pipeline) -------------------------------------
@@ -625,6 +646,21 @@ class SettlementResult:
 
 
 @dataclass(frozen=True)
+class BalanceResult:
+    """The balance a query asked for, in signed cents, over every transaction of the load
+    up to its day, the loader's padding included; None where it cannot be given exactly in
+    whole cents."""
+
+    query: BalanceQuery
+    balance_cents: int | None
+
+    def __post_init__(self) -> None:
+        _instance(self.query, "query", BalanceQuery)
+        if self.balance_cents is not None:
+            _integer(self.balance_cents, "balance_cents")
+
+
+@dataclass(frozen=True)
 class ExistingRootNames:
     """What the main file names the five root categories."""
 
@@ -776,6 +812,8 @@ class ExistingContract:
     # count. Neither depends on the request.
     bookmarks: tuple[Bookmark, ...]
     invalid_bookmarks: tuple[InvalidBookmark, ...]
+    # One per balance query, in the request's order.
+    balances: tuple[BalanceResult, ...]
 
     def __post_init__(self) -> None:
         _instance(self.root_names, "root_names", ExistingRootNames)
@@ -791,6 +829,7 @@ class ExistingContract:
         _items(self.settlement, "settlement", SettlementResult)
         _items(self.bookmarks, "bookmarks", Bookmark)
         _items(self.invalid_bookmarks, "invalid_bookmarks", InvalidBookmark)
+        _items(self.balances, "balances", BalanceResult)
         marked = {(mark.account, mark.currency) for mark in self.bookmarks}
         if len(marked) != len(self.bookmarks):
             _fail("bookmarks", "an account and currency is listed twice")
@@ -1270,6 +1309,7 @@ _EXISTING_KEYS: Final = (
     "settlement",
     "bookmarks",
     "invalid_bookmarks",
+    "balances",
 )
 _FILE_KEYS: Final = ("path", "sha256")
 _ID_KEYS: Final = ("autobook_id", "file", "line", "count", "content_hash", "entry")
@@ -1305,6 +1345,7 @@ _BOOKMARK_KEYS: Final = (
 )
 _IN_TRANSIT_KEYS: Final = ("identity", "count", "moved_cents")
 _INVALID_BOOKMARK_KEYS: Final = ("file", "line", "reason")
+_BALANCE_QUERY_KEYS: Final = ("account", "currency", "through")
 
 
 def parse_existing(document: object) -> ExistingContract:
@@ -1326,6 +1367,7 @@ def parse_existing(document: object) -> ExistingContract:
         invalid_bookmarks=_each(
             body["invalid_bookmarks"], f"{where}.invalid_bookmarks", _parse_invalid_bookmark
         ),
+        balances=_each(body["balances"], f"{where}.balances", _parse_balance),
     )
 
 
@@ -1493,6 +1535,24 @@ def _parse_invalid_bookmark(raw: object, where: str) -> InvalidBookmark:
     return _build(where, InvalidBookmark, **_mapping(raw, where, _INVALID_BOOKMARK_KEYS))
 
 
+def _parse_balance(raw: object, where: str) -> BalanceResult:
+    result = _mapping(raw, where, ("query", "balance_cents"))
+    at = f"{where}.query"
+    query = _mapping(result["query"], at, _BALANCE_QUERY_KEYS)
+    return _build(
+        where,
+        BalanceResult,
+        query=_build(
+            at,
+            BalanceQuery,
+            account=_components(query["account"], f"{at}.account"),
+            currency=query["currency"],
+            through=_date(query["through"], f"{at}.through"),
+        ),
+        balance_cents=result["balance_cents"],
+    )
+
+
 def serialise_existing(existing: ExistingContract) -> dict[str, Any]:
     """The canonical document for ``existing``; ``parse_existing`` reads it back."""
     roots = existing.root_names
@@ -1584,6 +1644,17 @@ def serialise_existing(existing: ExistingContract) -> dict[str, Any]:
         "invalid_bookmarks": [
             {"file": bad.file, "line": bad.line, "reason": bad.reason}
             for bad in existing.invalid_bookmarks
+        ],
+        "balances": [
+            {
+                "query": {
+                    "account": list(result.query.account),
+                    "currency": result.query.currency,
+                    "through": result.query.through.isoformat(),
+                },
+                "balance_cents": result.balance_cents,
+            }
+            for result in existing.balances
         ],
     }
 

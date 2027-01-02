@@ -30,7 +30,12 @@ The balance chain of section 5:
 * a **periodless** source's statements chain one after another instead, each from its
   predecessor's closing balance; its first call admits all its files or none. A source's
   periodless setting cannot change once it has an admitted statement
-  (:class:`GateRefused`).
+  (:class:`GateRefused`);
+* **opening against the ledger:** where no admitted statement states a balance that can
+  anchor a check and the account has no bookmark, the statement's closing balance less its
+  lines, back to the first day of the unbroken coverage, must be the ledger's balance the
+  day before (:func:`_opening`), or it is rejected. The ledger is no anchor: the record of
+  the check stays ``not_possible``.
 
 **Dedup and overlap** (section 5), so that each bank line is staged once, however many
 statements carry it:
@@ -54,14 +59,18 @@ statements carry it:
 What is rejected instead of resolved: a changed memo format (decision D3 of #160), and a
 ``(checksum, ordinal)`` key that a source with changed ``ids`` staged as a bank ID
 ("line key already staged"). Both fail closed and are checked again on the next handover.
-There is no declared gap, no ledger seeding and no chain restart (D3).
+There is no declared gap, no ledger seeding and no chain restart (D3): the ledger is
+only compared with, above.
 
 A reason is fixed text, but for the two version numbers of the memo-format reason,
 which are digits of the producer strings. It never holds a memo, a name, an account or
-institution ID, an amount or a path, so it can be recorded and shown as it is.
+institution ID, an amount or a path, so it can be recorded and shown as it is. The detail
+of an outcome is for standard error only and is never recorded; for the two reasons of the
+opening against the ledger it names the account and the day, and for a mismatch the
+balances too.
 
 Pipeline module: must never import `beancount`; the ledger reaches it as
-the ``coa`` contract.
+the ``coa`` and ``existing`` contracts (:class:`Books`).
 """
 
 from __future__ import annotations
@@ -73,12 +82,20 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import Counter, deque
 from collections.abc import Callable, Hashable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Final, Literal
 
 from autobook import staging
 from autobook.config import Config, Source
-from autobook.contracts import CoaAccount, CoaContract
+from autobook.contracts import (
+    BalanceQuery,
+    Candidate,
+    CoaAccount,
+    CoaContract,
+    ExistingContract,
+    ExistingRequest,
+)
+from autobook.pipeline import correlator
 from autobook.pipeline import statement_source as ofx
 from autobook.staging import AdmittedStatement, BalanceCheck, StagedLine, Store
 
@@ -125,6 +142,8 @@ PERIODLESS_OTHER_CURRENCY: Final = "currency differs from the periodless chain's
 PERIODLESS_ORDER: Final = "periodless statement out of order"
 PERIODLESS_EARLY_LINE: Final = "line before the previous statement's closing date"
 PERIODLESS_UNLINKED: Final = "previous statement not admitted, or lines do not reconcile"
+OPENING_MISMATCH: Final = "opening balance does not match the ledger"
+OPENING_NOT_CENTS: Final = "the ledger's balance is not a whole number of cents"
 
 _END_OF_DAY: Final = (None, "000000", "235959")
 _DAY: Final = datetime.timedelta(days=1)
@@ -147,6 +166,24 @@ class Handed:
 
 
 @dataclass(frozen=True)
+class Books:
+    """What admission reads of the ledger, all of one load: the chart of accounts, the
+    ``existing`` contract, and two answers of `propose`'s own search. ``claims_before`` gives
+    the claims in force when it comes to an account's lines in a currency of a day, and
+    ``passed_over`` tells of a row and its one candidate whether the account or split that the
+    user typed on the row leaves the entry to other lines. Those are the functions of the same
+    names in :mod:`autobook.pipeline.disposition`, handed over and not imported because that
+    module loads numpy."""
+
+    coa: CoaContract
+    existing: Callable[[ExistingRequest], ExistingContract] = field(repr=False)
+    claims_before: Callable[[str, str, datetime.date], list[correlator._Claim]] = field(
+        repr=False
+    )
+    passed_over: Callable[[str, Candidate], bool] = field(repr=False)
+
+
+@dataclass(frozen=True)
 class Outcome:
     """What became of one ``FILE`` argument."""
 
@@ -154,7 +191,9 @@ class Outcome:
     checksum: str
     status: Status
     reason: str | None = None  # fixed text, for a rejection
-    # Argument positions or statement checksums only, never a path or a value.
+    # For standard error only, never recorded: argument positions or statement checksums,
+    # or, for the two reasons of the opening against the ledger, the account, the day and
+    # the balances (:func:`_opening`). Never a memo, a name, an ID of the bank or a path.
     detail: str | None = None
 
 
@@ -187,9 +226,10 @@ class _Group:
 
 
 def admit_statements(
-    store: Store, config: Config, coa: CoaContract, files: Sequence[Handed]
+    store: Store, config: Config, books: Books, files: Sequence[Handed]
 ) -> list[Outcome]:
     """Judge ``files`` against ``store`` and record every decision, in the fixed order.
+    What a callable of ``books`` raises is passed on.
 
     The caller holds the store's transaction (:meth:`Store.transaction`): a statement
     is staged by one write, and the call's decisions are committed once, or not at all.
@@ -221,10 +261,10 @@ def admit_statements(
         _name(s) for s in config.sources if s.periodless and not store.admitted(_name(s))
     }
     for group in ordered:
-        decided[group.checksum] = _judge(store, config, coa, group)
-    _retry(store, config, coa, ordered, decided)
+        decided[group.checksum] = _judge(store, config, books, group)
+    _retry(store, config, books, ordered, decided)
     _all_or_none(store, config, ordered, decided, starting)
-    _scan_rejected(store, config, coa, ordered, decided)
+    _scan_rejected(store, config, books.coa, ordered, decided)
 
     outcomes = []
     for group in groups.values():
@@ -289,7 +329,7 @@ def _same_modes(store: Store, config: Config) -> None:
 def _retry(
     store: Store,
     config: Config,
-    coa: CoaContract,
+    books: Books,
     ordered: list[_Group],
     decided: dict[str, Outcome],
 ) -> None:
@@ -301,7 +341,7 @@ def _retry(
         admitted = False
         for group in ordered:
             if decided[group.checksum].reason == MISSING_STATEMENT:
-                decided[group.checksum] = _judge(store, config, coa, group)
+                decided[group.checksum] = _judge(store, config, books, group)
                 admitted = admitted or decided[group.checksum].status == "admitted"
 
 
@@ -413,7 +453,7 @@ def _attributed(config: Config, group: _Group) -> str | None:
 # --- one file -------------------------------------------------------------------------
 
 
-def _judge(store: Store, config: Config, coa: CoaContract, group: _Group) -> Outcome:
+def _judge(store: Store, config: Config, books: Books, group: _Group) -> Outcome:
     scanned = _scanned(group)
     conflict = _scan(store, config, scanned, group.checksum)
     known = _Known()
@@ -421,7 +461,9 @@ def _judge(store: Store, config: Config, coa: CoaContract, group: _Group) -> Out
         _merged(group)
         if group.refused is not None:
             raise _Reject(group.refused.reason)
-        admitted, lines, rechecks = _statement(store, config, coa, group, known, conflict)
+        admitted, lines, rechecks = _statement(store, config, books.coa, group, known, conflict)
+        # Last: a statement that another rule rejects keeps that reason, and its holds.
+        _opening(store, config, books, admitted, lines)
     except _Reject as exc:
         _record_rejection(store, group, known, exc.reason)
         detail = exc.detail or _detail(group, exc.reason)
@@ -674,6 +716,14 @@ class _View:
         # (one dated after its statement's period never does).
         self._anchors = [s for s in self.stated if s[0] <= s[2].last.toordinal()]
         self._anchor_days = [day for day, _, _ in self._anchors]
+
+    def anchored(self) -> bool:
+        """Whether any statement states a balance that can anchor, on whatever day."""
+        return bool(self._anchors)
+
+    def run_start(self, day: int) -> int:
+        """The first day of the unbroken coverage that holds ``day``, a covered day."""
+        return self._runs[bisect_right(self._runs, day, key=lambda run: run[0]) - 1][0]
 
     def anchor(self, first: datetime.date) -> tuple[int, int, _Part] | None:
         """The latest balance that can open a check of a statement starting ``first``."""
@@ -1324,6 +1374,157 @@ def _periodless_link(
     if opening + sum(line.amount or 0 for line in statement.lines) != balance.amount:
         raise _Reject(PERIODLESS_UNLINKED)
     return after + _DAY, BalanceCheck("passed", None, previous.checksum, opening)
+
+
+# --- opening against the ledger -------------------------------------------------------
+
+
+def _opening(
+    store: Store,
+    config: Config,
+    books: Books,
+    row: AdmittedStatement,
+    lines: Sequence[StagedLine],
+) -> None:
+    """Opening against the ledger (proposal 0005 section 5): a statement that states the
+    first balance the source's chain can be compared at must agree with the ledger; or
+    :class:`_Reject`. ``row`` and ``lines`` are the statement as it would be staged.
+
+    It is judged when it states a dated closing balance; no admitted statement states one in
+    that currency that can anchor a check, whenever it is dated; the account has no bookmark
+    in that currency; and every day from ``coverage_start`` through the balance's date is
+    covered in it. ``coverage_start`` is the first day of the unbroken coverage that holds
+    this statement. The closing balance less every line from that day through its date must
+    be the ledger's balance at the end of the day before, without the entries of
+    :func:`_booked_later`."""
+    currency, closing, day = row.balance_currency, row.closing_balance, row.closing_balance_date
+    if currency is None or closing is None or day is None:
+        return
+    name = row.source
+    admitted = store.admitted(name)
+    if _View(_parts(admitted, {}), currency).anchored():  # which takes no lines
+        return
+    new = _Part(
+        row.checksum,
+        row.coverage_start,
+        min(day, row.period_end),
+        frozenset((row.currency, currency)),
+        currency,
+        closing,
+        day,
+        lines,
+    )
+    view = _View([*_parts(admitted, store.staged_lines(name)), new], currency)
+    start, through = view.run_start(row.coverage_start.toordinal()), day.toordinal()
+    if not view.covered(start - 1, through):
+        return  # the sum would miss lines nobody has seen
+
+    account = tuple(name.split(_SEPARATOR))
+    first = datetime.date.fromordinal(start)
+    before = None if first == datetime.date.min else first - _DAY
+    # Without a search, which can fail on an entry that the contract does not carry: that
+    # must not stop the call for a statement that a bookmark exempts.
+    query = () if before is None else (BalanceQuery(account, currency, before),)
+    answered = books.existing(correlator.ledger_request((), balances=query))
+    if correlator._bookmark(account, currency, answered) is not None:
+        return
+    # Without a day before it, nothing can have been posted: the balance is zero.
+    balance = 0 if before is None else answered.balances[0].balance_cents
+    when = f"the start of {first}" if before is None else f"the end of {before}"
+    if balance is None:
+        raise _Reject(OPENING_NOT_CENTS, f"{name} at {when}")
+
+    compared = balance - _booked_later(store, config, books, name, currency, first, lines)
+    opening = closing - view.total(start - 1, through)
+    if opening == compared:
+        return
+    without = (
+        f" ({_money(compared)} {currency} without the entries that the bank booked later)"
+        if compared != balance
+        else ""
+    )
+    raise _Reject(
+        OPENING_MISMATCH,
+        f"{name} at {when}: the ledger has {_money(balance)} {currency}{without}, the "
+        f"statement opens with {_money(opening)} {currency}, difference "
+        f"{_money(opening - compared)} {currency}",
+    )
+
+
+def _booked_later(
+    store: Store,
+    config: Config,
+    books: Books,
+    name: str,
+    currency: str,
+    first: datetime.date,
+    lines: Sequence[StagedLine],
+) -> int:
+    """What the entries move that the user dated before ``first`` and the bank booked on that
+    day or later: each is the only candidate of a line dated from ``first`` on, and counts
+    once. The bank's balance before ``first`` is without them whichever day it booked them
+    on. So the lines are those of ``lines``, which are not staged yet, and the staged ones,
+    also those after the balance's date.
+
+    What the user has decided on a staged line stands, as it does for `propose`. One approved
+    to be booked as an entry of its own (:meth:`~autobook.staging.Store.ids_creating`) is not
+    searched. One that is still pending with an account or split typed on it takes only an
+    entry that moves what was typed (:attr:`Books.passed_over`). Either leaves the entry to
+    another line.
+
+    The search is ``match_existing``'s, also for a source with several currencies, whose
+    lines it would otherwise queue unsearched; nothing is matched or claimed by it. What the
+    older lines hold is `propose`'s to say (:attr:`Books.claims_before`): the bank booked
+    those entries before ``first``, so they stay in the balance."""
+    _, last = correlator._window(first)  # no later line's window reaches a day before it
+    creating = store.ids_creating()
+    between = store.ids_between(name, first, last)
+    staged = store.proposals(pid for pid in between if pid not in creating).values()
+    known = store.line_facts(name, [line.key for line in lines])
+    # A staged line under its own proposal ID, so its own claim does not hide its entry; a
+    # new one under an ID that no row has. One that the statement repeats is the staged one,
+    # also where that is not searched.
+    searched = [
+        correlator.Line(row.proposal_id, name, row.post_date, row.amount, currency)
+        for row in staged
+        if row.currency == currency
+    ] + [
+        correlator.Line(f"new:{line.key}", name, line.date, line.amount, currency)
+        for line in lines
+        if line.currency == currency and line.date <= last and line.key not in known
+    ]
+    # As `propose` asks: the currencies decide whether an entry with a price is a trade, and
+    # so whether a line claims it. Those of this statement are configured (:func:`_ledger`).
+    currencies = {held for source in config.sources for held in source.currencies}
+    currencies.update(*store.held_currencies().values())
+    searches = dict.fromkeys(
+        correlator.search_of(line)
+        for line in searched
+        if line.amount_cents  # one of zero moves nothing and has no search
+    )
+    found = correlator.match_existing(
+        searched,
+        books.existing(correlator.ledger_request(currencies, searches=tuple(searches))),
+        books.claims_before(name, currency, first),
+        set(store.ids_with_status("unverified")),
+        (),
+        books.passed_over,
+    )
+    entries = {
+        (entry.claim_key, entry.content_hash): line.amount_cents
+        for line in searched
+        if (entry := found[line.proposal_id].candidate) is not None and entry.entry.date < first
+    }
+    return sum(entries.values())
+
+
+def _money(cents: int) -> str:
+    """``cents`` as an amount with two decimals, by integer arithmetic."""
+    whole, rest = divmod(abs(cents), 100)
+    return f"{'-' if cents < 0 else ''}{whole}.{rest:02d}"
+
+
+# --- the lines ------------------------------------------------------------------------
 
 
 def _key(checksum: str, source: Source, ordinal: int, line: ofx.Line) -> str:
