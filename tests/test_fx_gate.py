@@ -3140,3 +3140,326 @@ def test_lines_of_a_source_of_two_currencies_stay_queued(world: Books) -> None:
     assert world.legs("GROCER ONE") == []
     world.recorded(world.mark(text, "GROCER ONE", "a"))
     assert world.row("GROCER ONE")["status"] == "approved"
+
+
+# --- 14. the other side in another currency ----------------------------------------------
+
+INCOMING = rule("incoming", "INCOMING", INCOME)
+
+
+def _pounds(world: Books, *lines: tuple[str, str]) -> str:
+    """A statement of G, which is a source in GBP."""
+    return world.statement(*lines, source=G, currency="GBP")
+
+
+@pytest.mark.parametrize("allows", ["GBP", "EUR,GBP"], ids=["discarded", "proposed"])
+@pytest.mark.parametrize(
+    ("auto", "found"),
+    [("true", ("out_of_scope", None)), ("false", ("queue", POSSIBLE))],
+    ids=["rule", "guess"],
+)
+def test_a_line_that_may_be_the_other_side_in_another_currency_is_queued(
+    world: Books, allows: str, auto: str, found: tuple[str, str | None]
+) -> None:
+    """Also one that nothing is proposed for. Nothing is paired or reserved, though a line
+    of G states the very number of A's. G is a source in GBP either way: where its ``open``
+    names GBP only, validation discards it as A's destination."""
+    world.open(G, allows)
+    world.rules(TO_POUND + f"auto = {auto}\n" + INCOMING)
+    world.proposed(
+        world.statement(("OVER ONE", "-100.00")),
+        _pounds(world, ("INCOMING ONE", "85.00"), ("ZQXV ONE", "100.00")),
+    )
+    assert world.disposed("OVER ONE") == found
+    assert world.legs("OVER ONE") == [(G, "EUR", FX)]
+    assert world.disposed("INCOMING ONE") == ("queue", NOT_BOOKABLE)
+    assert world.row("INCOMING ONE")["proposed_account"] == INCOME
+    assert world.disposed("ZQXV ONE") == ("queue", NOT_BOOKABLE)
+    assert world.sql("SELECT * FROM transfers_pending") == []
+
+
+def test_every_line_in_the_window_that_may_be_the_other_side_is_queued(world: Books) -> None:
+    """A's line is of day 7, and G has a line on each day up to day 13."""
+    world.rules(TO_POUND + INCOMING)
+    days = range(1, 14)
+    world.proposed(
+        world.statement(*_on_day(7, "OVER ONE", "-100.00")),
+        _pounds(world, *((f"INCOMING {day}", "85.00") for day in days)),
+    )
+    for day in days:
+        held = ("queue", NOT_BOOKABLE) if 2 <= day <= 12 else ("create", None)
+        assert world.disposed(f"INCOMING {day}") == held, day
+
+
+@pytest.mark.parametrize(("currency", "result"), [("GBP", FX), ("EUR", TWO)])
+def test_a_held_line_of_a_source_of_two_currencies_holds_its_other_side_too(
+    world: Books, currency: str, result: str
+) -> None:
+    """B's line is of another currency, or of M's currency at another amount."""
+    world.rules(rule("over", "OVER", B) + INCOMING)
+    world.proposed(
+        world.statement(("OVER ONE", "-100.00"), source=M, currency=currency),
+        world.statement(("INCOMING ONE", "98.00"), source=B),
+    )
+    assert world.legs("OVER ONE") == [(B, currency, result)]
+    assert world.disposed("OVER ONE") == ("queue", MULTI_REASON)
+    assert world.disposed("INCOMING ONE") == ("queue", NOT_BOOKABLE)
+    assert world.sql("SELECT * FROM transfers_pending") == []
+
+
+def test_a_line_of_the_same_sign_or_of_an_account_no_leg_names_is_not_held(
+    world: Books,
+) -> None:
+    world.rules(TO_POUND + INCOMING)
+    world.proposed(
+        world.statement(("OVER ONE", "-100.00")),
+        _pounds(world, ("INCOMING ONE", "-85.00"), ("ZQXV ONE", "-85.00")),
+        world.statement(("INCOMING TWO", "98.00"), source=B),
+    )
+    assert world.disposed("INCOMING ONE") == ("create", None)
+    assert world.disposed("ZQXV ONE") == ("queue", "no-match")
+    assert world.disposed("INCOMING TWO") == ("create", None)
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        pytest.param((("15,00", FOOD), ("-5,00", G)), id="one-part"),
+        pytest.param((("13,00", FOOD), ("2,00", G), ("-5,00", G)), id="net-of-two-parts"),
+    ],
+)
+def test_the_direction_of_the_leg_tells_which_lines_may_be_the_other_side(
+    world: Books, parts: tuple[tuple[str, str], ...]
+) -> None:
+    """A split of the user's own takes money out of G, like the line itself does of A. The
+    edit is kept because G, while it is no source, may hold either currency."""
+    world.open(G, "EUR,GBP")
+    world.configure(A, B, M)
+    world.rules(rule("grocer", "GROCER", FOOD) + INCOMING)
+    euros = world.statement(("GROCER ONE", "-10.00"))
+    world.proposed(euros)
+    world.recorded(world.write_split(world.review(), "GROCER ONE", *parts))
+    assert world.row("GROCER ONE")["status"] == "pending"
+
+    world.configure()
+    world.proposed(euros, _pounds(world, ("INCOMING ONE", "-4.00"), ("INCOMING TWO", "4.00")))
+    assert world.disposed("GROCER ONE") == ("queue", POSSIBLE)
+    assert world.legs("GROCER ONE") == [(G, "EUR", FX)]
+    assert world.disposed("INCOMING ONE") == ("queue", NOT_BOOKABLE)
+    assert world.disposed("INCOMING TWO") == ("create", None)
+
+
+def test_a_kept_leg_without_postings_goes_by_the_sign_of_the_line(world: Books) -> None:
+    """Of a source that was removed, staging keeps the leg into a destination that
+    validation discarded, and no posting to tell its direction."""
+    world.rules(rule("pound", "POUND", G) + INCOMING)
+    euros = world.statement(("POUND ONE", "-10.00"), source=M)
+    world.proposed(euros)
+    world.configure(A, B, G)
+    world.proposed(euros, _pounds(world, ("INCOMING ONE", "-8.50"), ("INCOMING TWO", "8.50")))
+    row = world.row("POUND ONE")
+    assert (row["proposed_account"], row["proposed_splits"]) == (None, None)
+    assert world.legs("POUND ONE") == [(G, "EUR", FX)]
+    assert world.disposed("INCOMING ONE") == ("create", None)
+    assert world.disposed("INCOMING TWO") == ("queue", NOT_BOOKABLE)
+
+
+def test_of_a_held_split_only_a_held_parts_account_is_held_at_any_amount(
+    world: Books,
+) -> None:
+    """1.00 goes to B, which the gate passes, and the rest to G."""
+    world.rules(split_rule("part", "PART", B, G) + INCOMING)
+    world.proposed(
+        world.statement(("PART ONE", "-10.00")),
+        world.statement(("INCOMING ONE", "1.00"), ("INCOMING TWO", "5.00"), source=B),
+        _pounds(world, ("INCOMING SIX", "7.00")),
+    )
+    world.assert_out_of_scope("PART ONE")
+    assert world.disposed("INCOMING ONE") == ("queue", NOT_BOOKABLE)
+    assert world.disposed("INCOMING TWO") == ("create", None)
+    assert world.disposed("INCOMING SIX") == ("queue", NOT_BOOKABLE)
+
+
+def test_a_line_staged_first_is_queued_once_the_held_line_is_there(world: Books) -> None:
+    world.rules(TO_POUND + INCOMING)
+    world.proposed(_pounds(world, ("INCOMING ONE", "85.00")))
+    assert world.disposed("INCOMING ONE") == ("create", None)
+    revision = world.row("INCOMING ONE")["revision"]
+
+    euros = world.statement(("OVER ONE", "-100.00"))
+    world.proposed(euros)
+    assert world.disposed("INCOMING ONE") == ("queue", NOT_BOOKABLE)
+    assert world.row("INCOMING ONE")["revision"] == revision + 1
+
+    world.rules(rule("over", "OVER", FOOD) + INCOMING)
+    world.proposed(euros)
+    assert world.disposed("INCOMING ONE") == ("create", None)
+
+
+def test_two_held_lines_of_two_currencies_both_stay_out_of_scope(world: Books) -> None:
+    world.rules(TO_POUND + BACK)
+    result = world.propose(
+        world.statement(("OVER ONE", "-100.00")), _pounds(world, ("BACK ONE", "85.00"))
+    )
+    assert result.err == BOOK_THEM.format(2)
+    world.assert_out_of_scope("OVER ONE")
+    world.assert_out_of_scope("BACK ONE")
+
+
+def test_a_line_with_a_result_of_its_own_keeps_it_beside_a_held_line(world: Books) -> None:
+    """Each line of G is opposite to A's. One entry is the first one's, two may be the
+    second's, and the gate holds the other two itself."""
+    for narration, amount in (("one", "30.00"), ("two", "40.00"), ("three", "40.00")):
+        world.write("2026-01-02", narration, f"{G}  {amount} GBP", f"{INCOME}  -{amount} GBP")
+    world.rules(
+        TO_POUND
+        + INCOMING
+        + rule("maybe", "MAYBE", A)
+        + "auto = false\n"
+        + rule("loose", "LOOSE", LOOSE)
+    )
+    world.proposed(
+        world.statement(("OVER ONE", "-100.00")),
+        _pounds(
+            world,
+            ("INCOMING ONE", "30.00"),
+            ("INCOMING TWO", "40.00"),
+            ("MAYBE ONE", "85.00"),
+            ("LOOSE ONE", "86.00"),
+        ),
+    )
+    assert world.disposed("INCOMING ONE") == ("match_existing", None)
+    assert world.disposed("INCOMING TWO") == ("queue", AMBIGUOUS)
+    assert world.disposed("MAYBE ONE") == ("queue", POSSIBLE)
+    assert world.disposed("LOOSE ONE") == ("queue", UNKNOWN)
+
+
+@pytest.mark.parametrize(
+    ("first", "of_g", "of_b"),
+    [
+        pytest.param(B, ("queue", PENDING), ("create", None), id="the-other-side-is-kept"),
+        pytest.param(
+            G, ("queue", NOT_BOOKABLE), ("queue", PENDING), id="the-line-would-be-kept"
+        ),
+    ],
+)
+def test_a_line_that_is_half_of_a_transfer_in_its_own_currency(
+    world: Books, first: str, of_g: tuple[str, str | None], of_b: tuple[str, str | None]
+) -> None:
+    """B is a source in GBP here, and the configuration order says which side is kept."""
+    world.open(B, "GBP")
+    world.configure(A, first, G if first == B else B, currencies={B: ("GBP",)})
+    world.rules(TO_POUND + rule("move", "MOVE", B) + rule("back", "BACK", G))
+    world.proposed(
+        world.statement(("OVER ONE", "-100.00")),
+        _pounds(world, ("MOVE ONE", "85.00")),
+        world.statement(("BACK ONE", "-85.00"), source=B, currency="GBP"),
+    )
+    world.assert_out_of_scope("OVER ONE")
+    assert world.disposed("MOVE ONE") == of_g
+    assert world.disposed("BACK ONE") == of_b
+    reserved = [held["proposal_id"] for held in world.sql("SELECT * FROM transfers_pending")]
+    assert reserved == ([world.row("BACK ONE")["proposal_id"]] if first == B else [])
+
+
+def _sterling_savings(world: Books) -> None:
+    """B is a source in GBP."""
+    world.open(B, "GBP")
+    world.configure(A, B, G, currencies={B: ("GBP",)})
+
+
+@pytest.mark.parametrize("other", ["INCOMING ONE", "ZQXV ONE"], ids=["income", "no-rule"])
+@pytest.mark.parametrize("held", [False, True], ids=["no-held-line", "held-line"])
+def test_a_line_that_a_queued_line_would_reserve_is_not_let_go(
+    world: Books, held: bool, other: str
+) -> None:
+    """Only G's line is ruled into the other account, so nothing but its reservation tells
+    of B's line. That one is queued as it is without A's line; a second line of B, at
+    another amount, is none of this."""
+    _sterling_savings(world)
+    world.rules(TO_POUND + rule("move", "MOVE", B) + INCOMING)
+    world.proposed(
+        world.statement(("OVER ONE" if held else "ZQXV TWO", "-100.00")),
+        _pounds(world, ("MOVE ONE", "85.00")),
+        world.statement(
+            (other, "-85.00"), ("INCOMING SIX", "-84.00"), source=B, currency="GBP"
+        ),
+    )
+    assert world.disposed("MOVE ONE") == (("queue", NOT_BOOKABLE) if held else ("create", None))
+    assert world.row("MOVE ONE")["proposed_account"] == B
+    assert world.disposed(other) == ("queue", PENDING)
+    assert world.disposed("INCOMING SIX") == ("create", None)
+    reserved = [found["proposal_id"] for found in world.sql("SELECT * FROM transfers_pending")]
+    assert reserved == ([] if held else [world.row("MOVE ONE")["proposal_id"]])
+
+
+@pytest.mark.parametrize("other", ["INCOMING ONE", "ZQXV ONE"], ids=["income", "no-rule"])
+def test_a_line_that_a_third_account_reserves_stays_pending(world: Books, other: str) -> None:
+    """Only B's line is ruled into the other account: it is kept, and G's line is its."""
+    _sterling_savings(world)
+    world.rules(TO_POUND + rule("back", "BACK", G) + INCOMING)
+    world.proposed(
+        world.statement(("OVER ONE", "-100.00")),
+        _pounds(world, (other, "85.00")),
+        world.statement(("BACK ONE", "-85.00"), source=B, currency="GBP"),
+    )
+    assert world.disposed(other) == ("queue", PENDING)
+    assert world.disposed("BACK ONE") == ("create", None)
+    (reserved,) = world.sql("SELECT * FROM transfers_pending")
+    assert reserved["proposal_id"] == world.row("BACK ONE")["proposal_id"]
+
+
+@pytest.mark.parametrize("into", ["booked-to-g", "booked-as-income"])
+def test_a_line_whose_other_side_is_approved_stays_pending_beside_a_held_line(
+    world: Books, into: str
+) -> None:
+    """The approved row of B books G's line, or the line that G's would reserve."""
+    _sterling_savings(world)
+    there, here = (G, INCOME) if into == "booked-to-g" else (INCOME, B)
+    world.rules(rule("back", "BACK", there))
+    world.proposed(world.statement(("BACK ONE", "-85.00"), source=B, currency="GBP"))
+    world.recorded(world.mark(world.review(), "BACK ONE", "a"))
+
+    world.rules(TO_POUND + rule("move", "MOVE", here))
+    world.proposed(
+        world.statement(("OVER ONE", "-100.00")), _pounds(world, ("MOVE ONE", "85.00"))
+    )
+    world.assert_out_of_scope("OVER ONE")
+    assert world.row("BACK ONE")["status"] == "approved"
+    assert world.disposed("MOVE ONE") == ("queue", PENDING)
+
+
+def test_a_held_line_that_an_approved_row_books_holds_no_other_currency(
+    world: Books,
+) -> None:
+    _approve_back(world, TO_POUND + INCOMING)
+    world.proposed(
+        world.statement(("OVER ONE", "-10.00")), _pounds(world, ("INCOMING ONE", "8.50"))
+    )
+    assert world.disposed("OVER ONE") == ("queue", PENDING)
+    assert world.disposed("INCOMING ONE") == ("create", None)
+
+
+@pytest.mark.parametrize(
+    ("typed", "told"),
+    [
+        # The gate holds the edit, so the row is told what would be said of it if let in.
+        pytest.param(LOOSE, f"{UNKNOWN}; {PENDING}; {NOT_BOOKABLE}", id="queued-by-the-gate"),
+        # The pairing queues the row for B's line, and tells of A's too.
+        pytest.param(B, f"{PENDING}; {NOT_BOOKABLE}", id="queued-by-the-pairing"),
+    ],
+)
+def test_a_row_with_a_kept_edit_is_told_of_a_held_line_in_another_currency(
+    world: Books, typed: str, told: str
+) -> None:
+    _sterling_savings(world)
+    world.rules(INCOMING + rule("back", "BACK", G))
+    back = world.statement(("BACK ONE", "-85.00"), source=B, currency="GBP")
+    world.proposed(_pounds(world, ("INCOMING ONE", "85.00")), back)
+    world.recorded(world.mark(world.review(), "INCOMING ONE", "a", typed))
+    assert world.row("INCOMING ONE")["status"] == "pending"
+
+    world.rules(INCOMING + rule("back", "BACK", G) + TO_POUND)
+    world.proposed(world.statement(("OVER ONE", "-100.00")))
+    assert world.disposed("INCOMING ONE") == ("queue", told)
+    assert world.row("INCOMING ONE")["proposed_account"] == typed
