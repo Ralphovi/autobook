@@ -1795,12 +1795,13 @@ take out what a row without a kept edit no longer needs (*A kept edit*, below).
     taken back, it is classified again instead of keeping that proposal.
 - **Revisions.** A change of `disposition`, `queue_reason`, `proposed_account`,
   `proposed_splits`, `method`, `rule_id`, `matched_entry` or `match_source`, NULL
-  included, or of `fx_gate` or `match_held`, raises the row's `revision` (as the return of
-  a skipped row does, whatever comes of it), so a review written before it cannot approve
-  the row. For the last two, NULL is the same as `[]` and as 0, and `match_held` does not count on a row whose `fx_gate` was NULL, as
-  after an upgrade: `decide` reads it from the row, whatever the review showed. A change of
-  `confidence` or of a version alone is written without one. A run with nothing changed
-  changes no proposal.
+  included, of the legs held in `fx_gate`, or of `match_held`, raises the row's `revision`
+  (as the return of a skipped row does, whatever comes of it), so a review written before it
+  cannot approve the row. For the last two, NULL is the same as `[]` and as 0, and
+  `match_held` does not count on a row whose `fx_gate` was NULL, as after an upgrade: `decide`
+  reads it from the row, whatever the review showed. A change of `confidence`, of a version,
+  or of what `fx_gate` records of accounts that are not open (*FX-leg gate*, *Stored*) is
+  written without one. A run with nothing changed changes no proposal.
 - **Versions.** `normaliser_version` is `Normaliser.version`. `classifier_version` is
   `<n>-<12 hex digits>`: `n` is `CLASSIFIER_VERSION`, raised when the code changes what is
   decided, and the digits are of a SHA-256 over the rules file's bytes and the kNN
@@ -1818,7 +1819,8 @@ leg in another currency is caught without its counterpart*), a pure check outsid
 precedence table: a row's postings, what is known of the accounts' currencies and who
 decided the row go in; the legs it holds, and what they make of the row, come out. It
 imports neither `beancount` nor numpy and scikit-learn. `propose` runs it after
-classification and on an early match, `decide` on the saved postings (*Review file*).
+classification and on an early match, `review-file` on the postings proposed for each row it
+lists, and `decide` on the saved ones (*Review file*).
 Apply has to run it again on its own load of the ledger (#38).
 
 A **source account**, configured or with admitted statements in staging, has the union of
@@ -1918,8 +1920,13 @@ add up to zero in one move nothing there.
 - **On an `out_of_scope` row** `match_held` is set for whatever the search found, several
   candidates included, so that `propose` does not ask for a line that is booked already,
   also where its source account is no longer configured.
-- **Stored.** `proposals.fx_gate` holds the held legs only, a JSON list of account,
-  currency and result: `[]` where the gate ran and held none, NULL where it never ran.
+- **Stored.** `proposals.fx_gate` holds the held legs, a JSON list of account,
+  currency and result: `[]` where the gate ran and held none, NULL where it never ran. After
+  them stand the accounts of a kept edit that the gate **did not judge, as they are not
+  open** and the row is queued `account-not-open` for them: each marked `"not_open": true`,
+  with the result the gate would have there, or `null` (#370). They are no legs and hold
+  nothing. Only `review-file` reads them, to tell whether that has changed since (*Review
+  file*).
 
 ### Batch gate
 
@@ -1991,7 +1998,33 @@ its candidate lines, none of them pre-marked. A row whose proposal the user has 
 comment and is never pre-marked: it shows what the user typed or, until the next `propose`,
 what the user has already corrected. A row the FX-leg gate holds has R12's `FX gate:`
 comment, which names each account, currency and result, and `may_premark` refuses a row with
-such a leg whatever the other gates say. A matched row is `(none)`; a row dispositioned
+such a leg whatever the other gates say.
+
+That comment, the offer and `reviews.gate_results` hold **one result of the gate, the one in
+force** (#370): that of the ledger and the configuration `review-file` has just loaded, not
+the one `propose` stored, which a changed `open` or source currency may have overtaken. The
+gate judges every posting proposed for the row, whether its account is open or not, as
+`decide` does. So `decide` finds what the review showed, and refuses an unchanged `a` into a
+leg the gate excludes. A row without a proposal, whose destination validation discarded, is
+judged again on the accounts and currencies of its stored legs. A row on which the gate never
+ran (`fx_gate` is NULL) is judged as well. The command does not store the result, which only
+`propose` does, so the `queued:` line still gives the reason of the last `propose`. A row whose
+deciding rule leads into a leg that the gate would now exclude is offered what a guess is,
+`full` where it has an `m` line, until the next `propose` puts it out of scope.
+
+The one exception is **a kept edit into an account that is not open, while nothing about it
+has changed**. `propose` queues the row for such an account instead of having the gate judge
+it, and records what the gate would say (*FX-leg gate*, *Stored*). While the same accounts are
+not open, each with the same result, and the gate holds the same legs in the others, the
+review shows what `propose` stored, so that it does not change without a change. `decide`
+judges these accounts too: where it finds a leg in one, an unchanged `a` leaves the row as it
+was. Once any of this changes, the whole result in force is shown, these accounts included.
+On a row that an earlier version queued so, nothing is recorded. Until the next `propose`,
+each account of its edit that is not open now counts as not open then, with the result it has
+now. So a part without a stored leg that was closed only since, or a closed one that carries
+another currency since, is not noticed; an unchanged `a` approves nothing there either.
+
+A matched row is `(none)`; a row dispositioned
 `out_of_scope` is not listed, although the review-file specification shows one for `m`, since
 `a` on it is no create and staging records no kind of no-create row. The renderer covers
 candidate lines, no-create, orphaned, trade and split rows, and refuses a `rejected` row;
@@ -2078,7 +2111,12 @@ specification lists none of these:
 - A row with `match_held` whose reason does not tell of the entry (one the gate holds, or of
   a source that is not configured) has "an entry already in the ledger may be this line, so a
   is refused, whatever the account: m on `<line>` confirms it; else mark it s, or leave it at
-  ?", without the `m` where `decide` would not take it.
+  ?", without the `m` where `decide` would not take it. Where the gate no longer holds the
+  row, and the entry is not one that section 7 only offers, no line takes `m`, for nothing is
+  left to confirm. The way out is then "run `autobook propose`, which searches the ledger for
+  this line again, and review again": that matches the entry. `propose` matches no line of a
+  source that is not configured, so there it is "to confirm the entry, configure the source
+  account again, run `autobook propose` and review again".
 
 `may_premark` writes `a` only where every gate is recorded as passed (batch, FX-leg, no
 `auto: false` rule, no ambiguity flag, not queued), the method is `rule` or `knn`, every
@@ -2840,7 +2878,8 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
           proposed_splits,                -- every proposed posting, account and cents: for a split, and for a row
                                           -- the FX-leg gate excluded (it still counts as a counterpart, proposal 0005 §7)
           fx_gate,                        -- version 6: the legs the FX-leg gate holds (account, currency, result);
-                                          -- [] it ran and held none, NULL it never ran
+                                          -- [] it ran and held none, NULL it never ran; then, marked not_open,
+                                          -- the accounts of a kept edit that it did not judge, as they are not open
           match_held,                     -- version 6: 1 where an entry may be the row's line and only the user can say so
           approved_splits,                -- create_split only: the postings as saved; what apply books
           matched_entry,                  -- match_existing: the candidate found at proposal

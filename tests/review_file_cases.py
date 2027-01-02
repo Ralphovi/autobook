@@ -123,10 +123,6 @@ TRADE_NONE = Defect(
     "On a trade line shown with `(none)`, `decide` takes an account typed over it, where a"
     " trade line's account is fixed."
 )
-STORED_GATE = Defect(
-    "`review-file` shows the FX-leg gate's result that `propose` stored, not the one in force,"
-    " so its `a` is left out with exit 0, where C231 has the result shown and exit 5."
-)
 
 # Tests that cover several parts.
 ABORTS = td("test_a_file_that_does_not_parse_aborts_with_its_line_number")
@@ -142,6 +138,7 @@ TRADE_MATCH = td("test_an_automatic_trade_match_is_confirmed_or_overridden")
 EDITED_LINE = tc("test_an_edited_candidate_line_is_refused")
 MATCHED_ENTRY = tc("test_the_matched_entry_stands_under_its_row_and_a_confirms_it")
 CONVERSION_LINES = tc("test_the_two_lines_of_a_conversion_each_take_its_entry")
+GATE_IN_FORCE = tc("test_a_matched_row_shows_the_gates_result_in_force")
 DESTINATION = tc("test_an_entry_found_only_in_the_destination_is_an_e_line")
 OTHER_AMOUNT = tc("test_an_entry_of_another_amount_is_an_e_line_that_a_creates_over")
 OWN_POSTINGS = tc("test_an_entry_that_one_account_does_not_tell_shows_its_postings")
@@ -1032,18 +1029,18 @@ CASES: dict[str, dict[str, Cover]] = {
         "`?`; one line, `-`, the own account in its column, no posting lines": X,
         "`fx_confirmation`, `fx_offered`, null, H in `shown.exact`; the comment": X,
         "`a`: an approved create, the match cleared": X,
-        "proposed to the own account: `?`, `full`, null, the gate's result": STORED_GATE,
+        "proposed to the own account: `?`, `full`, null, the gate's result": GATE_IN_FORCE,
         "proposed to the own account: the comment": X,
-        "proposed to the own account, `a`: exit 5": STORED_GATE,
+        "proposed to the own account, `a`: exit 5": GATE_IN_FORCE,
         "proposed to the own account, an expense typed over: the edit kept": X,
         "no account proposed: `?`, `(none)`, `fx_confirmation`, null": X,
         "no account proposed: the comment": X,
         "no account proposed, `a`: exit 5": X,
         "no account proposed, an expense typed: an approved create": X,
         "no account proposed, an own account typed: the edit kept": X,
-        "a split proposed: `?`, `(split)`, `full`, null, the gate's result": STORED_GATE,
+        "a split proposed: `?`, `(split)`, `full`, null, the gate's result": GATE_IN_FORCE,
         "a split proposed: the comment names the part": X,
-        "a split proposed, `a`: exit 5": STORED_GATE,
+        "a split proposed, `a`: exit 5": GATE_IN_FORCE,
         "a split proposed, an expense typed on that part: the edit kept": X,
         "an expense typed over `(split)`: exit 5": X,
         "each edit kept: `pending`, the `search` match and its claim kept": X,

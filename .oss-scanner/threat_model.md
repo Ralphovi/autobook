@@ -663,10 +663,13 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
     (below), the `revision` and `human_correction`, the last only to take out what a row
     without a kept edit no longer needs; it writes no other row and nothing to the ledger.
     A change of `disposition`, `queue_reason`, `proposed_account`, `proposed_splits`,
-    `method`, `rule_id`, `fx_gate` or `match_held` raises the row's `revision`, so a
-    review written before it cannot approve the row (but for the first `match_held` after an upgrade, which `decide` reads from the row). A
-    change of `confidence` alone, which a review shows too, does not: a review with the older
-    confidence can still approve the same proposal. A queue reason is fixed text, or the
+    `method`, `rule_id`, the legs held in `fx_gate` or `match_held` raises the row's
+    `revision`, so a review written before it cannot approve the row (but for the first
+    `match_held` after an upgrade, which `decide` reads from the row). A change of
+    `confidence` alone, which a review shows too, does not: a review with the older
+    confidence can still approve the same proposal. Nor does one of what `fx_gate` records of
+    the accounts of a kept edit that the gate did not judge, as they are not open (#370): it
+    holds nothing, and `decide` judges those accounts itself. A queue reason is fixed text, or the
     engine's code with rule IDs, never a memo, name, account or amount.
   - It reads the `[knn]` thresholds, the rules file and the normaliser profiles before it
     opens the staging store and before the ledger loads. One that is not accepted ends the
@@ -842,7 +845,20 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
   of a candidate in several currencies; a typed account of unknown currency the review did
   not show leaves the row pending with the edit kept; a row nobody typed over whose result
   changed is left as it was, but an approval of other postings than the file saves is
-  withdrawn. All of this is reported by row ID, and the rest is recorded. Not
+  withdrawn. All of this is reported by row ID, and the rest is recorded.
+  Those results, the baseline of the comparison, come from the chart and the configuration
+  that `review-file` loaded for the review (#370), not from the result `propose` staged: the
+  file shows, offers and records that one result. So a change of either before the review is
+  in the baseline, and an unchanged `a` into an account that the gate now excludes refuses the
+  file. A change after the review is not, and such an `a` leaves the row as it was. Either way
+  `decide` judges the saved postings under its own load of the chart, so no baseline gets an
+  excluded leg approved. Where the baseline says "destination currency unknown", the user was
+  shown that, and an unchanged `a` accepts it. One kind of row has the staged result for its
+  baseline: a kept edit into an account that is not open, while nothing about that has changed
+  since `propose` recorded it, or, on a row staged before #370, while the legs staged for the
+  other accounts stand. What the gate would hold in the account is then not shown, and an
+  unchanged `a` approves nothing: it leaves the row as it was where `decide` finds a leg there,
+  and else refuses the file, for the account is not open. Not
   built: the version gate (§9.3), whether a claim is orphaned, and the refusal while a
   batch journal exists (#38).
   **An approval is bound to what was shown** (#299). `decide` records, in the file's review

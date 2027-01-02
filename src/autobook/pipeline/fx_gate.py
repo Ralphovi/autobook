@@ -8,8 +8,9 @@ money into an account of another currency. The gate looks at the postings a row 
 and tells which of them it holds, and what that makes of the row. It is a structural check
 outside the precedence table. It is pure: postings, what is known of the accounts'
 currencies and who decided the row go in. ``autobook propose`` runs it after
-classification and on an early match, ``decide`` on the saved postings; apply has to run
-it again on its own load of the ledger (#38).
+classification and on an early match, ``review-file`` on the postings proposed for each row
+it lists, ``decide`` on the saved ones; apply has to run it again on its own load of the
+ledger (#38).
 
 Pipeline module: must never import `beancount`. ``decide`` uses it, so it must load
 neither numpy nor scikit-learn either.
